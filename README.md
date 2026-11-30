@@ -4,7 +4,7 @@
 
 WanderSort is a local-first media organiser that scans your chaotic pile of photos and videos — scattered across hard drives, SD cards, and phone dumps — and structures them into a clean, human-readable folder tree you actually understand.
 
-[Read more](https://wandersort.app/docs)
+[Read more](https://docs.wandersort.app)
 
 ## Install
 
