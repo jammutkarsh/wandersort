@@ -111,6 +111,8 @@ Run `wandersort --help`, or `wandersort <command> --help`, for the full command 
 
 ## License
 
-[PolyForm Shield 1.0.0](LICENSE): you may use, change and share WanderSort, but not to build a product that competes with it, free or paid. The license does not cover the WanderSort name; a fork must use a different one.
+[GNU AGPL v3.0 only](LICENSE): you may use, change and share WanderSort, including for profit. If you share a changed version, or run one as a service others use over a network, you must publish its source under the same license. The license does not cover the WanderSort name; a fork must use a different one.
+
+Contributions need a one-time signature of the [CLA](CLA.md); a bot asks on your first pull request.
 
 *Inspired by [@WanderWithSky](https://drive.google.com/file/d/1QIDtm5rTkwzkQxyVaPqPN8J81vGuS-AF/view?usp=sharing)*
