@@ -65,6 +65,8 @@ go install github.com/jammutkarsh/wandersort@latest
 sudo apt install ./wandersort_<version>_linux_amd64.deb
 ```
 
+When a new version is out, WanderSort says so in the terminal (checked at most once a day) and links to [how to update](https://docs.wandersort.app/install#update). Set `WANDERSORT_NO_UPDATE_CHECK=1` to turn it off; scripts and `--json` runs never see it.
+
 ### Usage
 
 #### TUI
