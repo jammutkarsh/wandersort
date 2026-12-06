@@ -1,13 +1,32 @@
 name: "📷 A file wasn't recognized or sorted right"
-description: WanderSort skipped one of your photos/videos, or put it in the wrong group.
+description: WanderSort skipped one of your photos or videos, or put it in the wrong group. Command line or Mac app.
 title: "[File type] "
 labels: ["file-support"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting this! You don't need to be technical — just tell us
+        Thanks for reporting this! You don't need to be technical: tell us
         what you expected and what happened. The more detail, the faster we can fix it.
+
+  - type: dropdown
+    id: app
+    attributes:
+      label: Which WanderSort?
+      options:
+        - Command line (wandersort in a terminal)
+        - Mac app
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: "Command line: run `wandersort --version`. Mac app: Settings shows it at the top."
+      placeholder: "e.g. v0.3.0-beta"
+    validations:
+      required: false
 
   - type: input
     id: file-type
@@ -26,6 +45,7 @@ body:
         - The file was skipped / ignored completely
         - It was sorted into the wrong type (e.g. my video was treated as a photo)
         - Related files (photo + its Live Photo video) weren't grouped together
+        - Its date or place came out wrong
         - Something else (explain below)
     validations:
       required: true
@@ -54,9 +74,8 @@ body:
       label: Can you attach a sample photo/video?
       description: >
         If you're comfortable sharing one, drag an example file (or a few) into
-        this box — being able to test against the real thing is the fastest way
-        for us to fix it. Only attach files you're OK making public. Totally fine
-        to skip.
+        this box. Testing against the real thing is the fastest way for us to
+        fix it. Only attach files you're OK making public. Totally fine to skip.
     validations:
       required: false
 

@@ -20,3 +20,15 @@ body:
       placeholder: "I have thousands of family photos and want to find everyone by name."
     validations:
       required: false
+
+  - type: dropdown
+    id: app
+    attributes:
+      label: Which WanderSort do you use?
+      description: The command line and the Mac app get the same features; this only tells us where you'd try it first.
+      options:
+        - Command line
+        - Mac app
+        - Both
+    validations:
+      required: false
