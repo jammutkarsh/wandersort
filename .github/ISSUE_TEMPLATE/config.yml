@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Docs and common questions
+    url: https://docs.wandersort.app/help
+    about: How WanderSort sorts, the Mac app, the command line, and answers to common questions.
   - name: Question or general help
     url: https://github.com/jammutkarsh/wandersort/discussions
-    about: Not sure it's a bug? Ask here first — happy to help.
+    about: Not sure it's a bug? Ask here first. Happy to help.

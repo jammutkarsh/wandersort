@@ -1,23 +1,45 @@
 name: "💥 Something broke or crashed"
-description: WanderSort stopped, showed an error, or didn't do what you expected.
+description: WanderSort stopped, showed an error, or didn't do what you expected. Command line or Mac app.
 title: "[Bug] "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Sorry it broke! Fill in what you can — even a rough description helps.
+        Sorry it broke! Fill in what you can; even a rough description helps.
 
   - type: dropdown
-    id: command
+    id: app
+    attributes:
+      label: Which WanderSort?
+      options:
+        - Command line (wandersort in a terminal)
+        - Mac app
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: "Command line: run `wandersort --version`. Mac app: Settings shows it at the top."
+      placeholder: "e.g. v0.3.0-beta"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: doing
     attributes:
       label: What were you doing when it happened?
       options:
-        - Scanning my files (scan)
-        - Looking at the summary (report)
-        - Setting up / downloading dependencies (setup)
-        - Resetting my data (reset)
-        - Running the server (serve)
+        - Adding folders / scanning (add, or Add photos in the app)
+        - Reviewing or changing the plan (organise, or Review in the app)
+        - Copying into the library (copy, or Copy in the app)
+        - Checking the library (check)
+        - First run (downloading ExifTool or the place-name database)
+        - Settings or switching library
+        - Signing in (Mac app)
+        - Updating
         - Something else (explain below)
     validations:
       required: true
@@ -27,7 +49,7 @@ body:
     attributes:
       label: What happened?
       description: In your own words. What did you expect, and what did it do instead?
-      placeholder: "I ran scan on my SD card and it stopped halfway with a red error message."
+      placeholder: "I added my SD card and it stopped halfway with an error."
     validations:
       required: true
 
@@ -44,21 +66,27 @@ body:
     id: os
     attributes:
       label: Which computer are you on?
-      placeholder: "e.g. Mac (Apple Silicon), Windows 11, Ubuntu Linux"
+      placeholder: "e.g. macOS 15 on Apple silicon, Windows 11, Ubuntu 24.04"
     validations:
       required: true
 
   - type: markdown
     attributes:
       value: |
-        ### 📎 One thing that helps us a LOT
-        Run this command **in the same folder you were scanning into** (the same
-        output directory), then drag the file it creates into this issue:
-        ```
-        wandersort issue
-        ```
-        Running it somewhere else packages an empty log by mistake. It bundles the
-        logs only (no photos, no personal files) so we can see what went wrong.
+        ### 📎 One thing that helps us a LOT: a report
+        It holds recent logs and what went wrong with each file, with your home
+        folder hidden. No photos and no database. Drag the zip into the box below.
+
+        - **Command line:** run `wandersort admin report`. It writes the zip to the current folder (add `--redact-paths` to hide every path).
+        - **Mac app:** **Settings → Save a report**. The zip goes to Downloads.
+
+  - type: textarea
+    id: report
+    attributes:
+      label: Report zip
+      description: Drag the zip here. Fine to skip.
+    validations:
+      required: false
 
   - type: checkboxes
     id: checks
