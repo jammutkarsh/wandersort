@@ -61,6 +61,14 @@ func Execute(version string) error {
 			return arg == "--"+flagJSON || arg == "--"+flagJSON+"=true"
 		})
 	}
+	// a person at a terminal hears about a new release; scripts and --json never do
+	if !a.jsonOut && os.Getenv("WANDERSORT_NO_UPDATE_CHECK") == "" && term.IsTerminal(int(os.Stderr.Fd())) {
+		if file := updateCheckFile(); file != "" {
+			if line := updateNotice(version, file, time.Now(), fetchLatest); line != "" {
+				fmt.Fprintln(os.Stderr, line)
+			}
+		}
+	}
 	return a.emitJSON(&jsonOutcome{}, time.Time{}, err)
 }
 
