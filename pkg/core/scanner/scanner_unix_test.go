@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+
+	"github.com/jammutkarsh/wandersort/pkg/config"
 )
 
 // A pipe named like a photo would block the hash read forever.
@@ -22,7 +24,7 @@ func TestWalkRootSkipsPipes(t *testing.T) {
 	}
 	sc := newTestScanner(t)
 	filesChan := make(chan FileDiscovery, 10)
-	if _, err := sc.walkRoot(context.Background(), root, "", filesChan, new(atomic.Int64)); err != nil {
+	if _, err := sc.walkRoot(context.Background(), root, "", config.Settings{}, filesChan, new(atomic.Int64)); err != nil {
 		t.Fatalf("walkRoot: %v", err)
 	}
 	close(filesChan)

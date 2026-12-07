@@ -6,12 +6,14 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jammutkarsh/wandersort/pkg/classifier"
+	"github.com/jammutkarsh/wandersort/pkg/config"
 	"github.com/jammutkarsh/wandersort/pkg/db"
 	"github.com/jammutkarsh/wandersort/pkg/db/dbtest"
 	"github.com/jammutkarsh/wandersort/pkg/logger"
@@ -94,7 +96,7 @@ func TestScanner(t *testing.T) {
 			root := createTestTree(t)
 			sc := newTestScanner(t)
 			filesChan := make(chan FileDiscovery, 200)
-			_, err := sc.walkRoot(context.Background(), root, "", filesChan, new(atomic.Int64))
+			_, err := sc.walkRoot(context.Background(), root, "", config.Settings{}, filesChan, new(atomic.Int64))
 			close(filesChan)
 			if err != nil {
 				t.Fatalf("walkRoot: %v", err)
@@ -130,7 +132,7 @@ func TestScanner(t *testing.T) {
 			}
 			sc := newTestScanner(t)
 			filesChan := make(chan FileDiscovery, 10)
-			if _, err := sc.walkRoot(context.Background(), root, "", filesChan, new(atomic.Int64)); err != nil {
+			if _, err := sc.walkRoot(context.Background(), root, "", config.Settings{}, filesChan, new(atomic.Int64)); err != nil {
 				t.Fatalf("walkRoot: %v", err)
 			}
 			close(filesChan)
@@ -150,7 +152,7 @@ func TestScanner(t *testing.T) {
 			cancel() // cancel immediately
 
 			filesChan := make(chan FileDiscovery, 200)
-			_, err := sc.walkRoot(ctx, root, "", filesChan, new(atomic.Int64))
+			_, err := sc.walkRoot(ctx, root, "", config.Settings{}, filesChan, new(atomic.Int64))
 			close(filesChan)
 
 			if err == nil {
@@ -170,7 +172,7 @@ func TestScanner(t *testing.T) {
 			var wg sync.WaitGroup
 			for range walkers {
 				wg.Go(func() {
-					_, _ = sc.walkRoot(context.Background(), root, "", filesChan, new(atomic.Int64))
+					_, _ = sc.walkRoot(context.Background(), root, "", config.Settings{}, filesChan, new(atomic.Int64))
 				})
 			}
 
@@ -846,7 +848,7 @@ func TestWalkRootSkipsEmptyFiles(t *testing.T) {
 	}
 	sc := newTestScanner(t)
 	filesChan := make(chan FileDiscovery, 10)
-	if _, err := sc.walkRoot(context.Background(), root, "", filesChan, new(atomic.Int64)); err != nil {
+	if _, err := sc.walkRoot(context.Background(), root, "", config.Settings{}, filesChan, new(atomic.Int64)); err != nil {
 		t.Fatalf("walkRoot: %v", err)
 	}
 	close(filesChan)
@@ -856,5 +858,124 @@ func TestWalkRootSkipsEmptyFiles(t *testing.T) {
 	}
 	if len(names) != 1 || names[0] != "own.jpg" {
 		t.Errorf("discovered %v, want only own.jpg (the empty file skipped)", names)
+	}
+}
+
+// writeFiles makes each file under root (slash-separated, relative) with
+// bytes of its own.
+func writeFiles(t *testing.T, root string, rels ...string) {
+	t.Helper()
+	for _, rel := range rels {
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(rel), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// ignoreFolders adds dirs to the library's ignored folders.
+func ignoreFolders(t *testing.T, d *db.DB, dirs ...string) {
+	t.Helper()
+	ctx := context.Background()
+	s, err := config.LoadSettings(ctx, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range dirs {
+		if err := s.IgnoreFolder(path.New(), dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := config.SaveSettings(ctx, d, s); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// recordedNames is every file name the registry holds, sorted.
+func recordedNames(t *testing.T, d *db.DB) []string {
+	t.Helper()
+	var names []string
+	for name := range registryByName(t, d) {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// A scan never walks into an ignored folder or any folder below it, so a root
+// inside one finds nothing; a sibling whose name starts the same is scanned.
+func TestRunSkipsIgnoredFolders(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	writeFiles(t, root, "keep/a.jpg", "wallpapers/b.jpg", "wallpapers/sub/c.jpg", "wallpapers-old/d.jpg")
+	sc, d := newDBScanner(t)
+	ignoreFolders(t, d, filepath.Join(root, "wallpapers"))
+
+	if _, err := sc.Run(ctx, []string{root}, false); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := recordedNames(t, d), []string{"a.jpg", "d.jpg"}; !slices.Equal(got, want) {
+		t.Errorf("recorded %v, want %v", got, want)
+	}
+
+	found, err := sc.Run(ctx, []string{filepath.Join(root, "wallpapers", "sub")}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := recordedNames(t, d), []string{"a.jpg", "d.jpg"}; found != 0 || !slices.Equal(got, want) {
+		t.Errorf("a root inside an ignored folder found %d files and left %v, want 0 and %v", found, got, want)
+	}
+}
+
+// A folder ignored after its files were found takes them out of the plan on
+// the next scan, whichever folders it walks. With nothing else left under the
+// root, the walk is empty, and an empty walk otherwise keeps its rows in case
+// the drive isn't mounted.
+func TestRunForgetsFilesInFoldersIgnoredSince(t *testing.T) {
+	tests := []struct {
+		name   string
+		files  []string
+		ignore string
+		rescan string
+		want   []string
+	}{
+		{"part of the root", []string{"keep/a.jpg", "junk/b.jpg"}, "junk", ".", []string{"a.jpg"}},
+		{"everything under the root", []string{"junk/b.jpg", "junk/sub/c.jpg"}, "junk", ".", nil},
+		{"outside the folders scanned", []string{"other/a.jpg", "junk/b.jpg"}, "junk", "other", []string{"a.jpg"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			root := t.TempDir()
+			writeFiles(t, root, tt.files...)
+			sc, d := newDBScanner(t)
+			if _, err := sc.Run(ctx, []string{root}, false); err != nil {
+				t.Fatal(err)
+			}
+			if got := recordedNames(t, d); len(got) != len(tt.files) {
+				t.Fatalf("first scan recorded %v, want all of %v", got, tt.files)
+			}
+			for name, row := range registryByName(t, d) {
+				dbtest.SeedEntry(t, d, row.ID, "/src/"+name, "plan/"+name)
+			}
+
+			ignoreFolders(t, d, filepath.Join(root, tt.ignore))
+			if _, err := sc.Run(ctx, []string{filepath.Join(root, tt.rescan)}, false); err != nil {
+				t.Fatal(err)
+			}
+			if got := recordedNames(t, d); !slices.Equal(got, tt.want) {
+				t.Errorf("after ignoring %s: recorded %v, want %v", tt.ignore, got, tt.want)
+			}
+			var planned int
+			if err := d.SQL.Get(&planned, `SELECT COUNT(*) FROM virtual_fs_entries`); err != nil {
+				t.Fatal(err)
+			}
+			if planned != len(tt.want) {
+				t.Errorf("after ignoring %s: %d files planned, want %d", tt.ignore, planned, len(tt.want))
+			}
+		})
 	}
 }

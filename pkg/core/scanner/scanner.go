@@ -14,6 +14,7 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	"github.com/jammutkarsh/wandersort/pkg/classifier"
+	"github.com/jammutkarsh/wandersort/pkg/config"
 	"github.com/jammutkarsh/wandersort/pkg/db"
 	"github.com/jammutkarsh/wandersort/pkg/human"
 	"github.com/jammutkarsh/wandersort/pkg/logger"
@@ -54,9 +55,18 @@ func New(db *db.DB, log logger.Logger, workers int) *Scanner {
 }
 
 // Run scans all paths concurrently and returns how many files it found. force
-// replaces every touched row, so later phases re-read the files.
+// replaces every touched row, so later phases re-read the files. No folder the
+// library ignores is walked, and no file recorded under one is kept.
 func (s *Scanner) Run(ctx context.Context, paths []string, force bool) (int, error) {
 	s.log.Info("Scanner Phase: Processing all paths", "pathCount", len(paths))
+
+	settings, err := config.LoadSettings(ctx, s.db)
+	if err != nil {
+		return 0, err
+	}
+	if err := s.forgetIgnored(ctx, settings.IgnoredFolders()); err != nil {
+		return 0, err
+	}
 
 	// every row seen is stamped with scan (one past the highest stored); the
 	// sweep deletes older stamps. A counter, never a clock: clocks step back.
@@ -102,7 +112,7 @@ func (s *Scanner) Run(ctx context.Context, paths []string, force bool) (int, err
 				}
 
 				volumeUUID := s.volumeOf(absRoot)
-				count, walk, err := s.scan(ctx, absRoot, volumeUUID, scan, force, &found)
+				count, walk, err := s.scan(ctx, absRoot, volumeUUID, scan, force, settings, &found)
 				if err != nil {
 					s.log.Error("Failed to scan path", "path", absRoot, "error", err)
 					results <- scanResult{root: absRoot, count: count, err: fmt.Errorf("scan failed for %s: %w", path, err)}
@@ -158,7 +168,7 @@ func (s *Scanner) Run(ctx context.Context, paths []string, force bool) (int, err
 // scan walks absRoot and queues one upsert per file it finds, returning how
 // many it queued, the parts of the tree the walk could not see and the drives
 // mounted inside it.
-func (s *Scanner) scan(ctx context.Context, absRoot, volumeUUID string, scan int64, force bool, found *atomic.Int64) (int, walkResult, error) {
+func (s *Scanner) scan(ctx context.Context, absRoot, volumeUUID string, scan int64, force bool, settings config.Settings, found *atomic.Int64) (int, walkResult, error) {
 	s.log.Info("Scanning path", "path", absRoot)
 	// A separate walker goroutine decouples traversal from queueing, so a
 	// full writer queue never stalls the directory walk mid-read.
@@ -167,7 +177,7 @@ func (s *Scanner) scan(ctx context.Context, absRoot, volumeUUID string, scan int
 	var walkErr error
 	go func() {
 		defer close(discoveries)
-		walk, walkErr = s.walkRoot(ctx, absRoot, volumeUUID, discoveries, found)
+		walk, walkErr = s.walkRoot(ctx, absRoot, volumeUUID, settings, discoveries, found)
 		if walkErr != nil {
 			s.log.Error("Walk root failed", "path", absRoot, "error", walkErr)
 		}
@@ -210,9 +220,9 @@ func (g walkGaps) empty() bool { return len(g.dirs) == 0 && len(g.files) == 0 }
 // walkRoot walks absRoot (already canonical) and emits FileDiscovery records
 // carrying the file's absolute directory and name, each labelled with the
 // drive it is on: a folder on another device is a drive mounted inside the
-// root, and gets its own volume. found counts the run's files across its
-// roots, for Progress.
-func (s *Scanner) walkRoot(ctx context.Context, absRoot, volumeUUID string, output chan<- FileDiscovery, found *atomic.Int64) (walkResult, error) {
+// root, and gets its own volume. Folders settings ignore are skipped, the root
+// included. found counts the run's files across its roots, for Progress.
+func (s *Scanner) walkRoot(ctx context.Context, absRoot, volumeUUID string, settings config.Settings, output chan<- FileDiscovery, found *atomic.Int64) (walkResult, error) {
 	var gaps walkGaps
 	unsupported := 0 // summed into one warning: a folder of documents is not a flood of problems
 
@@ -266,6 +276,10 @@ func (s *Scanner) walkRoot(ctx context.Context, absRoot, volumeUUID string, outp
 		// Skip ignored directories
 		if d.IsDir() {
 			if s.classifier.ShouldIgnoreDir(d.Name()) {
+				return filepath.SkipDir
+			}
+			if _, ignored := settings.IgnoredFolder(p); ignored {
+				s.log.Debug("Ignored folder", "walkingPath", s.path.RelativeToHome(p))
 				return filepath.SkipDir
 			}
 			// compared with the drive holding it, so only the mount point
@@ -447,6 +461,27 @@ func (s *Scanner) sweep(ctx context.Context, scan int64, r sweptRoot, gaps walkG
 	}
 	if len(gone) > 0 {
 		s.log.Info("Removed vanished files", "path", root, "filesRemoved", len(gone))
+	}
+	return nil
+}
+
+// forgetIgnored forgets every file recorded under the ignored folders, on any
+// drive, whatever this scan walks: the walk skips them, and a root holding
+// nothing else would look empty to the sweep, which then keeps its rows.
+func (s *Scanner) forgetIgnored(ctx context.Context, folders []string) error {
+	for _, folder := range folders {
+		trimmed := strings.TrimSuffix(folder, "/")
+		var gone []int64
+		if err := s.db.SQL.SelectContext(ctx, &gone, `SELECT id FROM file_registry WHERE `+underDir,
+			trimmed, trimmed+"/", trimmed+string(rune('/'+1))); err != nil {
+			return fmt.Errorf("forget ignored %q: %w", folder, err)
+		}
+		if err := s.db.Forget(ctx, gone); err != nil {
+			return fmt.Errorf("forget ignored %q: %w", folder, err)
+		}
+		if len(gone) > 0 {
+			s.log.Info("Removed files in an ignored folder", "path", s.path.RelativeToHome(path.FromSourcePath(folder)), "filesRemoved", len(gone))
+		}
 	}
 	return nil
 }
