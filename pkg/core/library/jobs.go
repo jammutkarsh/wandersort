@@ -31,7 +31,7 @@ func (s *Session) Scan(ctx context.Context, paths []string, force bool, deps wor
 	}
 	defer done()
 	// refused before a library is made in a folder that is to be scanned
-	if _, err := workflow.CheckRoots(path.New(), s.OutputDir(), paths); err != nil {
+	if _, err := workflow.CheckRoots(path.New(), s.OutputDir(), s.Settings(), paths); err != nil {
 		return workflow.Result{}, err
 	}
 	if err := s.Open(ctx); err != nil {

@@ -323,7 +323,7 @@ func (m shellModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// replaces the folder list, so the list stays to fix; switching to
 		// another library in Settings runs the scan there
 		m.pendingScan = nil
-		if _, err := workflow.CheckRoots(path.New(), m.a.OutputDir(), msg.Paths); err != nil {
+		if _, err := workflow.CheckRoots(path.New(), m.a.OutputDir(), m.a.Settings(), msg.Paths); err != nil {
 			if errors.Is(err, workflow.ErrOverlapsLibrary) {
 				m.pendingScan = &msg
 				err = fmt.Errorf("%w, or another library in Settings", err)
@@ -981,9 +981,10 @@ func (a *app) newHomeScreen(ctx context.Context, lastScan []string) tui.HomeMode
 		LastScan:   lastScan,
 		History:    a.Configuration().SourceHistory(),
 		PickFolder: pickFolder,
-		// only the library overlap: anything else is the scan's to report
+		// only the library overlap and ignored folders: anything else is the scan's to report
 		Check: func(dir string) error {
-			if _, err := workflow.CheckRoots(paths, a.OutputDir(), []string{dir}); errors.Is(err, workflow.ErrOverlapsLibrary) {
+			_, err := workflow.CheckRoots(paths, a.OutputDir(), a.Settings(), []string{dir})
+			if errors.Is(err, workflow.ErrOverlapsLibrary) || errors.Is(err, workflow.ErrIgnoredFolder) {
 				return err
 			}
 			return nil

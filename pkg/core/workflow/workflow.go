@@ -54,6 +54,10 @@ type Progress struct {
 // library.
 var ErrOverlapsLibrary = errors.New("overlaps the library")
 
+// ErrIgnoredFolder means a folder to scan is one the library ignores, or sits
+// inside one.
+var ErrIgnoredFolder = errors.New("is ignored")
+
 // Workflow orchestrates the phases of one scan.
 type Workflow struct {
 	log    logger.Logger
@@ -143,7 +147,12 @@ func (wf *Workflow) RunScan(ctx context.Context, paths []string, force bool) (Re
 		return Result{}, err
 	}
 
-	roots, err := CheckRoots(wf.path, wf.outputDir, paths)
+	// the library's own, not the copy this workflow was built with
+	settings, err := config.LoadSettings(ctx, wf.db)
+	if err != nil {
+		return Result{}, err
+	}
+	roots, err := CheckRoots(wf.path, wf.outputDir, settings, paths)
 	if err != nil {
 		wf.log.Warn("Invalid scan roots", "error", err)
 		return Result{}, err
@@ -165,9 +174,10 @@ func (wf *Workflow) RunScan(ctx context.Context, paths []string, force bool) (Re
 }
 
 // CheckRoots is the folders a scan of paths walks (nested ones pruned), or why
-// it can't: a folder that is the library, holds it, or sits in it. The library
-// folder need not exist yet, so a scan is refused before one is made.
-func CheckRoots(r *path.Resolver, outputDir string, paths []string) ([]string, error) {
+// it can't: a folder that is the library, holds it, or sits in it, or one that
+// settings ignore. The library folder need not exist yet, so a scan is refused
+// before one is made.
+func CheckRoots(r *path.Resolver, outputDir string, settings config.Settings, paths []string) ([]string, error) {
 	roots, err := path.ReduceRoots(r, paths)
 	if err != nil {
 		return nil, err
@@ -179,6 +189,13 @@ func CheckRoots(r *path.Resolver, outputDir string, paths []string) ([]string, e
 	for _, root := range roots {
 		if path.Overlaps(root, library) {
 			return nil, fmt.Errorf("%s %w; pick another folder", r.RelativeToHome(root), ErrOverlapsLibrary)
+		}
+		if folder, ignored := settings.IgnoredFolder(root); ignored {
+			shown := r.Friendly(path.FromSourcePath(folder))
+			if path.ToSourcePath(root) != folder {
+				shown = r.Friendly(root) + " is inside " + shown + ", which"
+			}
+			return nil, fmt.Errorf("%s %w; stop ignoring it in Settings to add it", shown, ErrIgnoredFolder)
 		}
 	}
 	return roots, nil

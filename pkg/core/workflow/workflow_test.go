@@ -12,6 +12,7 @@ import (
 	"github.com/jammutkarsh/wandersort/pkg/db/dbtest"
 	"github.com/jammutkarsh/wandersort/pkg/location"
 	"github.com/jammutkarsh/wandersort/pkg/logger"
+	"github.com/jammutkarsh/wandersort/pkg/path"
 )
 
 func newTestWorkflow(t *testing.T) (*Workflow, *db.DB) {
@@ -109,7 +110,7 @@ func TestRunScanRefusesRootsOverlappingTheLibrary(t *testing.T) {
 	wf := NewWorkflow(d, logger.NewNoopLogger(), cfg, Deps{})
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := CheckRoots(wf.path, wf.outputDir, []string{tt.root})
+			_, err := CheckRoots(wf.path, wf.outputDir, config.Settings{}, []string{tt.root})
 			if got := errors.Is(err, ErrOverlapsLibrary); got != tt.refused {
 				t.Errorf("refused = %v (err %v), want %v", got, err, tt.refused)
 			}
@@ -119,6 +120,63 @@ func TestRunScanRefusesRootsOverlappingTheLibrary(t *testing.T) {
 	// and RunScan asks before walking anything
 	if _, err := wf.RunScan(context.Background(), []string{base}, false); !errors.Is(err, ErrOverlapsLibrary) {
 		t.Errorf("RunScan over the library's parent = %v, want ErrOverlapsLibrary", err)
+	}
+}
+
+// A scan root that is an ignored folder or sits in one is refused before
+// anything is walked, naming the folder to stop ignoring; a folder holding an
+// ignored one is scanned without it.
+func TestRunScanRefusesRootsInIgnoredFolders(t *testing.T) {
+	r := path.New()
+	base, err := r.RealPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"photos/wallpapers/2024", "photos/wallpapers-old"} {
+		if err := os.MkdirAll(filepath.Join(base, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wallpapers := filepath.Join(base, "photos", "wallpapers")
+	settings := config.DefaultSettings()
+	if err := settings.IgnoreFolder(r, wallpapers); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name    string
+		root    string
+		refused bool
+	}{
+		{"the ignored folder", wallpapers, true},
+		{"a folder inside it", filepath.Join(wallpapers, "2024"), true},
+		{"a folder holding it", filepath.Join(base, "photos"), false},
+		{"a sibling whose name starts the same", filepath.Join(base, "photos", "wallpapers-old"), false},
+	}
+	library := filepath.Join(base, "library")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := CheckRoots(r, library, settings, []string{tt.root})
+			if got := errors.Is(err, ErrIgnoredFolder); got != tt.refused {
+				t.Errorf("refused = %v (err %v), want %v", got, err, tt.refused)
+			}
+		})
+	}
+
+	shown := &path.Resolver{HomeDir: base}
+	_, err = CheckRoots(shown, library, settings, []string{filepath.Join(wallpapers, "2024")})
+	want := "photos/wallpapers/2024, in your home folder is inside photos/wallpapers, in your home folder, which is ignored; stop ignoring it in Settings to add it"
+	if err == nil || err.Error() != filepath.FromSlash(want) {
+		t.Errorf("message = %v, want %q", err, want)
+	}
+
+	// and RunScan asks the library's own settings before walking anything
+	wf, d := newTestWorkflow(t)
+	wf.deps.Exiftool = func(context.Context) (string, error) { return "", errors.New("a scan ran") }
+	if err := config.SaveSettings(context.Background(), d, settings); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wf.RunScan(context.Background(), []string{wallpapers}, false); !errors.Is(err, ErrIgnoredFolder) {
+		t.Errorf("RunScan of an ignored folder = %v, want ErrIgnoredFolder", err)
 	}
 }
 

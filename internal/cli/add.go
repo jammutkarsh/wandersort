@@ -143,7 +143,7 @@ func (a *app) addPlain(paths []string, force bool, res *addResult) error {
 
 	isNew := !a.LibraryExists()
 	// refused before a library is made in a folder that is to be scanned
-	if _, err := workflow.CheckRoots(path.New(), a.OutputDir(), paths); err != nil {
+	if _, err := workflow.CheckRoots(path.New(), a.OutputDir(), a.Settings(), paths); err != nil {
 		return err
 	}
 	if err := a.Open(ctx); err != nil {
