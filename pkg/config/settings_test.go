@@ -87,21 +87,6 @@ func TestIgnoreFolder(t *testing.T) {
 	}
 }
 
-// Stopping ignoring a folder leaves every folder sent elsewhere as it was.
-func TestStopIgnoring(t *testing.T) {
-	s := Settings{FolderRules: []FolderRule{
-		{Source: "/a"},
-		{Source: "/b", SendTo: "B"},
-		{Source: "/c"},
-	}}
-	s.StopIgnoring("/a")
-	s.StopIgnoring("/b")
-	want := []FolderRule{{Source: "/b", SendTo: "B"}, {Source: "/c"}}
-	if !slices.Equal(s.FolderRules, want) {
-		t.Errorf("rules = %+v, want %+v", s.FolderRules, want)
-	}
-}
-
 // Ignored folders change what a scan records, not how the plan is laid out.
 func TestSamePlan(t *testing.T) {
 	base := Settings{Rules: []string{"date"}, FolderRules: []FolderRule{{Source: "/a"}, {Source: "/t", SendTo: "T"}}}

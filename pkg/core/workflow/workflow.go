@@ -195,7 +195,7 @@ func CheckRoots(r *path.Resolver, outputDir string, settings config.Settings, pa
 			if path.ToSourcePath(root) != folder {
 				shown = r.Friendly(root) + " is inside " + shown + ", which"
 			}
-			return nil, fmt.Errorf("%s %w; stop ignoring it in Settings to add it", shown, ErrIgnoredFolder)
+			return nil, fmt.Errorf("%s %w; stop ignoring it to add it", shown, ErrIgnoredFolder)
 		}
 	}
 	return roots, nil

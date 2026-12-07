@@ -15,7 +15,6 @@ import (
 	"github.com/jammutkarsh/wandersort/pkg/install/installtest"
 	"github.com/jammutkarsh/wandersort/pkg/location"
 	"github.com/jammutkarsh/wandersort/pkg/logger"
-	"github.com/jammutkarsh/wandersort/pkg/path"
 	"github.com/jammutkarsh/wandersort/pkg/tui"
 )
 
@@ -157,7 +156,7 @@ func TestConfig(t *testing.T) {
 			for _, r := range rows {
 				labels = append(labels, r.Label)
 			}
-			if want := []string{"Library folder", "Folder layout", "Home", "Extra options", "Ignored folders"}; !reflect.DeepEqual(labels, want) {
+			if want := []string{"Library folder", "Folder layout", "Home", "Extra options"}; !reflect.DeepEqual(labels, want) {
 				t.Fatalf("rows = %v, want %v", labels, want)
 			}
 			if rows[0].Edit == nil {
@@ -184,75 +183,27 @@ func TestConfig(t *testing.T) {
 				t.Error("saving the fine-tuning row must hand the new answer over")
 			}
 		}},
-		// The ignored folders row lists them ticked: unticking one stops
-		// ignoring it, and a typed or dropped folder joins them, canonical.
-		// Folders sent elsewhere stay, whichever row is saved.
-		{"IgnoredFoldersRowAddsAndRemoves", func(t *testing.T) {
-			geonames := func() (*location.Resolver, error) { return nil, install.ErrPending }
-			none := &app{Session: library.New(testConfig(t), logger.NewNoopLogger(), nil)}
-			if fields := none.newSettingsForm(context.Background(), geonames).ignoredFields(); len(fields) != 1 || fields[0].Title != "Which folder to ignore?" {
-				t.Errorf("with nothing ignored the edit has %d steps, want only the folder to ignore", len(fields))
-			}
-
+		// Every row's edit hands over the folder rules it did not touch,
+		// copied as is and ignored alike: the form asks about other settings.
+		{"EditsKeepFolderRules", func(t *testing.T) {
 			cfg := testConfig(t)
-			home, err := path.New().RealPath(os.Getenv("HOME"))
-			if err != nil {
-				t.Fatal(err)
+			cfg.FolderRules = []config.FolderRule{
+				{Source: "/<skipped>"},
+				{Source: "/<walls>", SendTo: "<walls>"},
 			}
-			t.Setenv("HOME", home) // spelled as the stored folders are, so they show home-relative
-			for _, d := range []string{"Wallpapers", "Downloads"} {
-				if err := os.Mkdir(filepath.Join(home, d), 0o755); err != nil {
-					t.Fatal(err)
-				}
-			}
-			sent := config.FolderRule{Source: "/<trip>", SendTo: "<library folder>"}
-			cfg.FolderRules = []config.FolderRule{{Source: path.ToSourcePath(filepath.Join(home, "Wallpapers"))}, sent}
 			a := &app{Session: library.New(cfg, logger.NewNoopLogger(), nil)}
-			rows := a.settingsRows(context.Background(), geonames)()
-			var row tui.SettingRow
-			for _, r := range rows {
-				if r.Label == "Ignored folders" {
-					row = r
+			for _, row := range a.settingsRows(context.Background(), func() (*location.Resolver, error) { return nil, install.ErrPending })() {
+				if row.Label == "Library folder" {
+					continue // a switch, not a save
 				}
-			}
-			if row.Value != "1 folder" || row.Edit == nil {
-				t.Fatalf("ignored folders row = %q (editable %v), want %q", row.Value, row.Edit != nil, "1 folder")
-			}
-
-			fields, save := row.Edit()
-			kept := fieldByTitle(t, fields, "Which folders stay ignored?")
-			wallpapers := "Wallpapers, in your home folder"
-			if !reflect.DeepEqual(kept.Options, []string{wallpapers}) || !kept.Selected[wallpapers] {
-				t.Errorf("stay ignored: options %v ticked %v, want %q ticked", kept.Options, kept.Selected, wallpapers)
-			}
-			kept.Selected[wallpapers] = false
-			add := fieldByTitle(t, fields, "Which folder to ignore?")
-			if err := add.Validator(" "); err != nil {
-				t.Errorf("an empty folder must stay skippable, got %v", err)
-			}
-			if err := add.Validator("~/Missing"); err == nil {
-				t.Error("a folder that isn't there must be refused")
-			}
-			*add.Value = "'~/Downloads' "
-			if err := save(); err != nil {
-				t.Fatal(err)
-			}
-			want := []config.FolderRule{sent, {Source: path.ToSourcePath(filepath.Join(home, "Downloads"))}}
-			if a.settingsToSave == nil || !reflect.DeepEqual(a.settingsToSave.FolderRules, want) {
-				t.Errorf("handed over %+v, want folder rules %+v", a.settingsToSave, want)
-			}
-			if !a.settingsToSave.SamePlan(cfg.Settings) {
-				t.Errorf("the ignored folders row changed more than them: %+v, was %+v", a.settingsToSave, cfg.Settings)
-			}
-
-			a.settingsToSave = nil
-			fields, save = setupFields(a, geonames)
-			*fieldByTitle(t, fields, "Where's home?").Value = "Indore"
-			if err := save(); err != nil {
-				t.Fatal(err)
-			}
-			if a.settingsToSave == nil || !reflect.DeepEqual(a.settingsToSave.FolderRules, cfg.FolderRules) {
-				t.Errorf("saving home handed over %+v, want folder rules %+v kept", a.settingsToSave, cfg.FolderRules)
+				a.settingsToSave = nil
+				_, save := row.Edit()
+				if err := save(); err != nil {
+					t.Fatalf("%s: save: %v", row.Label, err)
+				}
+				if a.settingsToSave == nil || !reflect.DeepEqual(a.settingsToSave.FolderRules, cfg.FolderRules) {
+					t.Errorf("%s: handed-over settings %+v, want the folder rules %v kept", row.Label, a.settingsToSave, cfg.FolderRules)
+				}
 			}
 		}},
 		// A folder dropped on the terminal arrives quoted or backslash-escaped;

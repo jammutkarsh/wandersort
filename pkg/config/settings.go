@@ -141,12 +141,6 @@ func (s *Settings) PutFolderRule(rule FolderRule) {
 	s.FolderRules = append(s.FolderRules, rule)
 }
 
-// StopIgnoring lets scans walk into source again; a folder sent elsewhere
-// stays as it is.
-func (s *Settings) StopIgnoring(source string) {
-	s.FolderRules = slices.DeleteFunc(slices.Clone(s.FolderRules), func(f FolderRule) bool { return f.Source == source && f.SendTo == "" })
-}
-
 // LoadSettings reads the library's settings. A library that has never been
 // through the wizard has no row yet and gets the defaults; a setting the stored
 // value predates keeps its default too.

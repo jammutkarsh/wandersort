@@ -165,7 +165,7 @@ func TestRunScanRefusesRootsInIgnoredFolders(t *testing.T) {
 
 	shown := &path.Resolver{HomeDir: base}
 	_, err = CheckRoots(shown, library, settings, []string{filepath.Join(wallpapers, "2024")})
-	want := "photos/wallpapers/2024, in your home folder is inside photos/wallpapers, in your home folder, which is ignored; stop ignoring it in Settings to add it"
+	want := "photos/wallpapers/2024, in your home folder is inside photos/wallpapers, in your home folder, which is ignored; stop ignoring it to add it"
 	if err == nil || err.Error() != filepath.FromSlash(want) {
 		t.Errorf("message = %v, want %q", err, want)
 	}
