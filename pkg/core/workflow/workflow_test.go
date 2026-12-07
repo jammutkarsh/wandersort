@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/jammutkarsh/wandersort/pkg/config"
@@ -319,5 +320,46 @@ func TestVFSPhaseKeepsSettingsSavedSinceItWasBuilt(t *testing.T) {
 	}
 	if !got.Equal(saved) {
 		t.Errorf("library settings after a scan = %v, want the saved %v", got.Rules, saved.Rules)
+	}
+}
+
+// A copy-as-is rule is saved with the library, so every scan's plan step puts
+// the folder's files there again, new files included: unlike a one-off
+// Organise edit, which the next scan's plan replaces.
+func TestFolderRuleSurvivesARescan(t *testing.T) {
+	ctx := context.Background()
+	wf, d := newTestWorkflow(t)
+	wf.deps = Deps{Location: func(context.Context) (*location.Resolver, error) { return nil, nil }}
+	saved := config.DefaultSettings()
+	saved.FolderRules = []config.FolderRule{{Source: "/drive/walls", SendTo: "Wallpapers"}}
+	if err := config.SaveSettings(ctx, d, saved); err != nil {
+		t.Fatal(err)
+	}
+	scan := func() {
+		t.Helper()
+		for _, phase := range wf.workflowPhases(&Result{}, false) {
+			if phase.kind != workflowPhaseVFS {
+				continue
+			}
+			if _, err := phase.run(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	dbtest.SeedFile(t, d, 1, "/drive/walls", "IMG_0001.JPG", 10)
+	dbtest.SeedHash(t, d, 1, "a")
+	scan()
+	dbtest.SeedFile(t, d, 2, "/drive/walls/2019", "IMG_0002.JPG", 10)
+	dbtest.SeedHash(t, d, 2, "b")
+	scan()
+
+	var targets []string
+	if err := d.SQL.SelectContext(ctx, &targets, `SELECT target_path FROM virtual_fs_entries ORDER BY file_id`); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"Wallpapers/IMG_0001.JPG", "Wallpapers/2019/IMG_0002.JPG"}
+	if !slices.Equal(targets, want) {
+		t.Errorf("targets after a re-scan = %v, want %v", targets, want)
 	}
 }

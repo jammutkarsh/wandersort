@@ -18,6 +18,7 @@ import (
 	"github.com/jammutkarsh/wandersort/pkg/install/installtest"
 	"github.com/jammutkarsh/wandersort/pkg/location"
 	"github.com/jammutkarsh/wandersort/pkg/logger"
+	wspath "github.com/jammutkarsh/wandersort/pkg/path"
 )
 
 type entryRow struct {
@@ -37,13 +38,14 @@ func newHarness(t *testing.T) *harness {
 	return &harness{d: dbtest.New(t)}
 }
 
-// addFile seeds a registry row (under the /src root) plus a master metadata
-// row carrying the given EXIF values, as the hash phase would have persisted
+// addFile seeds a registry row (under the /src root, in source-path form as a
+// scan stores it) plus a master metadata row carrying the given EXIF values,
+// as the hash phase would have persisted
 func (h *harness) addFile(t *testing.T, relPath, mediaType string, meta classifier.CommonMetadata) int64 {
 	t.Helper()
 	h.nextID++
 	id := h.nextID
-	dir := filepath.Join("/src", filepath.Dir(relPath))
+	dir := wspath.ToSourcePath(filepath.Join("/src", filepath.Dir(relPath)))
 	name := filepath.Base(relPath)
 	if _, err := h.d.SQL.ExecContext(context.Background(), `
 		INSERT INTO file_registry (id, file_dir, file_name, file_size, file_modified_at,

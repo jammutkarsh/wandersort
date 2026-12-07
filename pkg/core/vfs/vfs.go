@@ -43,6 +43,9 @@ func New(db *db.DB, resolver *location.Resolver, log logger.Logger, cfg Config) 
 // (config, anchors, then Run) and writes those settings with it, in one
 // transaction: a proposal that fails or is cut short leaves both as they were.
 func Propose(ctx context.Context, database *db.DB, resolver *location.Resolver, appCfg *config.Configuration, log logger.Logger) (int, error) {
+	if err := checkSendTo(appCfg.FolderRules); err != nil {
+		return 0, err
+	}
 	// a new proposal has new folder IDs, so old review edits are void
 	if appCfg.AppDBPath != "" {
 		if n, err := CountEdits(filepath.Dir(appCfg.AppDBPath)); err == nil && n > 0 {
@@ -154,10 +157,13 @@ const masterColumns = `
 	FROM file_registry fr
 	JOIN file_metadata fm ON fm.file_id = fr.id`
 
-// placedTimes is the capture time of every dated placed file.
+// placedTimes is the capture time of every dated placed file, but those
+// copied as is: they were never sorted into an event.
 func (v *VFS) placedTimes(ctx context.Context) ([]time.Time, error) {
 	var placed []masterFile
-	if err := v.db.SQL.SelectContext(ctx, &placed, masterColumns+` WHERE fr.placed = 1`); err != nil {
+	if err := v.db.SQL.SelectContext(ctx, &placed, masterColumns+` WHERE fr.placed = 1 AND fr.id NOT IN (
+		SELECT vfe.file_id FROM virtual_fs_entries vfe JOIN folder_nodes fn ON fn.id = vfe.node_id
+		WHERE fn.level = ?)`, LevelSendTo); err != nil {
 		return nil, fmt.Errorf("query placed files: %w", err)
 	}
 	times := make([]time.Time, 0, len(placed))

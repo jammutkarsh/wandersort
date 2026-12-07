@@ -35,8 +35,12 @@ func Plan(ctx context.Context, masters []masterFile, cfg Config, geo *location.R
 // assignTargetPaths sets every master's targetPath from its derived facts.
 // Each step edits masters in place and reads what earlier steps wrote, so the
 // step order is the rule. Plan and PreviewPaths both run all of it.
-func assignTargetPaths(ctx context.Context, masters []masterFile, cfg Config) {
+func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 	hasLocationRule := slices.Contains(cfg.Rules, RuleLocation)
+
+	// 0. A file under a copy-as-is rule takes no part in the layout: steps 1-6
+	// see only the rest, and step 7 puts it in the rule's folders.
+	masters := all[:setAsideSent(all, cfg.SendTo)]
 
 	// 1. Cluster by capture time (one cluster ≈ one event). Sorts masters.
 	// Writes folderDate for short clusters, and clusterID + eventSegment for
@@ -280,6 +284,10 @@ func assignTargetPaths(ctx context.Context, masters []masterFile, cfg Config) {
 
 	// 7. Build each targetPath: a directory per file, then a collision-free
 	// file name in it.
+	// Capture groups and Live Photo pairs span every file, sent ones too, so
+	// a pair keeps one suffix in a copy-as-is folder; a group never mixes the
+	// two (one source folder).
+	masters = all
 	for i := range masters {
 		masters[i].orderTime, masters[i].orderHash = masters[i].takenAt, masters[i].contentID()
 	}
@@ -289,6 +297,13 @@ func assignTargetPaths(ctx context.Context, masters []masterFile, cfg Config) {
 	// dirFor writes only its own master's dir, so directories fan out.
 	forEachMaster(ctx, masters, cfg.Workers, func(i int, m *masterFile) {
 		switch {
+		case len(m.sendTo) > 0:
+			// never routed: every placed copy-as-is folder would match it
+			m.dir = make([]segment, len(m.sendTo))
+			for d, name := range m.sendTo {
+				m.dir[d] = segment{name, LevelSendTo, Bounds{{}}}
+			}
+			return
 		case grouped[i]: // a capture group shares its leader's directory
 		case m.MediaType == classifier.MediaTypeSidecar:
 			// an unpaired sidecar has nothing to derive a folder from

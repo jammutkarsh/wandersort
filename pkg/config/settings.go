@@ -108,22 +108,37 @@ func (s Settings) IgnoredFolder(dir string) (string, bool) {
 // IgnoreFolder makes dir, stored canonical, a folder no scan walks into. It
 // replaces any other decision about that folder.
 func (s *Settings) IgnoreFolder(r *path.Resolver, dir string) error {
-	canonical, err := r.RealPath(dir)
+	source, err := FolderSource(r, dir)
 	if err != nil {
 		return err
+	}
+	s.PutFolderRule(FolderRule{Source: source})
+	return nil
+}
+
+// FolderSource is the folder dir as a rule stores it: canonical (symlinks
+// resolved, on-disk spelling), in source-path form.
+func FolderSource(r *path.Resolver, dir string) (string, error) {
+	canonical, err := r.RealPath(dir)
+	if err != nil {
+		return "", err
 	}
 	isDir, err := r.IsDirectory(canonical)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if !isDir {
-		return fmt.Errorf("%s: %w", r.Friendly(canonical), path.ErrNotDirectory)
+		return "", fmt.Errorf("%s: %w", r.Friendly(canonical), path.ErrNotDirectory)
 	}
-	source := path.ToSourcePath(canonical)
+	return path.ToSourcePath(canonical), nil
+}
+
+// PutFolderRule makes rule the one decision about its folder, the latest
+// replacing any other.
+func (s *Settings) PutFolderRule(rule FolderRule) {
 	// cloned: a copy of these settings may share the slice
-	s.FolderRules = slices.DeleteFunc(slices.Clone(s.FolderRules), func(f FolderRule) bool { return f.Source == source })
-	s.FolderRules = append(s.FolderRules, FolderRule{Source: source})
-	return nil
+	s.FolderRules = slices.DeleteFunc(slices.Clone(s.FolderRules), func(f FolderRule) bool { return f.Source == rule.Source })
+	s.FolderRules = append(s.FolderRules, rule)
 }
 
 // StopIgnoring lets scans walk into source again; a folder sent elsewhere

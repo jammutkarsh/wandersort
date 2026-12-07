@@ -44,6 +44,9 @@ type Config struct {
 	// SavedPlaces is the same places as the names the user typed, before
 	// resolution — what the settings hold and what a save is compared against.
 	SavedPlaces []string
+	// SendTo is the copy-as-is rules (SendTo set): their files skip the
+	// layout and keep their folders; see setAsideSent.
+	SendTo []config.FolderRule
 	// Placed is the library-relative path of every file already placed, loaded
 	// by Run. assignTargetPaths never hands one of these names to a new file.
 	Placed []string
@@ -120,6 +123,11 @@ func ConfigFor(appCfg *config.Configuration) Config {
 	cfg.MergeSameLocationDays = appCfg.MergeSameLocationDays
 	cfg.Workers = appCfg.Workers
 	cfg.SavedPlaces = appCfg.SavedPlaces()
+	for _, r := range appCfg.FolderRules {
+		if r.SendTo != "" {
+			cfg.SendTo = append(cfg.SendTo, r)
+		}
+	}
 	switch {
 	// RuleNone is interpreted only here
 	case len(appCfg.Rules) == 1 && appCfg.Rules[0] == RuleNone:
@@ -174,7 +182,10 @@ type masterFile struct {
 	clusterID    string // set when the location decision came from cluster logic
 	eventSegment string // dated segment for unresolved clusters, e.g. "03-05"
 	dayOverride  string // date-level range label from assignTargetPaths step 6, e.g. "02_04"
-	targetPath   string
+	// sendTo is the folders a copy-as-is rule puts this file in, top first;
+	// nil = the layout's
+	sendTo     []string
+	targetPath string
 	// dir is targetPath's directory, one segment per folder, top first: set
 	// by dirFor, or by route from the placed folder it sent the file into
 	dir           []segment
