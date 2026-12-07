@@ -35,6 +35,6 @@ We have strict coding standards to maintain the quality of the codebase. Please 
 
 ## 5. License of Contributions
 
-WanderSort is licensed under the [GNU AGPL v3.0 only](LICENSE). Before your first pull request is merged, sign the [Contributor License Agreement](CLA.md): the CLA bot comments on the pull request and you reply with the sentence it gives. You sign once; later pull requests need nothing more.
+WanderSort is licensed under the [GNU AGPL v3.0 only](LICENSE). Before your first pull request is merged, sign the [Contributor License Agreement](CLA.md): CLA assistant comments on the pull request with a link where you sign with your GitHub account. You sign once; later pull requests need nothing more.
 
 The CLA lets the maintainer use your contribution in WanderSort's paid software as well as in this open-source repository, which always keeps it under the AGPL. You keep the copyright in your work.
