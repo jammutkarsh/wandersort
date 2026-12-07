@@ -1018,10 +1018,6 @@ func (m shellModel) tabParts() []string {
 
 /* --- screen constructors --- */
 
-// folderRulesOnAddTab shows the Copy as is and Ignore lists on the Add tab.
-// Off until they ship: the rules saved in a library still apply to every scan.
-const folderRulesOnAddTab = false
-
 // newHomeScreen builds the folder-input screen.
 func (a *app) newHomeScreen(ctx context.Context, lastScan []string) tui.HomeModel {
 	return tui.NewHomeModel(a.homeConfig(ctx, lastScan))
@@ -1047,8 +1043,7 @@ func (a *app) homeConfig(ctx context.Context, lastScan []string) tui.HomeConfig 
 			}
 			return nil
 		},
-		FolderRules: folderRulesOnAddTab,
-		Rules:       a.shownSettings().FolderRulesHere(),
+		Rules: a.shownSettings().FolderRulesHere(),
 	}
 }
 

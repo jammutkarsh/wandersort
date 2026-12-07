@@ -126,9 +126,6 @@ type HomeConfig struct {
 	// PickFolder opens the system's folder dialog and returns the folder
 	// chosen ("" when closed without one); nil leaves the dialog out.
 	PickFolder func() (string, error)
-	// FolderRules turns on the Copy as is and Ignore lists and ctrl+t, which
-	// picks what adding a folder does; off, none of it shows.
-	FolderRules bool
 	// Rules is the saved folder rules whose folders are here now.
 	Rules []config.FolderRule
 }
@@ -191,9 +188,9 @@ type HomeModel struct {
 	showKeys bool // the ? overlay is up
 	picking  bool // the folder window is open; one at a time
 
-	// with FolderRules on: what enter adds as, the saved rules listed, the
-	// folders made copy as is here (rule sources), the rule lifted into the
-	// input ("" = none) and the mode the walk began in
+	// what enter adds as, the saved rules listed, the folders made copy as is
+	// here (rule sources), the rule lifted into the input ("" = none) and the
+	// mode the walk began in
 	mode       FolderMode
 	rules      []config.FolderRule
 	copied     []string
@@ -217,8 +214,9 @@ var homeKeys = []KeyGroup{
 		{"ctrl+o", "choose a folder in a window"},
 		{"enter", "add the folder typed"},
 		{"tab", "complete the folder name"},
-		{"↑ ↓", "on an empty line: recent folders"},
-		{"ctrl+x", "remove the last folder"},
+		{"↑ ↓", "on an empty line: the folders listed, then recent ones"},
+		{"ctrl+x", "remove the folder shown, or the last one in this list"},
+		{"ctrl+t", "switch what adding does: add, copy as is, ignore"},
 	}},
 	{"Adding", []KeyLine{
 		{"enter", "on an empty line: scan the folders listed"},
@@ -232,24 +230,9 @@ var homeKeys = []KeyGroup{
 	}},
 }
 
-// keys is the Add tab's key list; FolderRules adds ctrl+t and widens ctrl+x.
-func (m HomeModel) keys() []KeyGroup {
-	if !m.cfg.FolderRules {
-		return homeKeys
-	}
-	keys := slices.Clone(homeKeys)
-	folders := slices.Clone(keys[0].Keys)
-	folders[len(folders)-2] = KeyLine{"↑ ↓", "on an empty line: the folders listed, then recent ones"}
-	folders[len(folders)-1] = KeyLine{"ctrl+x", "remove the folder shown, or the last one in this list"}
-	keys[0].Keys = append(folders, KeyLine{"ctrl+t", "switch what adding does: add, copy as is, ignore"})
-	return keys
-}
-
 func NewHomeModel(cfg HomeConfig) HomeModel {
 	paths := path.New()
 	ti := textinput.New()
-	ti.Prompt = Prompt()
-	ti.Placeholder = "Drop a folder here, or type its path"
 	ti.Focus()
 	m := HomeModel{cfg: cfg, ti: ti, paths: paths, suggCursor: -1, histIdx: -1, lifted: -1, rules: cfg.Rules}
 	m.setMode(ModeAdd)
@@ -266,9 +249,6 @@ var placeholders = [...]string{
 
 // setMode makes enter add as mode; the prompt takes its colour.
 func (m *HomeModel) setMode(mode FolderMode) {
-	if !m.cfg.FolderRules {
-		return
-	}
 	m.mode = mode
 	m.ti.Prompt = modeStyles[mode].Render("❯ ")
 	m.ti.Placeholder = placeholders[mode]
@@ -363,10 +343,8 @@ func (m HomeModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		case "ctrl+t":
-			if m.cfg.FolderRules {
-				m.setMode((m.mode + 1) % FolderMode(len(modeNames)))
-				return m, nil
-			}
+			m.setMode((m.mode + 1) % FolderMode(len(modeNames)))
+			return m, nil
 		case "ctrl+r":
 			if m.lib.Planned > 0 {
 				a := DiscardPlanAsk(m.lib.Planned)
@@ -374,11 +352,7 @@ func (m HomeModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		case "ctrl+x":
-			if m.cfg.FolderRules {
-				return m, m.remove()
-			}
-			m.drop(len(m.added) - 1)
-			return m, nil
+			return m, m.remove()
 		case "up":
 			switch {
 			case m.suggCursor > -1: // walking the completion list
@@ -434,7 +408,7 @@ func (m *HomeModel) walkHistory(step int) {
 		m.walk, m.walkFrom = m.walkSteps(), m.mode
 	}
 	if m.lifted >= 0 {
-		// ctrl+x may have shortened the list since the folder was lifted
+		// the list may be shorter than when the folder was lifted
 		m.added = slices.Insert(m.added, min(m.lifted, len(m.added)), m.walk[m.histIdx].dir)
 		m.lifted = -1
 	}
@@ -489,9 +463,9 @@ func (m HomeModel) walkSteps() []walkStep {
 	return steps
 }
 
-// listed is the saved rules shown in mode's list: none with FolderRules off.
+// listed is the saved rules shown in mode's list.
 func (m HomeModel) listed(mode FolderMode) []config.FolderRule {
-	if !m.cfg.FolderRules || mode == ModeAdd {
+	if mode == ModeAdd {
 		return nil
 	}
 	var out []config.FolderRule
@@ -693,7 +667,7 @@ func (m HomeModel) View() string {
 
 	view := Screen(b.String(), m.footer(), m.h)
 	if m.showKeys {
-		return KeyHelp(view, m.keys(), m.w, m.h)
+		return KeyHelp(view, homeKeys, m.w, m.h)
 	}
 	return view
 }
@@ -701,7 +675,7 @@ func (m HomeModel) View() string {
 // titleStyle is how a list's title reads: in its mode's colour while adding
 // goes to it.
 func (m HomeModel) titleStyle(mode FolderMode) lipgloss.Style {
-	if m.cfg.FolderRules && m.mode == mode {
+	if m.mode == mode {
 		return modeStyles[mode]
 	}
 	return Text.Bold(true)
@@ -737,10 +711,10 @@ func (m HomeModel) ruleList(mode FolderMode) string {
 }
 
 // clickToLift makes a listed folder's line lift it into the input on a click,
-// as ↑/↓ would; not while a path is being typed, nor with FolderRules off.
+// as ↑/↓ would; not while a path is being typed.
 func (m HomeModel) clickToLift(line string, st walkStep) string {
 	walk, at := m.walk, m.histIdx
-	if !m.cfg.FolderRules || (at < 0 && m.ti.Value() != "") {
+	if at < 0 && m.ti.Value() != "" {
 		return line
 	}
 	if at < 0 {
@@ -827,9 +801,7 @@ func (m HomeModel) footer() string {
 	} else {
 		hints = append(hints, KeyHint("enter", "add"))
 	}
-	if m.cfg.FolderRules {
-		hints = append(hints, KeyHint("ctrl+t", modeNames[(m.mode+1)%FolderMode(len(modeNames))]))
-	}
+	hints = append(hints, KeyHint("ctrl+t", modeNames[(m.mode+1)%FolderMode(len(modeNames))]))
 	if m.cfg.PickFolder != nil && !m.picking {
 		hints = append(hints, KeyHint("ctrl+o", "choose a folder"))
 	}

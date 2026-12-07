@@ -17,18 +17,16 @@ import (
 	"github.com/jammutkarsh/wandersort/pkg/tui"
 )
 
-// rulesShell is a shell over an open library whose Add tab has folder rules
-// on, as the CLI will once they ship.
+// rulesShell is a shell over an open library, wide enough for a temporary
+// folder's whole path on its Add tab.
 func rulesShell(t *testing.T) shellModel {
 	t.Helper()
 	m := testShell(t)
 	if err := m.a.Open(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	cfg := m.a.homeConfig(m.ctx, nil)
-	cfg.FolderRules = true
-	m.w = 240 // wide enough for a temporary folder's whole path
-	m.place(tabScan, tui.NewHomeModel(cfg))
+	m.w = 240
+	m.place(tabScan, m.a.newHomeScreen(m.ctx, nil))
 	return m
 }
 
@@ -59,6 +57,13 @@ func landSave(t *testing.T, m shellModel) shellModel {
 
 func addTab(m shellModel) string {
 	return strings.ReplaceAll(ansi.Strip(m.screens[tabScan].View()), " ", " ")
+}
+
+// The shell's Add tab offers the folder modes: ctrl+t names the next one.
+func TestAddTabOffersFolderModes(t *testing.T) {
+	if v := addTab(testShell(t)); !strings.Contains(v, "ctrl+t copy as is") {
+		t.Errorf("the Add tab should offer copy as is:\n%s", v)
+	}
 }
 
 // A folder made copy as is on the Add tab is saved as a rule named after it

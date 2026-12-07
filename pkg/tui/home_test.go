@@ -183,8 +183,8 @@ func TestHome(t *testing.T) {
 				t.Errorf("↓ past the newest: input %q, list %v; want empty, list whole", m.ti.Value(), m.added)
 			}
 		}},
-		// Dropping the folder lifted into the input for editing, then walking
-		// on, must not index past the shortened list.
+		// Removing the folder lifted into the input for editing, then walking
+		// again, must not index past the shortened list.
 		{"WalkAfterDroppingTheLiftedFolder", func(t *testing.T) {
 			m := typeHome(typeHome(NewHomeModel(HomeConfig{}), t.TempDir()), t.TempDir())
 			press := func(k tea.KeyType) {
@@ -192,7 +192,7 @@ func TestHome(t *testing.T) {
 				m = next.(HomeModel)
 			}
 			press(tea.KeyUp)    // the newest is lifted into the input
-			press(tea.KeyCtrlX) // the other one is dropped, the list is empty
+			press(tea.KeyCtrlX) // and removed: one folder is left
 			press(tea.KeyUp)
 			press(tea.KeyDown)
 		}},

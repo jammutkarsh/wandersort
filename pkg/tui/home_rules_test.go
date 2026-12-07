@@ -8,105 +8,13 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
-	"github.com/muesli/termenv"
 
 	"github.com/jammutkarsh/wandersort/pkg/config"
 	"github.com/jammutkarsh/wandersort/pkg/path"
 )
 
-// homeScenarioViews drives the Add tab through adding, walking, removing and
-// help, the folders made under a fresh HOME, and returns every view on the way.
-func homeScenarioViews(t *testing.T, cfg func(home string) HomeConfig) []string {
-	t.Helper()
-	// in colour, so a colour that changed shows
-	profile, dark := lipgloss.ColorProfile(), lipgloss.HasDarkBackground()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	lipgloss.SetHasDarkBackground(true)
-	t.Cleanup(func() {
-		lipgloss.SetColorProfile(profile)
-		lipgloss.SetHasDarkBackground(dark)
-	})
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	for _, d := range []string{"trip", "walls", "older"} {
-		if err := os.Mkdir(filepath.Join(home, d), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var views []string
-	var m tea.Model = NewHomeModel(cfg(home))
-	m, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 16})
-	m, _ = m.Update(HomeLibraryMsg{Planned: 3, Placed: 2})
-	views = append(views, m.View())
-	for _, k := range []tea.KeyMsg{
-		{Type: tea.KeyRunes, Runes: []rune("~/trip")},
-		{Type: tea.KeyEnter},
-		{Type: tea.KeyRunes, Runes: []rune("~/walls")},
-		{Type: tea.KeyEnter},
-		{Type: tea.KeyCtrlT},
-		{Type: tea.KeyUp},
-		{Type: tea.KeyUp},
-		{Type: tea.KeyUp},
-		{Type: tea.KeyCtrlX},
-		{Type: tea.KeyDown},
-		{Type: tea.KeyDown},
-		{Type: tea.KeyDown},
-		{Type: tea.KeyRunes, Runes: []rune("?")},
-		{Type: tea.KeyEsc},
-		{Type: tea.KeyCtrlT},
-		{Type: tea.KeyRunes, Runes: []rune("~/older")},
-		{Type: tea.KeyEnter},
-		{Type: tea.KeyUp},
-		{Type: tea.KeyCtrlX},
-		{Type: tea.KeyDown},
-		{Type: tea.KeyEnter},
-	} {
-		var cmd tea.Cmd
-		m, cmd = m.Update(k)
-		views = append(views, m.View())
-		if cmd != nil {
-			if msg, ok := cmd().(StartScanMsg); ok {
-				views = append(views, strings.Join(msg.Paths, "|"))
-			}
-		}
-	}
-	return views
-}
-
-// With folder rules off, the Add tab is the one before them, byte for byte
-// (clickable spans included), even with rules saved: the views were taken from
-// that version (testdata/home_gate_off.golden).
-func TestHomeWithFolderRulesOffIsUnchanged(t *testing.T) {
-	views := homeScenarioViews(t, func(home string) HomeConfig {
-		return HomeConfig{
-			History:    []string{filepath.Join(home, "older")},
-			PickFolder: func() (string, error) { return "", nil },
-			Rules: []config.FolderRule{
-				{Source: path.ToSourcePath(filepath.Join(home, "walls")), SendTo: "walls"},
-				{Source: path.ToSourcePath(filepath.Join(home, "older"))},
-			},
-		}
-	})
-	got := strings.ReplaceAll(strings.Join(views, "\n=====\n"), os.Getenv("HOME"), "<HOME>")
-	want, err := os.ReadFile(filepath.Join("testdata", "home_gate_off.golden"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	gotViews, wantViews := strings.Split(got, "\n=====\n"), strings.Split(string(want), "\n=====\n")
-	if len(gotViews) != len(wantViews) {
-		t.Fatalf("%d views, want %d", len(gotViews), len(wantViews))
-	}
-	for i := range wantViews {
-		if gotViews[i] != wantViews[i] {
-			t.Errorf("view %d differs:\n%s\nwant:\n%s", i, viewText(gotViews[i]), viewText(wantViews[i]))
-		}
-	}
-}
-
-// rulesHome is an Add tab with folder rules on, sized, over a fresh HOME
-// holding the folders named; it returns the model and HOME.
+// rulesHome is an Add tab, sized, over a fresh HOME holding the folders named;
+// it returns the model and HOME.
 func rulesHome(t *testing.T, cfg HomeConfig, folders ...string) (HomeModel, string) {
 	t.Helper()
 	home := t.TempDir()
@@ -117,7 +25,6 @@ func rulesHome(t *testing.T, cfg HomeConfig, folders ...string) (HomeModel, stri
 			t.Fatal(err)
 		}
 	}
-	cfg.FolderRules = true
 	next, _ := NewHomeModel(cfg).Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	return next.(HomeModel), home
 }
