@@ -12,4 +12,4 @@ WanderSort is published under the GNU Affero General Public License v3.0 only (A
 6. **It is yours to give.** Each Contribution is your original work, or you have the right to submit it under this agreement. If your employer has rights in it, you have their permission or a waiver. You will say so in the pull request if any part is someone else's work, and name its licence.
 7. **No warranty.** Contributions are provided "as is", without warranties or conditions of any kind. You are not expected to provide support.
 
-To sign, comment on your pull request with the sentence the CLA bot asks for. Your GitHub user name, the pull request and the time are recorded in this repository.
+To sign, follow the link CLA assistant posts on your pull request and accept this agreement with your GitHub account. CLA assistant (cla-assistant.io) records your GitHub user name and the time.
