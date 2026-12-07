@@ -655,8 +655,8 @@ func (m shellModel) handleLeave(l tui.Leave) (tea.Model, tea.Cmd) {
 }
 
 // settingsSaved saves what a settings form handed over: a changed setting
-// re-plans the library at once and drops any stashed review screen (its folder
-// IDs are gone). The settings tab is unreachable during a scan, so no workflow
+// re-plans the library at once (ignored folders alone are only written) and
+// drops any stashed review screen, built over the plan before the save. The settings tab is unreachable during a scan, so no workflow
 // is retargeted.
 func (m *shellModel) settingsSaved() tea.Cmd {
 	// only the home screen shows the receipt, so it is lost if a
@@ -669,7 +669,7 @@ func (m *shellModel) settingsSaved() tea.Cmd {
 		return cmd // a visit that changed nothing throws no plan away
 	}
 	m.screens[tabReview] = nil
-	if m.refresh(); m.lib.HasEdits() {
+	if m.refresh(); m.lib.HasEdits() && !s.SamePlan(m.a.Settings()) {
 		cmd = m.forward(tabScan, tui.HomeNoteMsg{Text: "Settings saved. Your Organise edits were for the old folders, so they start over."})
 	}
 	return tea.Batch(cmd, m.saveSettings(*s))

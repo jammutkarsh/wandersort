@@ -264,6 +264,19 @@ func (f *settingsForm) save() error {
 	s := f.base
 	s.Rules = f.rules()
 	s.CollapseLevels, s.SavedPlacesDateOnly, s.MergeSameLocationDays = f.collapse, f.dateOnly, f.mergeDays
+	home, err := resolver.TownName(f.ctx, f.home)
+	if err != nil {
+		return err
+	}
+	s.SetHome(home)
+	f.a.settingsToSave = &s
+	return nil
+}
+
+// saveIgnored hands over the settings with only the ignored folders changed,
+// so the plan and its review edits stay.
+func (f *settingsForm) saveIgnored() error {
+	s := f.base
 	for _, folder := range f.base.IgnoredFolders() {
 		if !f.keptField.Selected[f.paths.Friendly(path.FromSourcePath(folder))] {
 			s.StopIgnoring(folder)
@@ -274,11 +287,6 @@ func (f *settingsForm) save() error {
 			return err
 		}
 	}
-	home, err := resolver.TownName(f.ctx, f.home)
-	if err != nil {
-		return err
-	}
-	s.SetHome(home)
 	f.a.settingsToSave = &s
 	return nil
 }
@@ -324,7 +332,10 @@ func (a *app) settingsRows(ctx context.Context, geonames func() (*location.Resol
 			{Label: "Folder layout", Value: layoutLabel(s.Rules), Edit: edit((*settingsForm).layoutFields)},
 			{Label: "Home", Value: orNotSet(s.HomeTown), Edit: edit(func(f *settingsForm) []*tui.Field { return []*tui.Field{f.homeField()} })},
 			{Label: extraOptions, Value: tuning, Edit: edit(func(f *settingsForm) []*tui.Field { return []*tui.Field{f.fineTuning()} })},
-			{Label: "Ignored folders", Value: ignored, Edit: edit((*settingsForm).ignoredFields)},
+			{Label: "Ignored folders", Value: ignored, Edit: func() ([]*tui.Field, func() error) {
+				f := a.newSettingsForm(ctx, geonames)
+				return f.ignoredFields(), f.saveIgnored
+			}},
 		}
 	}
 }

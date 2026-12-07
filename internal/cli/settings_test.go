@@ -241,6 +241,9 @@ func TestConfig(t *testing.T) {
 			if a.settingsToSave == nil || !reflect.DeepEqual(a.settingsToSave.FolderRules, want) {
 				t.Errorf("handed over %+v, want folder rules %+v", a.settingsToSave, want)
 			}
+			if !a.settingsToSave.SamePlan(cfg.Settings) {
+				t.Errorf("the ignored folders row changed more than them: %+v, was %+v", a.settingsToSave, cfg.Settings)
+			}
 
 			a.settingsToSave = nil
 			fields, save = setupFields(a, geonames)

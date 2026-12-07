@@ -21,6 +21,7 @@ import (
 	"github.com/jammutkarsh/wandersort/pkg/db/dbtest"
 	"github.com/jammutkarsh/wandersort/pkg/lock"
 	"github.com/jammutkarsh/wandersort/pkg/logger"
+	"github.com/jammutkarsh/wandersort/pkg/path"
 	"github.com/jammutkarsh/wandersort/pkg/tui"
 )
 
@@ -859,6 +860,42 @@ func TestConfigSavedReplansOnlyOnAChange(t *testing.T) {
 			}
 			if m.screens[tabReview] != open || m.replanning() || cmd == nil {
 				t.Error("a save that changed nothing must not drop the open review or shut the plan")
+			}
+		})
+	}
+}
+
+// A change to ignored folders alone keeps the Organise edits, so the receipt
+// doesn't say they start over; a layout change does.
+func TestConfigSavedSaysWhenEditsStartOver(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		change    func(*testing.T, *config.Settings)
+		startOver bool
+	}{
+		{"an ignored folder", func(t *testing.T, s *config.Settings) {
+			if err := s.IgnoreFolder(path.New(), t.TempDir()); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+		{"the layout", func(_ *testing.T, s *config.Settings) { s.Rules = []string{"device"} }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := testShell(t)
+			if err := m.a.Open(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			draft := filepath.Join(m.a.OutputDir(), vfs.DraftFileName)
+			if err := os.WriteFile(draft, []byte(`{"seq":1,"op":"drop"}`+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			s := m.a.Settings()
+			tc.change(t, &s)
+			m.a.settingsToSave = &s
+			m.settingsSaved() // its Cmd saves; only the receipt is under test
+			v := ansi.Strip(m.screens[tabScan].View())
+			if got := strings.Contains(v, "start over"); got != tc.startOver {
+				t.Errorf("receipt says the edits start over: %v, want %v:\n%s", got, tc.startOver, v)
 			}
 		})
 	}
