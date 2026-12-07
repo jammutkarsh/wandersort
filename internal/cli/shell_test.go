@@ -454,7 +454,7 @@ func TestShellModel(t *testing.T) {
 			s := m.a.Settings()
 			s.Rules = []string{"device"}
 			m.a.settingsToSave = &s
-			m.settingsSaved()
+			m.settingsSaved("Settings saved.")
 
 			if m.canReview() || m.nextTab() != tabScan {
 				t.Errorf("mid re-plan: canReview=%v nextTab=%d, want every other tab shut", m.canReview(), m.nextTab())
@@ -845,7 +845,7 @@ func TestConfigSavedReplansOnlyOnAChange(t *testing.T) {
 			// library, which this shell has no Deps for. Dropping the stale
 			// review screen is the observable half, and the half a shift+tab
 			// can race.
-			cmd := m.settingsSaved()
+			cmd := m.settingsSaved("Settings saved.")
 			if v := ansi.Strip(m.screens[tabScan].View()); !strings.Contains(v, "Settings saved") {
 				t.Errorf("the save is only confirmed on the home screen, and it didn't say so:\n%s", v)
 			}
@@ -874,7 +874,7 @@ func TestConfigSavedSaysWhenEditsStartOver(t *testing.T) {
 		startOver bool
 	}{
 		{"an ignored folder", func(t *testing.T, s *config.Settings) {
-			if err := s.IgnoreFolder(path.New(), t.TempDir()); err != nil {
+			if _, err := s.IgnoreFolder(path.New(), t.TempDir()); err != nil {
 				t.Fatal(err)
 			}
 		}, false},
@@ -892,7 +892,7 @@ func TestConfigSavedSaysWhenEditsStartOver(t *testing.T) {
 			s := m.a.Settings()
 			tc.change(t, &s)
 			m.a.settingsToSave = &s
-			m.settingsSaved() // its Cmd saves; only the receipt is under test
+			m.settingsSaved("Settings saved.") // its Cmd saves; only the receipt is under test
 			v := ansi.Strip(m.screens[tabScan].View())
 			if got := strings.Contains(v, "start over"); got != tc.startOver {
 				t.Errorf("receipt says the edits start over: %v, want %v:\n%s", got, tc.startOver, v)

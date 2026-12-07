@@ -885,7 +885,7 @@ func ignoreFolders(t *testing.T, d *db.DB, dirs ...string) {
 		t.Fatal(err)
 	}
 	for _, dir := range dirs {
-		if err := s.IgnoreFolder(path.New(), dir); err != nil {
+		if _, err := s.IgnoreFolder(path.New(), dir); err != nil {
 			t.Fatal(err)
 		}
 	}

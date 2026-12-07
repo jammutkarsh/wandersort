@@ -67,7 +67,7 @@ func TestIgnoreFolder(t *testing.T) {
 		{Source: "/elsewhere", SendTo: "Trips"},
 	}}
 	for _, typed := range []string{filepath.Join(base, "link") + string(filepath.Separator), real} {
-		if err := s.IgnoreFolder(r, typed); err != nil {
+		if _, err := s.IgnoreFolder(r, typed); err != nil {
 			t.Fatalf("IgnoreFolder(%q): %v", typed, err)
 		}
 	}
@@ -76,10 +76,10 @@ func TestIgnoreFolder(t *testing.T) {
 		t.Errorf("rules = %+v, want %+v", s.FolderRules, want)
 	}
 
-	if err := s.IgnoreFolder(r, filepath.Join(base, "missing")); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := s.IgnoreFolder(r, filepath.Join(base, "missing")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("a missing folder = %v, want fs.ErrNotExist", err)
 	}
-	if err := s.IgnoreFolder(r, filepath.Join(base, "photo.jpg")); !errors.Is(err, path.ErrNotDirectory) {
+	if _, err := s.IgnoreFolder(r, filepath.Join(base, "photo.jpg")); !errors.Is(err, path.ErrNotDirectory) {
 		t.Errorf("a file = %v, want path.ErrNotDirectory", err)
 	}
 	if !slices.Equal(s.FolderRules, want) {
@@ -103,5 +103,24 @@ func TestSamePlan(t *testing.T) {
 		if got := base.SamePlan(tt.other); got != tt.same {
 			t.Errorf("%s: SamePlan = %v, want %v", tt.name, got, tt.same)
 		}
+	}
+}
+
+// A rule whose folder isn't here (a drive unplugged) stays saved but isn't
+// listed; dropping a folder's rule removes only that one, whatever it is.
+func TestFolderRulesHereAndDropped(t *testing.T) {
+	here := path.ToSourcePath(t.TempDir())
+	gone := path.ToSourcePath(filepath.Join(t.TempDir(), "unplugged"))
+	s := Settings{FolderRules: []FolderRule{{Source: gone, SendTo: "Gone"}, {Source: here}, {Source: "/<other>"}}}
+	if got, want := s.FolderRulesHere(), []FolderRule{{Source: here}}; !slices.Equal(got, want) {
+		t.Errorf("FolderRulesHere = %+v, want %+v", got, want)
+	}
+	if len(s.FolderRules) != 3 {
+		t.Errorf("listing changed the rules: %+v", s.FolderRules)
+	}
+	shared := s // a copy of the settings shares the rules
+	s.DropFolderRule(gone)
+	if want := []FolderRule{{Source: here}, {Source: "/<other>"}}; !slices.Equal(s.FolderRules, want) || shared.FolderRules[0].Source != gone {
+		t.Errorf("after dropping %s: rules %+v (a copy %+v); want %+v, the copy untouched", gone, s.FolderRules, shared.FolderRules, want)
 	}
 }

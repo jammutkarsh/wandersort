@@ -173,7 +173,7 @@ func TestSaveSettingsReplansOnlyForThePlan(t *testing.T) {
 		editsKept bool
 	}{
 		{"an ignored folder", func(t *testing.T, s *config.Settings) {
-			if err := s.IgnoreFolder(path.New(), t.TempDir()); err != nil {
+			if _, err := s.IgnoreFolder(path.New(), t.TempDir()); err != nil {
 				t.Fatal(err)
 			}
 		}, true},

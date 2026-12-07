@@ -1,0 +1,135 @@
+package cli
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/jammutkarsh/wandersort/pkg/config"
+	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
+	"github.com/jammutkarsh/wandersort/pkg/location"
+	"github.com/jammutkarsh/wandersort/pkg/path"
+	"github.com/jammutkarsh/wandersort/pkg/tui"
+)
+
+// rulesShell is a shell over an open library whose Add tab has folder rules
+// on, as the CLI will once they ship.
+func rulesShell(t *testing.T) shellModel {
+	t.Helper()
+	m := testShell(t)
+	if err := m.a.Open(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	cfg := m.a.homeConfig(m.ctx, nil)
+	cfg.FolderRules = true
+	m.w = 240 // wide enough for a temporary folder's whole path
+	m.place(tabScan, tui.NewHomeModel(cfg))
+	return m
+}
+
+// folder makes a folder and returns it, with its source as a rule stores it.
+func folder(t *testing.T, name string) (dir, source string) {
+	t.Helper()
+	dir = filepath.Join(t.TempDir(), name)
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	real, err := path.New().RealPath(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir, path.ToSourcePath(real)
+}
+
+// landSave saves what was handed over, as the shell's save would, and tells the shell.
+func landSave(t *testing.T, m shellModel) shellModel {
+	t.Helper()
+	noPlaces := func(context.Context) (*location.Resolver, error) { return nil, nil }
+	if err := m.a.Session.SaveSettings(context.Background(), *m.a.settingsToSave, noPlaces); err != nil {
+		t.Fatal(err)
+	}
+	next, _ := m.Update(replanDoneMsg{})
+	return next.(shellModel)
+}
+
+func addTab(m shellModel) string {
+	return strings.ReplaceAll(ansi.Strip(m.screens[tabScan].View()), " ", " ")
+}
+
+// A folder made copy as is on the Add tab is saved as a rule named after it
+// and listed with the folder it goes to; ignoring it then replaces that rule,
+// and removing it drops the rule.
+func TestAddTabSavesFolderRules(t *testing.T) {
+	m := rulesShell(t)
+	dir, source := folder(t, "My walls")
+
+	next, _ := m.Update(tui.FolderRuleMsg{Dir: dir, Mode: tui.ModeCopyAsIs})
+	m = next.(shellModel)
+	want := []config.FolderRule{{Source: source, SendTo: "My-walls"}}
+	if m.a.settingsToSave == nil || !slices.Equal(m.a.settingsToSave.FolderRules, want) {
+		t.Fatalf("handed over %+v, want rules %+v", m.a.settingsToSave, want)
+	}
+	if v := addTab(m); !strings.Contains(v, "→ My-walls/") || !strings.Contains(v, "Copying") {
+		t.Errorf("the Add tab should list the folder and say it is copied as is:\n%s", v)
+	}
+	m = landSave(t, m)
+
+	next, _ = m.Update(tui.FolderRuleMsg{Dir: dir, Mode: tui.ModeIgnore})
+	m = next.(shellModel)
+	if want := []config.FolderRule{{Source: source}}; m.a.settingsToSave == nil || !slices.Equal(m.a.settingsToSave.FolderRules, want) {
+		t.Fatalf("ignoring it after: handed over %+v, want rules %+v", m.a.settingsToSave, want)
+	}
+	m = landSave(t, m)
+
+	next, _ = m.Update(tui.FolderRuleMsg{Dir: source, Drop: true})
+	m = next.(shellModel)
+	if m.a.settingsToSave == nil || len(m.a.settingsToSave.FolderRules) != 0 {
+		t.Fatalf("removing it: handed over %+v, want no rules", m.a.settingsToSave)
+	}
+	m = landSave(t, m)
+	if v := addTab(m); strings.Contains(v, "never scanned") || strings.Contains(v, "not by date or place") {
+		t.Errorf("a removed rule is still listed:\n%s", v)
+	}
+}
+
+// A rule that re-plans over Organise edits asks first and hands nothing over
+// until confirmed; ignoring a folder re-plans nothing, so it doesn't ask.
+func TestAddTabAsksBeforeEditsStartOver(t *testing.T) {
+	m := rulesShell(t)
+	draft := filepath.Join(m.a.OutputDir(), vfs.DraftFileName)
+	if err := os.WriteFile(draft, []byte(`{"seq":1,"op":"drop"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	walls, _ := folder(t, "walls")
+
+	next, _ := m.Update(tui.FolderRuleMsg{Dir: walls, Mode: tui.ModeCopyAsIs})
+	m = next.(shellModel)
+	if m.a.settingsToSave != nil || !strings.Contains(addTab(m), "Organise edits") {
+		t.Fatalf("handed over %+v; want nothing yet and a question:\n%s", m.a.settingsToSave, addTab(m))
+	}
+	next, _ = m.Update(tui.KeyMsgFor("left")) // yes
+	m = next.(shellModel)
+	next, cmd := m.Update(tui.KeyMsgFor("enter"))
+	m = next.(shellModel)
+	if cmd == nil {
+		t.Fatal("yes sent nothing")
+	}
+	next, _ = m.Update(cmd())
+	m = next.(shellModel)
+	if m.a.settingsToSave == nil || !strings.Contains(addTab(m), "start over") {
+		t.Fatalf("confirmed: handed over %+v; want it saved and the receipt saying the edits start over:\n%s", m.a.settingsToSave, addTab(m))
+	}
+	m.a.settingsToSave = nil
+
+	skip, _ := folder(t, "skip")
+	next, _ = m.Update(tui.FolderRuleMsg{Dir: skip, Mode: tui.ModeIgnore})
+	m = next.(shellModel)
+	if m.a.settingsToSave == nil || strings.Contains(addTab(m), "start over") {
+		t.Errorf("ignoring: handed over %+v; want it saved without a question:\n%s", m.a.settingsToSave, addTab(m))
+	}
+}

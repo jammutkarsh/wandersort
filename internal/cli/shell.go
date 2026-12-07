@@ -363,6 +363,9 @@ func (m shellModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tui.OpenCopyMsg:
 		return m, m.openCopy()
 
+	case tui.FolderRuleMsg:
+		return m, m.saveFolderRule(msg)
+
 	case tui.SettingsSavedMsg:
 		if dir := m.a.OutputDir(); dir != m.libraryBefore {
 			// another library: screens built over the old one are stale, and
@@ -387,7 +390,7 @@ func (m shellModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Batch(placed, note)
 		}
 		// a row of the settings list saved: re-plan if it changed anything
-		return m, m.settingsSaved()
+		return m, m.settingsSaved("Settings saved.")
 
 	case tui.CopyFinishedMsg:
 		// files moved into the library: the counts changed and a kept review
@@ -440,11 +443,12 @@ func (m shellModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case replanDoneMsg:
 		m.a.settingsToSave = nil // landed or not, the library's own settings are the ones to show
 		m.refresh()              // the plan was just rewritten
+		rules := m.forward(tabScan, tui.HomeRulesMsg{Rules: m.a.Settings().FolderRulesHere()})
 		if msg.err == nil {
-			return m, nil
+			return m, rules
 		}
 		unsaved := errors.New("settings not saved, the old ones still apply: " + explain.Error(msg.err))
-		cmd := m.forward(tabScan, tui.HomeErrMsg{Err: unsaved})
+		cmd := tea.Batch(rules, m.forward(tabScan, tui.HomeErrMsg{Err: unsaved}))
 		if m.screens[tabSettings] != nil {
 			// its list still shows what failed to save
 			if screen, err := m.a.newSettingsScreen(m.ctx); err == nil {
@@ -628,7 +632,7 @@ func (m shellModel) handleLeave(l tui.Leave) (tea.Model, tea.Cmd) {
 		case l.Err != nil:
 			cmd = m.forward(tabScan, tui.HomeErrMsg{Err: l.Err})
 		case !l.Aborted:
-			cmd = m.settingsSaved()
+			cmd = m.settingsSaved("Settings saved.")
 		}
 	case tabReview:
 		// review edits live in the draft; the home screen says where they go
@@ -654,14 +658,15 @@ func (m shellModel) handleLeave(l tui.Leave) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(cmd, m.homeAgain(note))
 }
 
-// settingsSaved saves what a settings form handed over: a changed setting
-// re-plans the library at once (ignored folders alone are only written) and
-// drops any stashed review screen, built over the plan before the save. The settings tab is unreachable during a scan, so no workflow
-// is retargeted.
-func (m *shellModel) settingsSaved() tea.Cmd {
+// settingsSaved saves what a settings form or the Add tab handed over, with
+// receipt for the Add tab: a changed setting re-plans the library at once
+// (ignored folders alone are only written) and drops any stashed review
+// screen, built over the plan before the save. Neither is reachable during a
+// scan, so no workflow is retargeted.
+func (m *shellModel) settingsSaved(receipt string) tea.Cmd {
 	// only the home screen shows the receipt, so it is lost if a
 	// finished scan screen still holds the tab
-	cmd := m.forward(tabScan, tui.HomeNoteMsg{Text: "Settings saved."})
+	cmd := m.forward(tabScan, tui.HomeNoteMsg{Text: receipt})
 
 	s := m.a.settingsToSave
 	if s == nil || (m.a.DB() != nil && s.Equal(m.a.Settings())) {
@@ -670,9 +675,53 @@ func (m *shellModel) settingsSaved() tea.Cmd {
 	}
 	m.screens[tabReview] = nil
 	if m.refresh(); m.lib.HasEdits() && !s.SamePlan(m.a.Settings()) {
-		cmd = m.forward(tabScan, tui.HomeNoteMsg{Text: "Settings saved. Your Organise edits were for the old folders, so they start over."})
+		cmd = m.forward(tabScan, tui.HomeNoteMsg{Text: receipt + " Your Organise edits were for the old folders, so they start over."})
 	}
 	return tea.Batch(cmd, m.saveSettings(*s))
+}
+
+// saveFolderRule saves the folder rule the Add tab asked for through the
+// settings save, and lists the rules again at once. A change that re-plans
+// over Organise edits is asked about first.
+func (m *shellModel) saveFolderRule(msg tui.FolderRuleMsg) tea.Cmd {
+	if m.planChanging() {
+		return m.forward(tabScan, tui.HomeErrMsg{Err: library.ErrReplanning})
+	}
+	paths := path.New()
+	shown := func(source string) string { return paths.RelativeToHome(path.FromSourcePath(source)) }
+	s := m.a.shownSettings()
+	var receipt, copied string
+	switch {
+	case msg.Drop:
+		s.DropFolderRule(msg.Dir)
+		receipt = shown(msg.Dir) + " is sorted by date and place again."
+	case msg.Mode == tui.ModeIgnore:
+		rule, err := s.IgnoreFolder(paths, msg.Dir)
+		if err != nil {
+			return m.forward(tabScan, tui.HomeErrMsg{Err: err})
+		}
+		receipt = "Ignoring " + shown(rule.Source) + ": no scan reads it."
+	default:
+		rule, err := vfs.CopyAsIs(&s, paths, msg.Dir)
+		if err != nil {
+			return m.forward(tabScan, tui.HomeErrMsg{Err: err})
+		}
+		copied = rule.Source
+		receipt = "Copying " + shown(rule.Source) + " as is, into " + rule.SendTo + "/."
+	}
+	if m.refresh(); !msg.Confirmed && m.lib.HasEdits() && !s.SamePlan(m.a.Settings()) {
+		confirmed := msg
+		confirmed.Confirmed = true
+		return m.forward(tabScan, tui.HomeAskMsg{Ask: tui.Ask{
+			Title:  "Start your Organise edits over?",
+			Detail: "Copying a folder as is, or no longer, sorts the files not copied yet again, so the edits made in Organise are lost.",
+			Action: "go ahead",
+			Msg:    confirmed,
+		}})
+	}
+	m.a.settingsToSave = &s
+	rules := m.forward(tabScan, tui.HomeRulesMsg{Rules: s.FolderRulesHere(), Copied: copied})
+	return tea.Batch(rules, m.settingsSaved(receipt))
 }
 
 // libraryEmptiedMsg reports a discarded plan: what to tell the user, or why
@@ -969,27 +1018,38 @@ func (m shellModel) tabParts() []string {
 
 /* --- screen constructors --- */
 
+// folderRulesOnAddTab shows the Copy as is and Ignore lists on the Add tab.
+// Off until they ship: the rules saved in a library still apply to every scan.
+const folderRulesOnAddTab = false
+
 // newHomeScreen builds the folder-input screen.
 func (a *app) newHomeScreen(ctx context.Context, lastScan []string) tui.HomeModel {
+	return tui.NewHomeModel(a.homeConfig(ctx, lastScan))
+}
+
+// homeConfig wires the folder-input screen to this library.
+func (a *app) homeConfig(ctx context.Context, lastScan []string) tui.HomeConfig {
 	paths := path.New()
 	var pickFolder func() (string, error)
 	if tui.CanPickFolder() {
 		pickFolder = func() (string, error) { return tui.PickFolder(ctx) }
 	}
-	return tui.NewHomeModel(tui.HomeConfig{
+	return tui.HomeConfig{
 		Suggest:    func(typed string) []string { return config.SuggestDirs(paths, typed) },
 		LastScan:   lastScan,
 		History:    a.Configuration().SourceHistory(),
 		PickFolder: pickFolder,
 		// only the library overlap and ignored folders: anything else is the scan's to report
 		Check: func(dir string) error {
-			_, err := workflow.CheckRoots(paths, a.OutputDir(), a.Settings(), []string{dir})
+			_, err := workflow.CheckRoots(paths, a.OutputDir(), a.shownSettings(), []string{dir})
 			if errors.Is(err, workflow.ErrOverlapsLibrary) || errors.Is(err, workflow.ErrIgnoredFolder) {
 				return err
 			}
 			return nil
 		},
-	})
+		FolderRules: folderRulesOnAddTab,
+		Rules:       a.shownSettings().FolderRulesHere(),
+	}
 }
 
 // newScanScreen wires a scan of paths into the shell.

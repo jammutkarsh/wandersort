@@ -119,7 +119,7 @@ func TestCopyAsIs(t *testing.T) {
 	if !slices.Equal(s.FolderRules, want) {
 		t.Errorf("a refused folder changed the rules: %+v", s.FolderRules)
 	}
-	if err := s.IgnoreFolder(r, real); err != nil || !slices.Equal(s.FolderRules, []config.FolderRule{{Source: "/elsewhere"}, {Source: source}}) {
+	if _, err := s.IgnoreFolder(r, real); err != nil || !slices.Equal(s.FolderRules, []config.FolderRule{{Source: "/elsewhere"}, {Source: source}}) {
 		t.Errorf("ignoring it after = %v, rules %+v; want it ignored instead", err, s.FolderRules)
 	}
 }

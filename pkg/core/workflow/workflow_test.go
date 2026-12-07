@@ -140,7 +140,7 @@ func TestRunScanRefusesRootsInIgnoredFolders(t *testing.T) {
 	}
 	wallpapers := filepath.Join(base, "photos", "wallpapers")
 	settings := config.DefaultSettings()
-	if err := settings.IgnoreFolder(r, wallpapers); err != nil {
+	if _, err := settings.IgnoreFolder(r, wallpapers); err != nil {
 		t.Fatal(err)
 	}
 	tests := []struct {

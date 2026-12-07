@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 
@@ -106,14 +107,15 @@ func (s Settings) IgnoredFolder(dir string) (string, bool) {
 }
 
 // IgnoreFolder makes dir, stored canonical, a folder no scan walks into. It
-// replaces any other decision about that folder.
-func (s *Settings) IgnoreFolder(r *path.Resolver, dir string) error {
+// replaces any other decision about that folder, and returns the rule saved.
+func (s *Settings) IgnoreFolder(r *path.Resolver, dir string) (FolderRule, error) {
 	source, err := FolderSource(r, dir)
 	if err != nil {
-		return err
+		return FolderRule{}, err
 	}
-	s.PutFolderRule(FolderRule{Source: source})
-	return nil
+	rule := FolderRule{Source: source}
+	s.PutFolderRule(rule)
+	return rule, nil
 }
 
 // FolderSource is the folder dir as a rule stores it: canonical (symlinks
@@ -131,6 +133,24 @@ func FolderSource(r *path.Resolver, dir string) (string, error) {
 		return "", fmt.Errorf("%s: %w", r.Friendly(canonical), path.ErrNotDirectory)
 	}
 	return path.ToSourcePath(canonical), nil
+}
+
+// DropFolderRule removes the decision about source, whatever it is.
+func (s *Settings) DropFolderRule(source string) {
+	// cloned: a copy of these settings may share the slice
+	s.FolderRules = slices.DeleteFunc(slices.Clone(s.FolderRules), func(f FolderRule) bool { return f.Source == source })
+}
+
+// FolderRulesHere is the rules whose folder is on this computer now; one on
+// a drive not plugged in stays saved, unlisted.
+func (s Settings) FolderRulesHere() []FolderRule {
+	var here []FolderRule
+	for _, r := range s.FolderRules {
+		if st, err := os.Stat(path.FromSourcePath(r.Source)); err == nil && st.IsDir() {
+			here = append(here, r)
+		}
+	}
+	return here
 }
 
 // PutFolderRule makes rule the one decision about its folder, the latest
