@@ -19,6 +19,7 @@ import (
 	"github.com/jammutkarsh/wandersort/pkg/location"
 	"github.com/jammutkarsh/wandersort/pkg/lock"
 	"github.com/jammutkarsh/wandersort/pkg/logger"
+	"github.com/jammutkarsh/wandersort/pkg/path"
 )
 
 // testSession is a session over a fresh default library, with $HOME moved to a temp folder.
@@ -157,6 +158,51 @@ func TestSaveSettings(t *testing.T) {
 			}
 			if !onDisk.Equal(want) || !s.Settings().Equal(want) {
 				t.Errorf("library %v, session %v; want %v in both", onDisk.Rules, s.Settings().Rules, want.Rules)
+			}
+		})
+	}
+}
+
+// Ignored folders shape what the next scan records, not the plan: a change to
+// them alone is saved without re-planning, so the review's edits stay. A
+// change to the layout re-plans, which voids them.
+func TestSaveSettingsReplansOnlyForThePlan(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		change    func(t *testing.T, s *config.Settings)
+		editsKept bool
+	}{
+		{"an ignored folder", func(t *testing.T, s *config.Settings) {
+			if err := s.IgnoreFolder(path.New(), t.TempDir()); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
+		{"the layout", func(t *testing.T, s *config.Settings) { s.Rules = []string{"device"} }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			s := testSession(t)
+			if err := s.Open(ctx); err != nil {
+				t.Fatal(err)
+			}
+			draft := filepath.Join(s.OutputDir(), vfs.DraftFileName)
+			if err := os.WriteFile(draft, []byte(`{"seq":1,"op":"drop"}`+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			changed := s.Settings()
+			tc.change(t, &changed)
+			if err := s.SaveSettings(ctx, changed, noPlaces); err != nil {
+				t.Fatal(err)
+			}
+			onDisk, err := config.LoadSettings(ctx, s.DB())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !onDisk.Equal(changed) || !s.Settings().Equal(changed) {
+				t.Errorf("library %+v, session %+v; want %+v in both", onDisk, s.Settings(), changed)
+			}
+			if edits, err := vfs.CountEdits(s.OutputDir()); err != nil || (edits == 1) != tc.editsKept {
+				t.Errorf("review edits left = %d (%v), want kept %v", edits, err, tc.editsKept)
 			}
 		})
 	}

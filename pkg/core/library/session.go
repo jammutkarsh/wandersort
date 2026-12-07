@@ -79,6 +79,7 @@ func copyConfig(c config.Configuration) config.Configuration {
 
 func copySettings(s config.Settings) config.Settings {
 	s.Rules = slices.Clone(s.Rules)
+	s.FolderRules = slices.Clone(s.FolderRules)
 	return s
 }
 
@@ -261,7 +262,8 @@ func (e *BusyError) Unwrap() error { return ErrBusy }
 // open. A change rebuilds the plan from them and writes both in one
 // transaction, so the library never holds settings its plan was not built
 // from: a save that fails or is cancelled leaves the library and Settings as
-// they were. It waits for work running on the library, may take minutes on a
+// they were. A change to ignored folders alone shapes the next scan, not the
+// plan, so it is written without re-planning and the review's edits stay. It waits for work running on the library, may take minutes on a
 // large one, and meanwhile refuses other saves and switches (ErrReplanning).
 // A scan or copy running refuses it (ErrBusy). places opens the location
 // database the plan names places from; it is waited for before the library is
@@ -302,9 +304,15 @@ func (s *Session) SaveSettings(ctx context.Context, settings config.Settings, pl
 	// the library can't be switched or closed while this holds it
 	cfg := s.Configuration()
 	cfg.Settings = copySettings(settings)
-	s.log.Info("Settings changed — re-proposing the folder structure", logger.UserKey, true)
-	if _, err := vfs.Propose(ctx, s.DB(), resolver, cfg, s.log); err != nil {
-		return fmt.Errorf("re-plan: %w", err)
+	if settings.SamePlan(s.Settings()) {
+		if err := config.SaveSettings(ctx, s.DB(), cfg.Settings); err != nil {
+			return err
+		}
+	} else {
+		s.log.Info("Settings changed — re-proposing the folder structure", logger.UserKey, true)
+		if _, err := vfs.Propose(ctx, s.DB(), resolver, cfg, s.log); err != nil {
+			return fmt.Errorf("re-plan: %w", err)
+		}
 	}
 	s.mu.Lock()
 	s.cfg.Settings = cfg.Settings
