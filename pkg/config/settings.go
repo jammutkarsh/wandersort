@@ -7,10 +7,13 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/jmoiron/sqlx"
 
 	"github.com/jammutkarsh/wandersort/pkg/db"
+	"github.com/jammutkarsh/wandersort/pkg/path"
 )
 
 // Settings shape a library's folders. They live in the library's own
@@ -27,6 +30,16 @@ type Settings struct {
 	CollapseLevels        bool     `json:"collapseLevels"`
 	SavedPlacesDateOnly   bool     `json:"savedPlacesDateOnly"`
 	MergeSameLocationDays bool     `json:"mergeSameLocationDays"`
+	// FolderRules are decisions about source folders, one per folder.
+	FolderRules []FolderRule `json:"folderRules,omitempty"`
+}
+
+// FolderRule is a saved decision about one source folder and everything below it.
+type FolderRule struct {
+	// Source is the folder: absolute, canonical, in source-path form.
+	Source string `json:"source"`
+	// SendTo is the library folder its files go to; "" means the folder is ignored and never scanned.
+	SendTo string `json:"sendTo,omitempty"`
 }
 
 // DefaultSettings is what a brand-new library starts from.
@@ -52,11 +65,71 @@ func (s Settings) SavedPlaces() []string {
 	return places
 }
 
-// Equal reports whether two settings would plan the same folders.
+// Equal reports whether two settings are the same in every field.
 func (s Settings) Equal(o Settings) bool {
 	a, errA := json.Marshal(s, json.Deterministic(true))
 	b, errB := json.Marshal(o, json.Deterministic(true))
 	return errA == nil && errB == nil && bytes.Equal(a, b)
+}
+
+// SamePlan reports whether s and o differ at most in their ignored folders,
+// which change what the next scan records, not how the plan is laid out.
+func (s Settings) SamePlan(o Settings) bool {
+	notIgnored := func(s Settings) Settings {
+		s.FolderRules = slices.DeleteFunc(slices.Clone(s.FolderRules), func(r FolderRule) bool { return r.SendTo == "" })
+		return s
+	}
+	return notIgnored(s).Equal(notIgnored(o))
+}
+
+// IgnoredFolders is every folder no scan walks into, in source-path form.
+func (s Settings) IgnoredFolders() []string {
+	var folders []string
+	for _, r := range s.FolderRules {
+		if r.SendTo == "" {
+			folders = append(folders, r.Source)
+		}
+	}
+	return folders
+}
+
+// IgnoredFolder is the ignored folder that is dir or holds it; dir is canonical.
+func (s Settings) IgnoredFolder(dir string) (string, bool) {
+	dir = path.ToSourcePath(dir)
+	for _, r := range s.FolderRules {
+		// trimming the separator first makes "/" the prefix of every folder
+		if r.SendTo == "" && (dir == r.Source || strings.HasPrefix(dir, strings.TrimSuffix(r.Source, "/")+"/")) {
+			return r.Source, true
+		}
+	}
+	return "", false
+}
+
+// IgnoreFolder makes dir, stored canonical, a folder no scan walks into. It
+// replaces any other decision about that folder.
+func (s *Settings) IgnoreFolder(r *path.Resolver, dir string) error {
+	canonical, err := r.RealPath(dir)
+	if err != nil {
+		return err
+	}
+	isDir, err := r.IsDirectory(canonical)
+	if err != nil {
+		return err
+	}
+	if !isDir {
+		return fmt.Errorf("%s: %w", r.Friendly(canonical), path.ErrNotDirectory)
+	}
+	source := path.ToSourcePath(canonical)
+	// cloned: a copy of these settings may share the slice
+	s.FolderRules = slices.DeleteFunc(slices.Clone(s.FolderRules), func(f FolderRule) bool { return f.Source == source })
+	s.FolderRules = append(s.FolderRules, FolderRule{Source: source})
+	return nil
+}
+
+// StopIgnoring lets scans walk into source again; a folder sent elsewhere
+// stays as it is.
+func (s *Settings) StopIgnoring(source string) {
+	s.FolderRules = slices.DeleteFunc(slices.Clone(s.FolderRules), func(f FolderRule) bool { return f.Source == source && f.SendTo == "" })
 }
 
 // LoadSettings reads the library's settings. A library that has never been

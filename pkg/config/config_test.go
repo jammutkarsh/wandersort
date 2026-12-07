@@ -38,6 +38,7 @@ func TestSettings(t *testing.T) {
 		MergeSameLocationDays: true,
 		HomeTown:              "Delhi",
 		WorkTown:              "Gurugram",
+		FolderRules:           []FolderRule{{Source: "/<folder>"}, {Source: "/<trip>", SendTo: "<library folder>"}},
 	}
 	if err := SaveSettings(ctx, database, want); err != nil {
 		t.Fatalf("SaveSettings: %v", err)
