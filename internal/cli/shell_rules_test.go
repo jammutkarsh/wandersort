@@ -68,7 +68,7 @@ func TestAddTabOffersFolderModes(t *testing.T) {
 
 // A folder made copy as is on the Add tab is saved as a rule named after it
 // and listed with the folder it goes to; ignoring it then replaces that rule,
-// and removing it drops the rule.
+// and adding it plainly drops the rule.
 func TestAddTabSavesFolderRules(t *testing.T) {
 	m := rulesShell(t)
 	dir, source := folder(t, "My walls")
@@ -91,13 +91,13 @@ func TestAddTabSavesFolderRules(t *testing.T) {
 	}
 	m = landSave(t, m)
 
-	next, _ = m.Update(tui.FolderRuleMsg{Dir: source, Drop: true})
+	next, _ = m.Update(tui.FolderRuleMsg{Dir: dir, Mode: tui.ModeAdd})
 	m = next.(shellModel)
 	if m.a.settingsToSave == nil || len(m.a.settingsToSave.FolderRules) != 0 {
 		t.Fatalf("removing it: handed over %+v, want no rules", m.a.settingsToSave)
 	}
 	m = landSave(t, m)
-	if v := addTab(m); strings.Contains(v, "never scanned") || strings.Contains(v, "not by date or place") {
+	if v := addTab(m); strings.Contains(v, " ignored") || strings.Contains(v, "→ My-walls/") {
 		t.Errorf("a removed rule is still listed:\n%s", v)
 	}
 }
@@ -136,5 +136,24 @@ func TestAddTabAsksBeforeEditsStartOver(t *testing.T) {
 	m = next.(shellModel)
 	if m.a.settingsToSave == nil || strings.Contains(addTab(m), "start over") {
 		t.Errorf("ignoring: handed over %+v; want it saved without a question:\n%s", m.a.settingsToSave, addTab(m))
+	}
+}
+
+// The Add tab is built before the library opens; once it is open, the tab
+// lists the rules the library holds.
+func TestAddTabListsTheLibrarysRulesOnceOpen(t *testing.T) {
+	m := testShell(t)
+	m.w = 240
+	m.place(tabScan, m.a.newHomeScreen(m.ctx, nil))
+	dir, source := folder(t, "walls")
+	saved := config.DefaultSettings()
+	saved.FolderRules = []config.FolderRule{{Source: source, SendTo: "walls"}}
+	noPlaces := func(context.Context) (*location.Resolver, error) { return nil, nil }
+	if err := m.a.Session.SaveSettings(context.Background(), saved, noPlaces); err != nil {
+		t.Fatal(err)
+	}
+	m.refresh()
+	if v := addTab(m); !strings.Contains(v, filepath.Base(dir)+" → walls/") {
+		t.Errorf("the library's copy-as-is folder is not listed:\n%s", v)
 	}
 }

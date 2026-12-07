@@ -35,11 +35,11 @@ func TestHome(t *testing.T) {
 			m := NewHomeModel(HomeConfig{})
 
 			m = typeHome(m, dir)
-			if got := m.added; len(got) != 1 || got[0] != dir {
+			if got := m.Folders(); len(got) != 1 || got[0] != dir {
 				t.Fatalf("added = %v, want [%s]", got, dir)
 			}
 			m = typeHome(m, dir) // same folder again
-			if got := m.added; len(got) != 1 {
+			if got := m.Folders(); len(got) != 1 {
 				t.Errorf("adding the same folder twice = %v, want it deduped", got)
 			}
 			if v := ansi.Strip(m.View()); !strings.Contains(v, dir) {
@@ -76,7 +76,7 @@ func TestHome(t *testing.T) {
 			}
 
 			m := typeHome(NewHomeModel(HomeConfig{}), "~/Raw_JPG")
-			if got := m.added; len(got) != 1 || got[0] != sub {
+			if got := m.Folders(); len(got) != 1 || got[0] != sub {
 				t.Fatalf("added = %v, want the expanded [%s]", got, sub)
 			}
 			v := ansi.Strip(m.View())
@@ -89,8 +89,8 @@ func TestHome(t *testing.T) {
 		{"RejectsAPathThatIsNotADirectory", func(t *testing.T) {
 			m := NewHomeModel(HomeConfig{})
 			m = typeHome(m, "/definitely/not/here")
-			if len(m.added) != 0 {
-				t.Fatalf("added = %v, want none added", m.added)
+			if len(m.Folders()) != 0 {
+				t.Fatalf("added = %v, want none added", m.Folders())
 			}
 			if !strings.Contains(ansi.Strip(m.View()), "no such folder") {
 				t.Errorf("a missing folder should say so:\n%s", ansi.Strip(m.View()))
@@ -147,16 +147,16 @@ func TestHome(t *testing.T) {
 			}
 
 			press(tea.KeyEnter)
-			if got := m.added; len(got) != 1 || got[0] != newer {
+			if got := m.Folders(); len(got) != 1 || got[0] != newer {
 				t.Fatalf("enter on a history entry: added = %v, want [%s]", got, newer)
 			}
 			press(tea.KeyCtrlX)
-			if got := m.added; len(got) != 0 {
+			if got := m.Folders(); len(got) != 0 {
 				t.Fatalf("ctrl+x should remove the folder, got %v", got)
 			}
 		}},
-		// ↑ reaches the folders added here first, newest first, lifted out of
-		// the list while shown so editing one replaces it; then the history.
+		// ↑ reaches the folders added here first, newest first, each staying
+		// listed where it is while shown; then the history.
 		{"ArrowsReachAddedFoldersFirst", func(t *testing.T) {
 			added, scanned := t.TempDir(), t.TempDir()
 			m := typeHome(NewHomeModel(HomeConfig{History: []string{scanned, added}}), added)
@@ -166,12 +166,12 @@ func TestHome(t *testing.T) {
 			}
 
 			press(tea.KeyUp)
-			if m.ti.Value() != added || len(m.added) != 0 {
-				t.Fatalf("↑: input %q, list %v; want the added folder lifted out", m.ti.Value(), m.added)
+			if m.ti.Value() != added || len(m.Folders()) != 1 {
+				t.Fatalf("↑: input %q, list %v; want the added folder shown and still listed", m.ti.Value(), m.Folders())
 			}
 			press(tea.KeyUp)
-			if m.ti.Value() != scanned || len(m.added) != 1 || m.added[0] != added {
-				t.Fatalf("↑↑: input %q, list %v; want history, the added folder back", m.ti.Value(), m.added)
+			if m.ti.Value() != scanned || len(m.Folders()) != 1 || m.Folders()[0] != added {
+				t.Fatalf("↑↑: input %q, list %v; want history, the added folder listed", m.ti.Value(), m.Folders())
 			}
 			press(tea.KeyUp) // the history's copy of the added folder isn't shown twice
 			if m.ti.Value() != scanned {
@@ -179,8 +179,8 @@ func TestHome(t *testing.T) {
 			}
 			press(tea.KeyDown)
 			press(tea.KeyDown)
-			if m.ti.Value() != "" || len(m.added) != 1 {
-				t.Errorf("↓ past the newest: input %q, list %v; want empty, list whole", m.ti.Value(), m.added)
+			if m.ti.Value() != "" || len(m.Folders()) != 1 {
+				t.Errorf("↓ past the newest: input %q, list %v; want empty, list whole", m.ti.Value(), m.Folders())
 			}
 		}},
 		// Removing the folder lifted into the input for editing, then walking
@@ -200,8 +200,8 @@ func TestHome(t *testing.T) {
 		{"CheckRefusesBeforeAdding", func(t *testing.T) {
 			dir := t.TempDir()
 			m := typeHome(NewHomeModel(HomeConfig{Check: func(string) error { return errBadValue }}), dir)
-			if len(m.added) != 0 || m.ti.Value() != dir || m.err == nil {
-				t.Errorf("list %v, input %q, err %v; want nothing added, the folder still typed, the reason shown", m.added, m.ti.Value(), m.err)
+			if len(m.Folders()) != 0 || m.ti.Value() != dir || m.err == nil {
+				t.Errorf("list %v, input %q, err %v; want nothing added, the folder still typed, the reason shown", m.Folders(), m.ti.Value(), m.err)
 			}
 		}},
 		// A drop reaches the terminal as a paste of quoted or escaped paths: on
@@ -218,7 +218,7 @@ func TestHome(t *testing.T) {
 			drop := "'" + spaced + "' '" + plain + "' "
 			next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(drop), Paste: true})
 			m = next.(HomeModel)
-			if got := m.added; len(got) != 2 || got[0] != spaced || got[1] != plain {
+			if got := m.Folders(); len(got) != 2 || got[0] != spaced || got[1] != plain {
 				t.Fatalf("added = %v, want [%s %s]", got, spaced, plain)
 			}
 			if m.ti.Value() != "" {
@@ -237,8 +237,8 @@ func TestHome(t *testing.T) {
 			m := NewHomeModel(HomeConfig{})
 			next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/definitely/not/here"), Paste: true})
 			m = next.(HomeModel)
-			if len(m.added) != 0 || m.ti.Value() != "/definitely/not/here" {
-				t.Errorf("list %v, input %q; want nothing added, the text kept", m.added, m.ti.Value())
+			if len(m.Folders()) != 0 || m.ti.Value() != "/definitely/not/here" {
+				t.Errorf("list %v, input %q; want nothing added, the text kept", m.Folders(), m.ti.Value())
 			}
 		}},
 		// Completions come from the injected Suggest; tab fills the top one.
@@ -306,12 +306,12 @@ func TestHomeFolderPicker(t *testing.T) {
 	picked := cmd()
 
 	next, _ := m.Update(picked)
-	if got := next.(HomeModel).added; len(got) != 1 || got[0] != dir {
+	if got := next.(HomeModel).Folders(); len(got) != 1 || got[0] != dir {
 		t.Errorf("added = %v, want the chosen folder %s", got, dir)
 	}
 
 	next, _ = m.Update(folderPickedMsg{})
-	if got := next.(HomeModel).added; len(got) != 0 {
+	if got := next.(HomeModel).Folders(); len(got) != 0 {
 		t.Errorf("a closed window must add nothing, got %v", got)
 	}
 }

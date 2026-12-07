@@ -89,8 +89,9 @@ func withRules(m HomeModel, rules ...config.FolderRule) HomeModel {
 func entryLines(m HomeModel) []string {
 	var out []string
 	for line := range strings.SplitSeq(viewText(m.View()), "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "✓") {
-			out = append(out, strings.TrimSpace(line))
+		// the entry the walk is on is marked; its text is the same
+		if line = strings.TrimPrefix(strings.TrimSpace(line), "❯ "); strings.HasPrefix(line, "✓") {
+			out = append(out, line)
 		}
 	}
 	return out
@@ -121,7 +122,13 @@ func TestHomeOneEntryPerFolder(t *testing.T) {
 // newest empties the line; a walked entry comes up in its own mode, and
 // ctrl+t then enter changes its mode where it stands.
 func TestHomeWalksAndEditsEveryEntry(t *testing.T) {
-	m, home := rulesHome(t, HomeConfig{History: nil}, "walls", "skip", "trip", "older")
+	// as the shell does, Check refuses a folder that is ignored
+	m, home := rulesHome(t, HomeConfig{Check: func(dir string) error {
+		if filepath.Base(dir) == "skip" {
+			return errBadValue
+		}
+		return nil
+	}}, "walls", "skip", "trip", "older")
 	m.cfg.History = []string{filepath.Join(home, "older")}
 	m = withRules(m,
 		config.FolderRule{Source: source(home, "walls"), SendTo: "walls"},
@@ -160,8 +167,153 @@ func TestHomeWalksAndEditsEveryEntry(t *testing.T) {
 		t.Errorf("rule requests = %+v, want its rule dropped", got)
 	}
 	m, _ = press(t, m, up)
+	m, _ = press(t, m, up) // ~/skip, now Add
+	m, _ = press(t, m, up) // ~/walls, copy as is
+	m, _ = press(t, m, ctrlT)
+	if m, _ = press(t, m, enter); m.mode != ModeAdd {
+		t.Errorf("after editing a walked entry: mode %v, want back to the mode the walk began in", m.mode)
+	}
+	m, _ = press(t, m, up)
 	m, _ = press(t, m, down)
 	if m.ti.Value() != "" || m.mode != ModeAdd {
 		t.Errorf("↓ past the newest: input %q mode %v, want an empty line in Add", m.ti.Value(), m.mode)
+	}
+}
+
+// ctrl+t cycles what enter adds as, the footer naming the next mode and enter
+// the current one; Copy as is and Ignore ask the shell for a rule (listed once
+// it answers), and only folders to scan are checked; ? explains the colours.
+func TestHomeModesAskForRules(t *testing.T) {
+	const refused = "refused"
+	m, home := rulesHome(t, HomeConfig{Check: func(dir string) error {
+		if filepath.Base(dir) == refused {
+			return errBadValue
+		}
+		return nil
+	}}, "walls", refused)
+
+	for _, step := range []struct {
+		mode FolderMode
+		hint string
+	}{{ModeCopyAsIs, "ctrl+t ignore"}, {ModeIgnore, "ctrl+t add"}, {ModeAdd, "ctrl+t copy as is"}, {ModeCopyAsIs, "ctrl+t ignore"}} {
+		m, _ = press(t, m, ctrlT)
+		if m.mode != step.mode || !strings.Contains(viewText(m.View()), step.hint) {
+			t.Fatalf("after ctrl+t: mode %v, want %v with %q in:\n%s", m.mode, step.mode, step.hint, viewText(m.View()))
+		}
+	}
+
+	m, _ = press(t, m, typed("~/walls"))
+	if v := viewText(m.View()); !strings.Contains(v, "enter copy as is") {
+		t.Errorf("enter should name the mode it adds in:\n%s", v)
+	}
+	m, msgs := press(t, m, enter)
+	want := []FolderRuleMsg{{Dir: filepath.Join(home, "walls"), Mode: ModeCopyAsIs}}
+	if got := ruleMsgs(msgs); !slices.Equal(got, want) || len(m.entries) != 0 || m.ti.Value() != "" {
+		t.Errorf("copy as is: requests %+v, entries %+v, input %q; want %+v, listed once saved, input empty", got, m.entries, m.ti.Value(), want)
+	}
+	m, _ = press(t, m, typed("~/"+refused))
+	if m, msgs = press(t, m, enter); len(ruleMsgs(msgs)) != 0 || m.err == nil {
+		t.Errorf("copy as is of a refused folder: requests %+v, error %v; want none and the reason", ruleMsgs(msgs), m.err)
+	}
+
+	m.ti.SetValue("")
+	m, _ = press(t, m, ctrlT)
+	m, _ = press(t, m, typed("~/"+refused))
+	m, msgs = press(t, m, enter)
+	if got, want := ruleMsgs(msgs), []FolderRuleMsg{{Dir: filepath.Join(home, refused), Mode: ModeIgnore}}; !slices.Equal(got, want) {
+		t.Errorf("ignore: requests %+v, want %+v (Check is for folders to scan)", got, want)
+	}
+
+	m, _ = press(t, m, typed("?"))
+	v := viewText(m.View())
+	for _, line := range []string{"Colours", "green", "add: sorted by date and place", "blue", "copy as is: its own top folder", "violet", "ignore: never scanned", "ctrl+t", "ctrl+x"} {
+		if !strings.Contains(v, line) {
+			t.Errorf("? lacks %q:\n%s", line, v)
+		}
+	}
+}
+
+// The saved rules come first, in saved order, then the folders added here;
+// an entry changes mode where it stands. Enter on an empty line scans the Add
+// folders and the folders made copy as is here, in list order; a rule the
+// shell didn't keep leaves its folder added here as Add, and a saved one's off
+// the list.
+func TestHomeEntriesStayInPlace(t *testing.T) {
+	m, home := rulesHome(t, HomeConfig{}, "walls", "skip", "trip", "more")
+	walls := config.FolderRule{Source: source(home, "walls"), SendTo: "walls"}
+	skip := config.FolderRule{Source: source(home, "skip")}
+	trip := config.FolderRule{Source: source(home, "trip"), SendTo: "trip"}
+	m = withRules(m, walls, skip)
+	m = typeHome(typeHome(m, "~/trip"), "~/more")
+
+	next, _ := m.Update(HomeRulesMsg{Rules: []config.FolderRule{walls, skip, trip}, Copied: trip.Source})
+	m = next.(HomeModel)
+	if got, want := entryLines(m), []string{"✓ ~/walls → walls/", "✓ ~/skip ignored", "✓ ~/trip → trip/", "✓ ~/more"}; !slices.Equal(got, want) {
+		t.Errorf("entries = %q, want %q", got, want)
+	}
+	_, msgs := press(t, m, enter)
+	if len(msgs) != 1 || !slices.Equal(msgs[0].(StartScanMsg).Paths, []string{filepath.Join(home, "trip"), filepath.Join(home, "more")}) {
+		t.Errorf("scan = %+v, want the folder made copy as is here, then the Add folder", msgs)
+	}
+
+	m = withRules(m, skip) // trip's save failed, walls' rule went elsewhere
+	if got, want := entryLines(m), []string{"✓ ~/skip ignored", "✓ ~/trip", "✓ ~/more"}; !slices.Equal(got, want) {
+		t.Errorf("after the shell's rules: entries %q, want %q", got, want)
+	}
+}
+
+// ctrl+x removes the entry the walk is on, whatever it is (a rule's through
+// the shell), or else the last one; a click on an entry walks to it.
+func TestHomeRemovesAnyEntry(t *testing.T) {
+	m, home := rulesHome(t, HomeConfig{}, "walls", "skip", "trip")
+	m = withRules(m,
+		config.FolderRule{Source: source(home, "walls"), SendTo: "walls"},
+		config.FolderRule{Source: source(home, "skip")},
+	)
+	m = typeHome(m, "~/trip")
+
+	m, _ = press(t, m, up)
+	m, _ = press(t, m, up) // ~/skip
+	m, msgs := press(t, m, ctrlX)
+	if got, want := entryLines(m), []string{"✓ ~/walls → walls/", "✓ ~/trip"}; !slices.Equal(got, want) || m.ti.Value() != "" {
+		t.Errorf("ctrl+x on ~/skip: entries %q, input %q; want %q, empty", got, m.ti.Value(), want)
+	}
+	if got := ruleMsgs(msgs); !slices.Equal(got, []FolderRuleMsg{{Dir: filepath.Join(home, "skip"), Mode: ModeAdd}}) {
+		t.Errorf("ctrl+x on a rule: requests %+v, want its rule dropped", got)
+	}
+
+	var keys []string
+	for _, target := range ClickTargets(m.View()) {
+		if strings.Contains(strings.Split(viewText(m.View()), "\n")[target.Row], "~/trip") {
+			keys = target.Keys
+		}
+	}
+	for _, k := range keys {
+		m, _ = press(t, m, KeyMsgFor(k))
+	}
+	if m.ti.Value() != filepath.Join("~", "trip") {
+		t.Fatalf("a click on ~/trip: input %q, want it walked to", m.ti.Value())
+	}
+	if m, msgs = press(t, m, ctrlX); len(ruleMsgs(msgs)) != 0 || !slices.Equal(entryLines(m), []string{"✓ ~/walls → walls/"}) {
+		t.Errorf("ctrl+x on an Add folder: requests %+v, entries %q; want none, only it gone", ruleMsgs(msgs), entryLines(m))
+	}
+	if m, msgs = press(t, m, ctrlX); len(m.entries) != 0 || len(ruleMsgs(msgs)) != 1 {
+		t.Errorf("ctrl+x with no walk: entries %+v, requests %+v; want the last one gone, its rule dropped", m.entries, ruleMsgs(msgs))
+	}
+}
+
+// A saved copy-as-is folder is scanned once added again in its mode, without
+// asking the shell for a rule it already has.
+func TestHomeScansACopiedFolderAddedAgain(t *testing.T) {
+	m, home := rulesHome(t, HomeConfig{}, "walls")
+	m = withRules(m, config.FolderRule{Source: source(home, "walls"), SendTo: "walls"})
+	if len(m.scanPaths()) != 0 {
+		t.Fatalf("a saved rule alone is scanned: %v", m.scanPaths())
+	}
+	m, _ = press(t, m, ctrlT)
+	m, _ = press(t, m, typed("~/walls"))
+	m, msgs := press(t, m, enter)
+	if len(ruleMsgs(msgs)) != 0 || !slices.Equal(m.scanPaths(), []string{filepath.Join(home, "walls")}) {
+		t.Errorf("requests %+v, scan %v; want none, and the folder scanned", ruleMsgs(msgs), m.scanPaths())
 	}
 }

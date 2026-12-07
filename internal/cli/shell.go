@@ -691,11 +691,15 @@ func (m *shellModel) saveFolderRule(msg tui.FolderRuleMsg) tea.Cmd {
 	shown := func(source string) string { return paths.RelativeToHome(path.FromSourcePath(source)) }
 	s := m.a.shownSettings()
 	var receipt, copied string
-	switch {
-	case msg.Drop:
-		s.DropFolderRule(msg.Dir)
-		receipt = shown(msg.Dir) + " is sorted by date and place again."
-	case msg.Mode == tui.ModeIgnore:
+	switch msg.Mode {
+	case tui.ModeAdd:
+		source, err := config.FolderSource(paths, msg.Dir)
+		if err != nil {
+			source = path.ToSourcePath(msg.Dir) // gone since: its rule still goes
+		}
+		s.DropFolderRule(source)
+		receipt = shown(source) + " is sorted by date and place again."
+	case tui.ModeIgnore:
 		rule, err := s.IgnoreFolder(paths, msg.Dir)
 		if err != nil {
 			return m.forward(tabScan, tui.HomeErrMsg{Err: err})
@@ -712,6 +716,8 @@ func (m *shellModel) saveFolderRule(msg tui.FolderRuleMsg) tea.Cmd {
 	if m.refresh(); !msg.Confirmed && m.lib.HasEdits() && !s.SamePlan(m.a.Settings()) {
 		confirmed := msg
 		confirmed.Confirmed = true
+		// listed as saved until the answer: a no leaves the folder as it was
+		m.forward(tabScan, tui.HomeRulesMsg{Rules: m.a.shownSettings().FolderRulesHere()})
 		return m.forward(tabScan, tui.HomeAskMsg{Ask: tui.Ask{
 			Title:  "Start your Organise edits over?",
 			Detail: "Copying a folder as is, or no longer, sorts the files not copied yet again, so the edits made in Organise are lost.",
@@ -843,10 +849,12 @@ func (m shellModel) now() library.State {
 }
 
 // refresh re-reads the library state after something that can change it (a
-// scan opening it, a review closing, a re-plan).
+// scan opening it, a review closing, a re-plan), and the folder rules the Add
+// tab lists: it is built before the library opens.
 func (m *shellModel) refresh() {
 	m.lib = m.a.State(m.ctx)
 	m.forward(tabScan, homeMsg(m.lib))
+	m.forward(tabScan, tui.HomeRulesMsg{Rules: m.a.shownSettings().FolderRulesHere()})
 }
 
 // homeMsg is the library state as the Add tab shows it.

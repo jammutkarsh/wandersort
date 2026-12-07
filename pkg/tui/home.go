@@ -81,27 +81,28 @@ const (
 // modeNames are the modes as the Add tab words them, in ctrl+t order.
 var modeNames = [...]string{ModeAdd: "add", ModeCopyAsIs: "copy as is", ModeIgnore: "ignore"}
 
-// modeStyles colour each mode's prompt, list title and ✓ marks, so the mode
-// reads without the footer.
-var modeStyles = [...]lipgloss.Style{
-	ModeAdd:      OK,
-	ModeCopyAsIs: NewFolder.Bold(true),
-	ModeIgnore:   DimText.Bold(true),
+// modeColours colour each mode's entries and the input while adding in it, so
+// the mode reads without the footer; a text cue beside an entry says it too.
+// Ignore takes the brand violet: distinct, and not a warning.
+var modeColours = [...]lipgloss.AdaptiveColor{ModeAdd: Success, ModeCopyAsIs: Folder, ModeIgnore: Primary}
+
+// modeStyle is mode's colour, bold for marks and the prompt.
+func modeStyle(mode FolderMode) lipgloss.Style {
+	return lipgloss.NewStyle().Foreground(modeColours[mode])
 }
 
-// FolderRuleMsg asks the shell to save Dir (a folder as added) as a folder
-// rule in Mode, or with Drop to remove the rule whose source is Dir.
-// Confirmed says the user already agreed to what it costs.
+// FolderRuleMsg asks the shell to make Mode the rule for the folder Dir (as
+// added): no rule at all for ModeAdd. Confirmed says the user already agreed
+// to what it costs.
 type FolderRuleMsg struct {
 	Dir       string
 	Mode      FolderMode
-	Drop      bool
 	Confirmed bool
 }
 
-// HomeRulesMsg is the saved folder rules whose folders are here now, for the
-// Copy as is and Ignore lists. Copied is a rule's source just made copy as is,
-// scanned with the Add folders while it stays so.
+// HomeRulesMsg is the saved folder rules whose folders are here now, listed
+// on the Add tab. Copied is a rule's source just made copy as is, scanned with
+// the Add folders while it stays so.
 type HomeRulesMsg struct {
 	Rules  []config.FolderRule
 	Copied string
@@ -162,7 +163,8 @@ const maxHomeSuggestions = 5
 
 // HomeModel is the landing screen: a folder list built by dropping folders on
 // the terminal or typing one path per enter (so spaces need no quoting), with
-// directory completion.
+// directory completion. Each folder is listed once, in the mode it is added
+// in: Add, Copy as is or Ignore.
 type HomeModel struct {
 	cfg   HomeConfig
 	err   error
@@ -170,41 +172,44 @@ type HomeModel struct {
 
 	ask  *Ask   // a full-screen question before something hard to undo
 	note string // a success line; cleared by an error
-	// added holds expanded paths, rendered home-relative
-	added []string
-	sugg  []string
-	// ↑/↓ walk: the folders listed here (newest first), then History. The
-	// listed one on screen is lifted out of its list while shown, so editing
-	// it replaces it.
+	// entries is every folder listed: the saved rules here first, then the
+	// folders added in this session; an entry never moves
+	entries []homeEntry
+	// copied is the folders made copy as is here (keys), scanned with the Add
+	// folders
+	copied []string
+	sugg   []string
+	// ↑/↓ walk: the entries (newest first), then History. The entry on
+	// screen is lifted into the input, in its mode, and stays where it is.
 	walk       []walkStep
 	ti         textinput.Model
 	lib        HomeLibraryMsg
 	suggCursor int // ↑/↓-picked completion; -1 = none picked
 	histIdx    int // walk entry in the input; -1 = not walking
-	lifted     int // where the shown entry sat in added; -1 = it wasn't there
+	lifted     int // the entry the walk is on; -1 = none
 	shown      int // which err/note is up, so only its own timer clears it
 	w, h       int
+	mode       FolderMode // what enter, a drop and ctrl+o add as
+	walkFrom   FolderMode // the mode the walk began in
 
 	showKeys bool // the ? overlay is up
 	picking  bool // the folder window is open; one at a time
-
-	// what enter adds as, the saved rules listed, the folders made copy as is
-	// here (rule sources), the rule lifted into the input ("" = none) and the
-	// mode the walk began in
-	mode       FolderMode
-	rules      []config.FolderRule
-	copied     []string
-	liftedRule string
-	walkFrom   FolderMode
 }
 
-// walkStep is one stop of the ↑/↓ walk: a folder listed here, in its mode
-// (rule is its source when it is a saved rule's), or one scanned before.
-type walkStep struct {
-	dir    string
+// homeEntry is one folder listed on the Add tab.
+type homeEntry struct {
+	dir    string // as added, or a rule's folder: shown and scanned
+	key    string // canonical, in source-path form: one entry per folder
+	sendTo string // the library folder a copy-as-is entry goes to, once saved
 	mode   FolderMode
-	rule   string
-	listed bool
+	added  bool // added in this session, so it stays listed without a rule
+}
+
+// walkStep is one stop of the ↑/↓ walk: an entry, or a folder scanned before
+// (entry -1).
+type walkStep struct {
+	dir   string
+	entry int
 }
 
 // homeKeys is the Add tab's full key list, behind ?.
@@ -212,11 +217,16 @@ var homeKeys = []KeyGroup{
 	{"Folders", []KeyLine{
 		{"drop", "drag a folder onto the terminal to add it"},
 		{"ctrl+o", "choose a folder in a window"},
-		{"enter", "add the folder typed"},
+		{"enter", "add the folder typed, in the colour shown"},
 		{"tab", "complete the folder name"},
 		{"↑ ↓", "on an empty line: the folders listed, then recent ones"},
-		{"ctrl+x", "remove the folder shown, or the last one in this list"},
 		{"ctrl+t", "switch what adding does: add, copy as is, ignore"},
+		{"ctrl+x", "remove the folder shown, or the last one"},
+	}},
+	{"Colours", []KeyLine{
+		{modeStyle(ModeAdd).Render("green"), "add: sorted by date and place"},
+		{modeStyle(ModeCopyAsIs).Render("blue"), "copy as is: its own top folder, subfolders kept, duplicates skipped"},
+		{modeStyle(ModeIgnore).Render("violet"), "ignore: never scanned"},
 	}},
 	{"Adding", []KeyLine{
 		{"enter", "on an empty line: scan the folders listed"},
@@ -234,7 +244,8 @@ func NewHomeModel(cfg HomeConfig) HomeModel {
 	paths := path.New()
 	ti := textinput.New()
 	ti.Focus()
-	m := HomeModel{cfg: cfg, ti: ti, paths: paths, suggCursor: -1, histIdx: -1, lifted: -1, rules: cfg.Rules}
+	m := HomeModel{cfg: cfg, ti: ti, paths: paths, suggCursor: -1, histIdx: -1, lifted: -1}
+	m.setRules(cfg.Rules)
 	m.setMode(ModeAdd)
 	m.refresh()
 	return m
@@ -250,8 +261,9 @@ var placeholders = [...]string{
 // setMode makes enter add as mode; the prompt takes its colour.
 func (m *HomeModel) setMode(mode FolderMode) {
 	m.mode = mode
-	m.ti.Prompt = modeStyles[mode].Render("❯ ")
+	m.ti.Prompt = modeStyle(mode).Bold(true).Render("❯ ")
 	m.ti.Placeholder = placeholders[mode]
+	m.ti.PlaceholderStyle = modeStyle(mode).Faint(true)
 }
 
 // Busy is never true for the folder input: it is where a session waits.
@@ -283,7 +295,7 @@ func (m HomeModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.lib = msg
 		return m, nil
 	case HomeRulesMsg:
-		m.rules = msg.Rules
+		m.setRules(msg.Rules)
 		if msg.Copied != "" && !slices.Contains(m.copied, msg.Copied) {
 			m.copied = append(m.copied, msg.Copied)
 		}
@@ -400,19 +412,14 @@ func (m HomeModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 // walkHistory steps like a shell history, 1 older and -1 newer: first the
-// folders added here, then the ones scanned before. Past the newest the line
-// empties. Enter adds the one shown; an added one shown is out of the list
-// until the walk moves on, so it can be edited.
+// folders listed, newest first, then the ones scanned before. Past the newest
+// the line empties. The entry shown comes up in its own mode and stays listed
+// where it is; enter applies the mode shown to it, ctrl+x removes it.
 func (m *HomeModel) walkHistory(step int) {
 	if m.histIdx < 0 {
 		m.walk, m.walkFrom = m.walkSteps(), m.mode
 	}
-	if m.lifted >= 0 {
-		// the list may be shorter than when the folder was lifted
-		m.added = slices.Insert(m.added, min(m.lifted, len(m.added)), m.walk[m.histIdx].dir)
-		m.lifted = -1
-	}
-	m.liftedRule = ""
+	m.lifted = -1
 	i := min(m.histIdx+step, len(m.walk)-1)
 	if i < 0 {
 		m.ti.SetValue("")
@@ -421,15 +428,10 @@ func (m *HomeModel) walkHistory(step int) {
 		return
 	}
 	st := m.walk[i]
-	switch j := slices.Index(m.added, st.dir); {
-	case st.rule != "":
-		m.liftedRule = st.rule
-		m.setMode(st.mode)
-	case j >= 0:
-		m.added = slices.Delete(m.added, j, j+1)
-		m.lifted = j
-		m.setMode(ModeAdd)
-	default:
+	if st.entry >= 0 {
+		m.lifted = st.entry
+		m.setMode(m.entries[st.entry].mode)
+	} else {
 		m.setMode(m.walkFrom)
 	}
 	m.ti.SetValue(m.paths.RelativeToHome(st.dir))
@@ -438,101 +440,125 @@ func (m *HomeModel) walkHistory(step int) {
 	m.sugg, m.suggCursor, m.histIdx = nil, -1, i
 }
 
-// walkSteps is the walk's stops: each list's folders, newest first, the
-// current mode's list first, then the folders scanned before not listed.
+// walkSteps is the walk's stops: the entries, newest first, then the folders
+// scanned before that aren't listed.
 func (m HomeModel) walkSteps() []walkStep {
-	var steps []walkStep
-	for k := range len(modeNames) {
-		mode := (m.mode + FolderMode(k)) % FolderMode(len(modeNames))
-		if mode == ModeAdd {
-			for _, d := range slices.Backward(m.added) {
-				steps = append(steps, walkStep{dir: d, listed: true})
-			}
-			continue
-		}
-		rules := m.listed(mode)
-		for _, r := range slices.Backward(rules) {
-			steps = append(steps, walkStep{dir: path.FromSourcePath(r.Source), mode: mode, rule: r.Source, listed: true})
-		}
+	steps := make([]walkStep, 0, len(m.entries)+len(m.cfg.History))
+	for i := len(m.entries) - 1; i >= 0; i-- {
+		steps = append(steps, walkStep{dir: m.entries[i].dir, entry: i})
 	}
 	for _, d := range m.cfg.History {
-		if !slices.ContainsFunc(steps, func(s walkStep) bool { return s.dir == d }) {
-			steps = append(steps, walkStep{dir: d})
+		if !slices.ContainsFunc(m.entries, func(e homeEntry) bool { return e.dir == d || e.key == path.ToSourcePath(d) }) {
+			steps = append(steps, walkStep{dir: d, entry: -1})
 		}
 	}
 	return steps
 }
 
-// listed is the saved rules shown in mode's list.
-func (m HomeModel) listed(mode FolderMode) []config.FolderRule {
-	if mode == ModeAdd {
-		return nil
+// setRules lists the saved rules: an entry takes its folder's rule where it
+// stands, one whose rule is gone goes back to Add if it was added here (or
+// off the list), and a rule not listed yet joins the end.
+func (m *HomeModel) setRules(rules []config.FolderRule) {
+	byKey := make(map[string]config.FolderRule, len(rules))
+	for _, r := range rules {
+		byKey[r.Source] = r
 	}
-	var out []config.FolderRule
-	for _, r := range m.rules {
-		if (r.SendTo != "") == (mode == ModeCopyAsIs) {
-			out = append(out, r)
+	entries := make([]homeEntry, 0, len(m.entries)+len(rules))
+	for _, e := range m.entries {
+		r, ruled := byKey[e.key]
+		delete(byKey, e.key)
+		switch {
+		case ruled:
+			e.mode, e.sendTo = ruleMode(r), r.SendTo
+		case e.mode == ModeAdd:
+		case !e.added:
+			continue
+		default:
+			e.mode, e.sendTo = ModeAdd, ""
+		}
+		entries = append(entries, e)
+	}
+	for _, r := range rules {
+		if _, unlisted := byKey[r.Source]; unlisted {
+			entries = append(entries, homeEntry{dir: path.FromSourcePath(r.Source), key: r.Source, sendTo: r.SendTo, mode: ruleMode(r)})
 		}
 	}
-	return out
+	m.entries = entries
+	if m.lifted >= len(m.entries) {
+		m.lifted = -1
+	}
 }
 
-// remove takes the folder lifted into the input off its list, or else the
-// last one of the current mode's list; a saved rule goes through the shell.
+// ruleMode is the mode a saved rule lists its folder in.
+func ruleMode(r config.FolderRule) FolderMode {
+	if r.SendTo == "" {
+		return ModeIgnore
+	}
+	return ModeCopyAsIs
+}
+
+// keyOf is dir as rules store folders, so a folder is one entry however it was typed.
+func (m HomeModel) keyOf(dir string) string {
+	if real, err := m.paths.RealPath(dir); err == nil {
+		dir = real
+	}
+	return path.ToSourcePath(dir)
+}
+
+// remove takes the entry the walk is on off the list, or else the last one;
+// a saved rule's is dropped through the shell.
 func (m *HomeModel) remove() tea.Cmd {
-	var rule string
-	switch rules := m.listed(m.mode); {
-	case m.liftedRule != "":
-		rule = m.liftedRule
-	case m.lifted >= 0:
-		// already out of the list while shown: keep it out
-	case m.mode == ModeAdd:
-		m.drop(len(m.added) - 1)
-		return nil
-	case len(rules) > 0:
-		rule = rules[len(rules)-1].Source
-	default:
+	i := m.lifted
+	if i < 0 {
+		i = len(m.entries) - 1
+	}
+	if i < 0 {
 		return nil
 	}
-	m.ti.SetValue("")
-	m.setMode(m.mode)
+	e := m.entries[i]
+	m.entries = slices.Delete(slices.Clone(m.entries), i, i+1)
+	if m.lifted >= 0 {
+		m.ti.SetValue("")
+		m.setMode(m.walkFrom)
+	}
 	m.refresh()
-	if rule == "" {
+	if e.mode == ModeAdd {
 		return nil
 	}
-	return func() tea.Msg { return FolderRuleMsg{Dir: rule, Drop: true} }
+	return func() tea.Msg { return FolderRuleMsg{Dir: e.dir, Mode: ModeAdd} }
 }
 
-// scanPaths is what enter on an empty line scans: the Add folders, then the
-// folders made copy as is here that still are.
+// scanPaths is what enter on an empty line scans, in list order: the Add
+// folders, and the folders made copy as is here.
 func (m HomeModel) scanPaths() []string {
-	paths := slices.Clone(m.added)
-	for _, r := range m.listed(ModeCopyAsIs) {
-		if dir := path.FromSourcePath(r.Source); slices.Contains(m.copied, r.Source) && !slices.Contains(paths, dir) {
-			paths = append(paths, dir)
+	var paths []string
+	for _, e := range m.entries {
+		if e.mode == ModeAdd || (e.mode == ModeCopyAsIs && slices.Contains(m.copied, e.key)) {
+			paths = append(paths, e.dir)
 		}
 	}
 	return paths
 }
 
-// Add lists folders as if typed, for a run to fix and plan again.
+// Add lists folders as if typed in Add mode, for a run to fix and plan again.
 func (m *HomeModel) Add(dirs ...string) {
 	for _, d := range dirs {
-		if d = filepath.Clean(d); !slices.ContainsFunc(m.added, func(have string) bool { return m.sameFolder(have, d) }) {
-			m.added = append(m.added, d)
+		d = filepath.Clean(d)
+		if key := m.keyOf(d); !slices.ContainsFunc(m.entries, func(e homeEntry) bool { return e.key == key }) {
+			m.entries = append(slices.Clone(m.entries), homeEntry{dir: d, key: key, mode: ModeAdd, added: true})
 		}
 	}
 }
 
-// drop removes one folder.
 // Folders is the folders listed to add.
-func (m HomeModel) Folders() []string { return slices.Clone(m.added) }
-
-func (m *HomeModel) drop(i int) {
-	if i < 0 || i >= len(m.added) {
-		return
+func (m HomeModel) Folders() []string {
+	var dirs []string
+	for _, e := range m.entries {
+		if e.mode == ModeAdd {
+			dirs = append(dirs, e.dir)
+		}
 	}
-	m.added = slices.Delete(m.added, i, i+1)
+	return dirs
 }
 
 // enter adds the typed folder to the list, or starts the scan when the input
@@ -545,13 +571,21 @@ func (m HomeModel) enter() (tea.Model, tea.Cmd) {
 		}
 		return m, func() tea.Msg { return StartScanMsg{Paths: paths} }
 	}
-	cmd, _ := m.addDropped(m.ti.Value())
+	// an entry edited from a walk: back to the mode the walk began in
+	walking := m.histIdx >= 0
+	cmd, added := m.addDropped(m.ti.Value())
+	if walking && added {
+		m.setMode(m.walkFrom)
+	}
 	return m, cmd
 }
 
-// addDropped lists every folder in text (typed, pasted or dropped) and clears
-// the input. One that can't be added stops it, stays in the input and is shown
-// as the warning; added reports that text held a folder.
+// addDropped lists every folder in text (typed, pasted or dropped) in the
+// current mode and clears the input; a folder already listed changes mode
+// where it stands. One that can't be added stops it, stays in the input and
+// is shown as the warning; added reports that text held a folder. A rule to
+// make, change or drop goes to the shell, whose rules then list it
+// (HomeRulesMsg); only an Add folder is listed here at once.
 func (m *HomeModel) addDropped(text string) (cmd tea.Cmd, added bool) {
 	dirs := m.paths.Dropped(text)
 	var saves []tea.Cmd
@@ -564,33 +598,39 @@ func (m *HomeModel) addDropped(text string) (cmd tea.Cmd, added bool) {
 		case !st.IsDir():
 			return tea.Batch(append(saves, m.show(fmt.Errorf("%s is not a folder", shown), ""))...), false
 		}
+		key := m.keyOf(dir)
+		i := slices.IndexFunc(m.entries, func(e homeEntry) bool { return e.key == key })
 		// refused here, while it is still in the input to change; a folder
-		// ignored is never scanned, so nothing about scanning it applies
-		if m.cfg.Check != nil && m.mode != ModeIgnore {
+		// listed already passed, and one ignored is never scanned
+		if m.cfg.Check != nil && i < 0 && m.mode != ModeIgnore {
 			if err := m.cfg.Check(dir); err != nil {
 				return tea.Batch(append(saves, m.show(err, ""))...), false
 			}
 		}
 		m.err = nil
+		was := ModeAdd
 		switch {
-		case m.mode != ModeAdd:
+		case i >= 0:
+			was = m.entries[i].mode
+			if m.mode == ModeAdd {
+				m.entries = slices.Clone(m.entries)
+				m.entries[i].mode, m.entries[i].sendTo, m.entries[i].added = ModeAdd, "", true
+			}
+		case m.mode == ModeAdd:
+			m.entries = append(slices.Clone(m.entries), homeEntry{dir: dir, key: key, added: true})
+		}
+		// scanned with the Add folders while it is copied as is
+		if m.mode == ModeCopyAsIs && !slices.Contains(m.copied, key) {
+			m.copied = append(slices.Clone(m.copied), key)
+		}
+		if m.mode != was {
 			msg := FolderRuleMsg{Dir: dir, Mode: m.mode}
 			saves = append(saves, func() tea.Msg { return msg })
-		// listed once however it was written: ~/x, /Users/me/x/, a symlink to it
-		case !slices.ContainsFunc(m.added, func(have string) bool { return m.sameFolder(have, dir) }):
-			m.added = append(m.added, dir)
 		}
 		m.ti.SetValue("")
 		m.refresh()
 	}
 	return tea.Batch(saves...), len(dirs) > 0
-}
-
-// sameFolder reports whether a and b are one folder on disk.
-func (m *HomeModel) sameFolder(a, b string) bool {
-	ra, errA := m.paths.RealPath(a)
-	rb, errB := m.paths.RealPath(b)
-	return errA == nil && errB == nil && ra == rb
 }
 
 // show puts up a warning or a note (one replaces the other) for messageFor; one
@@ -614,9 +654,8 @@ func (m *HomeModel) fill(i int) {
 }
 
 func (m *HomeModel) refresh() {
-	// typing ends a walk; a lifted folder stays out, being edited, but a
-	// saved rule is only taken off by ctrl+x
-	m.histIdx, m.walk, m.lifted, m.liftedRule = -1, nil, -1, ""
+	// typing ends a walk; the entry it was on stays where it is
+	m.histIdx, m.walk, m.lifted = -1, nil, -1
 	m.suggCursor = -1
 	m.sugg = nil
 	if m.cfg.Suggest != nil {
@@ -649,21 +688,13 @@ func (m HomeModel) View() string {
 	if len(m.cfg.LastScan) > 0 {
 		title = "Add more photos from"
 	}
-	b.WriteString(row(m.titleStyle(ModeAdd).Render(title), "", m.w))
-	b.WriteString("\n")
-	if len(m.added) > 0 || m.mode == ModeAdd {
-		b.WriteString("\n") // an empty list not being added to is its title alone
-	}
-	for _, p := range m.added {
-		line := "  " + OK.Render("✓ ") + Text.Render(m.paths.RelativeToHome(p))
-		b.WriteString(row(m.clickToLift(line, walkStep{dir: p, listed: true}), "", m.w))
+	b.WriteString(row(Text.Bold(true).Render(title), "", m.w))
+	b.WriteString("\n\n")
+	for i, e := range m.entries {
+		b.WriteString(row(m.clickToLift(m.entryLine(i, e), i), "", m.w))
 		b.WriteString("\n")
 	}
-	if m.mode == ModeAdd {
-		b.WriteString(m.inputView())
-	}
-	b.WriteString(m.ruleList(ModeCopyAsIs))
-	b.WriteString(m.ruleList(ModeIgnore))
+	b.WriteString(m.inputView())
 
 	view := Screen(b.String(), m.footer(), m.h)
 	if m.showKeys {
@@ -672,47 +703,27 @@ func (m HomeModel) View() string {
 	return view
 }
 
-// titleStyle is how a list's title reads: in its mode's colour while adding
-// goes to it.
-func (m HomeModel) titleStyle(mode FolderMode) lipgloss.Style {
-	if m.mode == mode {
-		return modeStyles[mode]
+// entryLine is one listed folder in its mode's colour, with a word for the
+// mode too, so it doesn't rest on colour alone; the one the walk is on is
+// marked.
+func (m HomeModel) entryLine(i int, e homeEntry) string {
+	style := modeStyle(e.mode)
+	line := style.Bold(true).Render("✓ ") + style.Render(m.paths.RelativeToHome(e.dir))
+	switch {
+	case e.mode == ModeCopyAsIs && e.sendTo != "":
+		line += FaintTxt.Render(" → ") + style.Render(e.sendTo+"/")
+	case e.mode == ModeIgnore:
+		line += FaintTxt.Render(" ignored")
 	}
-	return Text.Bold(true)
+	if i == m.lifted {
+		return style.Bold(true).Render("❯ ") + line
+	}
+	return "  " + line
 }
 
-// ruleList is the Copy as is or Ignore list: the saved rules of that mode,
-// and the input while adding goes to it. Empty and not being added to, it is
-// left out.
-func (m HomeModel) ruleList(mode FolderMode) string {
-	rules := slices.DeleteFunc(m.listed(mode), func(r config.FolderRule) bool { return r.Source == m.liftedRule })
-	if len(rules) == 0 && m.mode != mode {
-		return ""
-	}
-	title, about := "Copy as is", "each into a folder of its own, not by date or place"
-	if mode == ModeIgnore {
-		title, about = "Ignore", "never scanned"
-	}
-	var b strings.Builder
-	b.WriteString("\n" + row(m.titleStyle(mode).Render(title)+FaintTxt.Render("  "+about), "", m.w) + "\n\n")
-	for _, r := range rules {
-		dir := path.FromSourcePath(r.Source)
-		line := "  " + modeStyles[mode].Render("✓ ") + DimText.Render(m.paths.RelativeToHome(dir))
-		if mode == ModeCopyAsIs {
-			line = "  " + modeStyles[mode].Render("✓ ") + Text.Render(m.paths.RelativeToHome(dir)) +
-				FaintTxt.Render(" → ") + NewFolder.Render(r.SendTo+"/")
-		}
-		b.WriteString(row(m.clickToLift(line, walkStep{dir: dir, mode: mode, rule: r.Source, listed: true}), "", m.w) + "\n")
-	}
-	if m.mode == mode {
-		b.WriteString(m.inputView())
-	}
-	return b.String()
-}
-
-// clickToLift makes a listed folder's line lift it into the input on a click,
-// as ↑/↓ would; not while a path is being typed.
-func (m HomeModel) clickToLift(line string, st walkStep) string {
+// clickToLift makes an entry's line lift it into the input on a click, as
+// ↑/↓ would; not while a path is being typed.
+func (m HomeModel) clickToLift(line string, entry int) string {
 	walk, at := m.walk, m.histIdx
 	if at < 0 && m.ti.Value() != "" {
 		return line
@@ -720,8 +731,8 @@ func (m HomeModel) clickToLift(line string, st walkStep) string {
 	if at < 0 {
 		walk = m.walkSteps()
 	}
-	i := slices.IndexFunc(walk, func(s walkStep) bool { return s.dir == st.dir && s.rule == st.rule })
-	if i < 0 {
+	i := slices.IndexFunc(walk, func(s walkStep) bool { return s.entry == entry })
+	if i < 0 || i == at {
 		return line
 	}
 	key, n := "up", i-at
@@ -795,18 +806,26 @@ func (m HomeModel) footer() string {
 	if len(m.sugg) > 0 {
 		hints = append(hints, KeyHint("tab", "complete"))
 	}
-	// enter scans once folders are listed and the line is empty
+	// enter scans once folders are listed and the line is empty, else adds in
+	// the mode shown
 	if len(m.scanPaths()) > 0 && m.ti.Value() == "" {
 		hints = append(hints, KeyHint("enter", "scan"))
 	} else {
-		hints = append(hints, KeyHint("enter", "add"))
+		hints = append(hints, KeyHint("enter", modeNames[m.mode]))
 	}
 	hints = append(hints, KeyHint("ctrl+t", modeNames[(m.mode+1)%FolderMode(len(modeNames))]))
-	if m.cfg.PickFolder != nil && !m.picking {
+	switch {
+	case m.lifted >= 0:
+		hints = append(hints, KeyHint("ctrl+x", "remove"))
+	case m.cfg.PickFolder != nil && !m.picking:
 		hints = append(hints, KeyHint("ctrl+o", "choose a folder"))
 	}
-	if len(m.added)+len(m.cfg.History)+len(m.listed(ModeCopyAsIs))+len(m.listed(ModeIgnore)) > 0 && (m.histIdx >= 0 || m.ti.Value() == "") {
-		hints = append(hints, KeyHint("↑↓", "recent folders"))
+	if len(m.entries)+len(m.cfg.History) > 0 && (m.histIdx >= 0 || m.ti.Value() == "") {
+		walk := "recent folders"
+		if len(m.entries) > 0 {
+			walk = "edit folders"
+		}
+		hints = append(hints, KeyHint("↑↓", walk))
 	}
 	hints = append(hints, MoreKeys())
 	b.WriteString(Footer(strings.Join(hints, "   "), m.w))
