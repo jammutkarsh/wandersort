@@ -10,6 +10,7 @@ import (
 
 	"github.com/jammutkarsh/wandersort/pkg/config"
 	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
+	"github.com/jammutkarsh/wandersort/pkg/human"
 	"github.com/jammutkarsh/wandersort/pkg/install"
 	"github.com/jammutkarsh/wandersort/pkg/location"
 	"github.com/jammutkarsh/wandersort/pkg/path"
@@ -48,12 +49,19 @@ type settingsForm struct {
 	geonames func() (*location.Resolver, error)
 	paths    *path.Resolver
 
+	// base is the settings this edit started from; a save changes only what
+	// the form asks about, so folders sent elsewhere stay as they are
+	base config.Settings
+
 	rulesField *tui.Field
-	ex         *settingsExamples
+	// keptField ticks each ignored folder that stays ignored
+	keptField *tui.Field
+	ex        *settingsExamples
 
 	out                           string
 	layout                        string
 	home                          string
+	ignore                        string // a folder to ignore, as typed
 	collapse, dateOnly, mergeDays bool
 }
 
@@ -61,7 +69,7 @@ func (a *app) newSettingsForm(ctx context.Context, geonames func() (*location.Re
 	s := a.shownSettings()
 	paths := path.New()
 	f := &settingsForm{
-		a: a, ctx: ctx, geonames: geonames, paths: paths,
+		a: a, ctx: ctx, geonames: geonames, paths: paths, base: s,
 		// prefilled with the last library, or the default one
 		out:      paths.RelativeToHome(a.OutputDir()),
 		layout:   layoutChoice(s.Rules),
@@ -90,6 +98,21 @@ func (a *app) newSettingsForm(ctx context.Context, geonames func() (*location.Re
 	}
 	f.ex = newSettingsExamples(f.rules, &f.collapse, &f.mergeDays, &f.dateOnly, &f.home)
 	f.rulesField.Example = f.ex.Rules
+
+	var ignored []string
+	kept := map[string]bool{}
+	for _, folder := range s.IgnoredFolders() {
+		shown := paths.Friendly(path.FromSourcePath(folder))
+		ignored = append(ignored, shown)
+		kept[shown] = true
+	}
+	f.keptField = &tui.Field{
+		Kind:        tui.FieldMultiSelect,
+		Title:       "Which folders stay ignored?",
+		Description: "Untick a folder to scan it again.",
+		Options:     ignored,
+		Selected:    kept,
+	}
 	return f
 }
 
@@ -103,8 +126,8 @@ func (f *settingsForm) rules() []string {
 	return vfs.CustomLayout(func(rule string) bool { return f.rulesField.Selected[ruleNames[rule]] })
 }
 
-// libraryDir is the folder typed, pasted or dropped into the library field.
-func (f *settingsForm) libraryDir(typed string) string {
+// typedDir is the folder typed, pasted or dropped into a folder field.
+func (f *settingsForm) typedDir(typed string) string {
 	if dirs := f.paths.Dropped(typed); len(dirs) == 1 {
 		return dirs[0]
 	}
@@ -139,7 +162,7 @@ func (f *settingsForm) libraryField() *tui.Field {
 			return config.SuggestDirs(f.paths, typed)
 		},
 		Validator: func(s string) error {
-			return config.CheckLibrary(f.libraryDir(s))
+			return config.CheckLibrary(f.typedDir(s))
 		},
 	}
 }
@@ -205,6 +228,30 @@ func (f *settingsForm) fineTuning() *tui.Field {
 	}
 }
 
+// ignoredFields untick ignored folders, when there are any, and add one.
+func (f *settingsForm) ignoredFields() []*tui.Field {
+	add := &tui.Field{
+		Kind:  tui.FieldInput,
+		Title: "Which folder to ignore?",
+		Description: "WanderSort never scans it or anything inside it. Files already found there leave on the next add. " +
+			"Drop a folder here, or type its path.",
+		Placeholder: "a folder, or enter to skip",
+		Value:       &f.ignore,
+		Suggest:     func(typed string) []string { return config.SuggestDirs(f.paths, typed) },
+		Validator: func(typed string) error {
+			if strings.TrimSpace(typed) == "" {
+				return nil
+			}
+			var check config.Settings
+			return check.IgnoreFolder(f.paths, f.typedDir(typed))
+		},
+	}
+	if len(f.keptField.Options) == 0 {
+		return []*tui.Field{add}
+	}
+	return []*tui.Field{f.keptField, add}
+}
+
 // validateTown rejects a typo, or any town while the location database
 // downloads (see install.CheckTown).
 func (f *settingsForm) validateTown(s string) error {
@@ -214,11 +261,18 @@ func (f *settingsForm) validateTown(s string) error {
 // save hands the answers to the shell, which saves them into the library.
 func (f *settingsForm) save() error {
 	resolver, _ := f.geonames() // none: the typed town is kept as typed
-	s := config.Settings{
-		Rules:                 f.rules(),
-		CollapseLevels:        f.collapse,
-		SavedPlacesDateOnly:   f.dateOnly,
-		MergeSameLocationDays: f.mergeDays,
+	s := f.base
+	s.Rules = f.rules()
+	s.CollapseLevels, s.SavedPlacesDateOnly, s.MergeSameLocationDays = f.collapse, f.dateOnly, f.mergeDays
+	for _, folder := range f.base.IgnoredFolders() {
+		if !f.keptField.Selected[f.paths.Friendly(path.FromSourcePath(folder))] {
+			s.StopIgnoring(folder)
+		}
+	}
+	if strings.TrimSpace(f.ignore) != "" {
+		if err := s.IgnoreFolder(f.paths, f.typedDir(f.ignore)); err != nil {
+			return err
+		}
 	}
 	home, err := resolver.TownName(f.ctx, f.home)
 	if err != nil {
@@ -256,16 +310,21 @@ func (a *app) settingsRows(ctx context.Context, geonames func() (*location.Resol
 		if on == len(toggles) {
 			tuning = "all on"
 		}
+		ignored := "none"
+		if n := len(s.IgnoredFolders()); n > 0 {
+			ignored = human.Plural(n, "folder", "folders")
+		}
 		return []tui.SettingRow{
 			{Label: "Library folder", Value: path.New().Friendly(a.OutputDir()), Edit: func() ([]*tui.Field, func() error) {
 				f := a.newSettingsForm(ctx, geonames)
 				return []*tui.Field{f.libraryField()}, func() error {
-					return a.Switch(ctx, f.libraryDir(f.out))
+					return a.Switch(ctx, f.typedDir(f.out))
 				}
 			}},
 			{Label: "Folder layout", Value: layoutLabel(s.Rules), Edit: edit((*settingsForm).layoutFields)},
 			{Label: "Home", Value: orNotSet(s.HomeTown), Edit: edit(func(f *settingsForm) []*tui.Field { return []*tui.Field{f.homeField()} })},
 			{Label: extraOptions, Value: tuning, Edit: edit(func(f *settingsForm) []*tui.Field { return []*tui.Field{f.fineTuning()} })},
+			{Label: "Ignored folders", Value: ignored, Edit: edit((*settingsForm).ignoredFields)},
 		}
 	}
 }
