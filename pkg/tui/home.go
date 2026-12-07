@@ -239,6 +239,7 @@ func (m HomeModel) keys() []KeyGroup {
 	}
 	keys := slices.Clone(homeKeys)
 	folders := slices.Clone(keys[0].Keys)
+	folders[len(folders)-2] = KeyLine{"↑ ↓", "on an empty line: the folders listed, then recent ones"}
 	folders[len(folders)-1] = KeyLine{"ctrl+x", "remove the folder shown, or the last one in this list"}
 	keys[0].Keys = append(folders, KeyLine{"ctrl+t", "switch what adding does: add, copy as is, ignore"})
 	return keys
@@ -675,7 +676,10 @@ func (m HomeModel) View() string {
 		title = "Add more photos from"
 	}
 	b.WriteString(row(m.titleStyle(ModeAdd).Render(title), "", m.w))
-	b.WriteString("\n\n")
+	b.WriteString("\n")
+	if len(m.added) > 0 || m.mode == ModeAdd {
+		b.WriteString("\n") // an empty list not being added to is its title alone
+	}
 	for _, p := range m.added {
 		line := "  " + OK.Render("✓ ") + Text.Render(m.paths.RelativeToHome(p))
 		b.WriteString(row(m.clickToLift(line, walkStep{dir: p, listed: true}), "", m.w))
