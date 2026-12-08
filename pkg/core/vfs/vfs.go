@@ -363,7 +363,7 @@ func nullableID(id int64) any {
 
 // NodeFiles is every file proposed under node, as native paths ready to open.
 // A merged node's files still live under the folded-away folders until
-// Confirm rewrites them, so it looks under each. A gathered or removed
+// Confirm rewrites them, so it looks under each. A flattened or deleted
 // folder's ID is still below node in the database, so its files would come
 // up twice; each is listed once.
 func NodeFiles(ctx context.Context, database *db.DB, node Node) ([]string, error) {

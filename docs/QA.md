@@ -99,9 +99,9 @@ Settings and the plan are written together: a library never holds settings its p
 42. `[H]` `→`/`←` (or `n`/`N`) → next/previous row at the same depth across branches; stops at the ends.
 43. `[H]` `r` → rename with ranked place suggestions; `↑/↓` pick, `tab` fills, `ctrl+e` (more places) widens the radius; names typed in earlier reviews are offered.
 44. `[H]` `r`, `m`, `x` on a Year or Month folder → refused with a ⚠ status line.
-45. `[H]` `space` (or `shift+↑↓`) + extend + `m` → one folder (hint `m combine`) under the common ancestor, named after the row the selection started on (or the spanned day range for Date folders); emptied chains pruned; same-named children merged recursively; cursor on the result, in name order.
-46. `[H]` `m` with one row, no selection, or on Year or Month rows → flagged rejection, no change; day folders of different months or years combine.
-47. `[H]` `x` → folder removed, what was inside lifts to its parent; `f` → subtree gathered into the folder, count unchanged; over a selection each folder stays separate.
+45. `[H]` `space` (or `shift+↑↓`) + extend + `m` → one folder (hint `m merge`) under the common ancestor, named after the row the selection started on (or the spanned day range for Date folders); emptied chains pruned; same-named children merged recursively; cursor on the result, in name order.
+46. `[H]` `m` with one row, no selection, or on Year or Month rows → flagged rejection, no change; day folders of different months or years merge.
+47. `[H]` `f` → subfolders flattened into the folder, count unchanged (hint `f flatten`); `x` → folder deleted from the plan, what was inside lifts to its parent (hint `x delete from plan`, receipt "Deleted … from the plan; what was inside moved up a level"); no file on disk changes; over a selection each folder stays separate.
 48. `[H]` `u` repeatedly → each edit undone in reverse order, whatever its kind, then "nothing left to undo".
 49. `[H]` `ctrl+u` → draft deleted, tree back to the proposed plan.
 50. `[H]` `p` → preview copy (≤ 250 MB) opens in the OS browser; a parent and its only-child leaf open the same copy; copies survive quitting.

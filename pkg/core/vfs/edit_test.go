@@ -258,12 +258,12 @@ func TestFlattenNodesRejectsALeaf(t *testing.T) {
 	}
 }
 
-func TestDropNodesLiftsChildren(t *testing.T) {
+func TestDeleteNodesLiftsChildren(t *testing.T) {
 	tree := groupedTree()
 
-	newTree, names, err := dropNodes(tree, pids("2023/April/Indore"))
+	newTree, names, err := deleteNodes(tree, pids("2023/April/Indore"))
 	if err != nil {
-		t.Fatalf("DropNodes: %v", err)
+		t.Fatalf("DeleteNodes: %v", err)
 	}
 	if len(names) != 1 || names[0] != "Indore" {
 		t.Fatalf("names = %v, want [Indore]", names)
@@ -274,22 +274,22 @@ func TestDropNodesLiftsChildren(t *testing.T) {
 		t.Fatalf("April children = %+v, want the lifted device node", april.Children)
 	}
 	if got := april.MergedIDs; len(got) != 1 || got[0] != pid("2023/April/Indore") {
-		t.Errorf("MergedIDs = %v, want just the dropped folder", got)
+		t.Errorf("MergedIDs = %v, want just the deleted folder", got)
 	}
 	if FindNode(newTree, pid("2023/August/Indore")) == nil {
-		t.Error("dropping April's Indore should leave August's untouched")
+		t.Error("deleting April's Indore should leave August's untouched")
 	}
 }
 
-func TestDropNodesRejectsTopLevel(t *testing.T) {
+func TestDeleteNodesRejectsTopLevel(t *testing.T) {
 	tree := groupedTree()
 
-	newTree, _, err := dropNodes(tree, pids("2023"))
+	newTree, _, err := deleteNodes(tree, pids("2023"))
 	if err == nil {
-		t.Fatal("expected rejection dropping a top-level folder")
+		t.Fatal("expected rejection deleting a top-level folder")
 	}
 	if len(newTree[0].Children) != 2 {
-		t.Errorf("tree changed on a rejected drop: %d children, want 2", len(newTree[0].Children))
+		t.Errorf("tree changed on a rejected delete: %d children, want 2", len(newTree[0].Children))
 	}
 }
 
@@ -404,9 +404,9 @@ func TestEditsTransformBounds(t *testing.T) {
 			})),
 		},
 		{
-			name: "drop pushes into children",
+			name: "delete pushes into children",
 			edit: func(t *testing.T, tree []Node) []Node {
-				tree, _, err := dropNodes(tree, pids("b/2024/03/12"))
+				tree, _, err := deleteNodes(tree, pids("b/2024/03/12"))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -530,7 +530,7 @@ func TestMergeNodesRejectsAncestor(t *testing.T) {
 	}
 }
 
-// Year and month folders are fixed: no merge or drop of either, no flatten of a
+// Year and month folders are fixed: no merge or delete of either, no flatten of a
 // year. Flattening a month keeps the month.
 func TestEditsRefuseFixedFolders(t *testing.T) {
 	tree := func() []Node {
@@ -546,8 +546,8 @@ func TestEditsRefuseFixedFolders(t *testing.T) {
 	if _, _, _, _, err := mergeNodes(tree(), pids("2024/June", "2024/July")); !errors.Is(err, ErrFixedFolder) {
 		t.Errorf("merge months: err = %v, want ErrFixedFolder", err)
 	}
-	if _, _, err := dropNodes(tree(), pids("2024/June")); !errors.Is(err, ErrFixedFolder) {
-		t.Errorf("drop month: err = %v, want ErrFixedFolder", err)
+	if _, _, err := deleteNodes(tree(), pids("2024/June")); !errors.Is(err, ErrFixedFolder) {
+		t.Errorf("delete month: err = %v, want ErrFixedFolder", err)
 	}
 	if _, _, _, err := flattenNodes(tree(), pids("2024")); !errors.Is(err, ErrFixedFolder) {
 		t.Errorf("flatten year: err = %v, want ErrFixedFolder", err)
@@ -676,7 +676,7 @@ func TestMergeNodesNamesTheWholeSpan(t *testing.T) {
 
 // Folders whose names differ only in letter case are one folder once copied,
 // so the review treats them as one too: a rename onto a sibling's name
-// combines the two under the sibling's name, and a merge folds such children together.
+// merges the two under the sibling's name, and a merge folds such children together.
 func TestFoldersDifferingInCaseAreOne(t *testing.T) {
 	tree := func() []Node {
 		return []Node{{ID: pid("2024"), Name: "2024", Children: []Node{
@@ -692,8 +692,8 @@ func TestFoldersDifferingInCaseAreOne(t *testing.T) {
 	}
 
 	got, out, err := applyEdit(tree(), Edit{Op: OpRename, Node: pid("2024/June/Beach"), To: "goa"})
-	if err != nil || !out.Combined || out.Name != "Goa" {
-		t.Fatalf("rename onto a sibling's name in another case = %+v, %v; want combined into Goa", out, err)
+	if err != nil || !out.Merged || out.Name != "Goa" {
+		t.Fatalf("rename onto a sibling's name in another case = %+v, %v; want merged into Goa", out, err)
 	}
 	if june := FindNode(got, pid("2024/June")); len(june.Children) != 1 || june.Children[0].Name != "Goa" {
 		t.Errorf("June holds %+v after the rename, want one Goa", june.Children)

@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// Review tree edits (merge/drop/flatten) as plain []Node functions.
+// Review tree edits (merge/delete/flatten) as plain []Node functions.
 
 // Constraint is one way a file can belong in a folder: an AND of levels. A nil
 // level constrains nothing; an empty non-nil one matches nothing.
@@ -66,7 +66,7 @@ func (b Bounds) Union(o Bounds) Bounds {
 	return out
 }
 
-// Intersect holds only the files both sides hold (the drop rule).
+// Intersect holds only the files both sides hold (the delete rule).
 func (b Bounds) Intersect(o Bounds) Bounds {
 	out := Bounds{}
 	for _, x := range b {
@@ -526,7 +526,7 @@ type mergePick struct {
 	id     int64
 }
 
-// MergeEdit is the edit combining the selected folders. The folder the
+// MergeEdit is the edit merging the selected folders. The folder the
 // selection started on (anchor) names the result, whichever way the selection
 // grew, so it goes first; the rest keep their order.
 func MergeEdit(anchor int64, selected []int64) Edit {
@@ -546,7 +546,7 @@ func MergeEdit(anchor int64, selected []int64) Edit {
 func mergeNodes(tree []Node, ids []int64) (newTree []Node, mergedID int64, name, ancestorName string, err error) {
 	// no id is an ancestor of another: the TUI selects one depth only
 	if len(ids) < 2 {
-		return tree, 0, "", "", fmt.Errorf("select at least two folders at the same level to combine")
+		return tree, 0, "", "", fmt.Errorf("select at least two folders at the same level to merge")
 	}
 
 	picks := make([]mergePick, 0, len(ids))
@@ -596,7 +596,7 @@ func mergeNodes(tree []Node, ids []int64) (newTree []Node, mergedID int64, name,
 			shared = commonChain(shared, chainTo(tree, p.id))
 		}
 		if len(shared) == 0 {
-			return tree, 0, "", "", fmt.Errorf("these folders can't be combined")
+			return tree, 0, "", "", fmt.Errorf("these folders can't be merged")
 		}
 		dest = FindNode(tree, shared[len(shared)-1])
 		if dest == nil {
@@ -609,7 +609,7 @@ func mergeNodes(tree []Node, ids []int64) (newTree []Node, mergedID int64, name,
 			chain := chainTo(tree, picks[i].id)
 			if len(chain) == len(shared) {
 				// this pick is the LCA itself: another pick sits inside it
-				return tree, 0, "", "", fmt.Errorf("can't combine a folder with a folder inside it")
+				return tree, 0, "", "", fmt.Errorf("can't merge a folder with a folder inside it")
 			}
 			for _, between := range chain[len(shared) : len(chain)-1] {
 				picks[i].value.Bounds = picks[i].value.Bounds.Intersect(FindNode(tree, between).Bounds)
@@ -649,19 +649,19 @@ func mergeNodes(tree []Node, ids []int64) (newTree []Node, mergedID int64, name,
 	return tree, mergedID, target, destName, nil
 }
 
-// dropNodes removes each node in ids, lifting its children onto its parent.
-// Returns the dropped nodes' names, in order.
+// deleteNodes removes each node in ids, lifting its children onto its parent.
+// Returns the deleted nodes' names, in order.
 //
-// a drop (or flatten) doesn't survive a re-plan while some of its
+// a delete (or flatten) doesn't survive a re-plan while some of its
 // files are untransferred: the folder is gone, so the re-plan proposes the
-// level again for the leftovers. Dropping again fixes it; finishing the copy
+// level again for the leftovers. Deleting again fixes it; finishing the copy
 // first avoids it.
-func dropNodes(tree []Node, ids []int64) (newTree []Node, names []string, err error) {
-	type drop struct {
+func deleteNodes(tree []Node, ids []int64) (newTree []Node, names []string, err error) {
+	type deletion struct {
 		node     Node
 		parentID int64
 	}
-	drops := make([]drop, 0, len(ids))
+	deletions := make([]deletion, 0, len(ids))
 	for _, id := range ids {
 		parent := parentOf(tree, id)
 		if parent == nil {
@@ -671,29 +671,29 @@ func dropNodes(tree []Node, ids []int64) (newTree []Node, names []string, err er
 		}
 		n := FindNode(tree, id)
 		if n == nil {
-			return tree, nil, fmt.Errorf("internal error locating drop target %d", id)
+			return tree, nil, fmt.Errorf("internal error locating delete target %d", id)
 		}
 		if n.Fixed() {
 			return tree, nil, ErrFixedFolder
 		}
-		drops = append(drops, drop{parentID: parent.ID, node: *n})
+		deletions = append(deletions, deletion{parentID: parent.ID, node: *n})
 	}
-	if len(drops) == 0 {
+	if len(deletions) == 0 {
 		return tree, nil, nil
 	}
 
 	// all leave before any child is lifted, so none is lifted into one leaving
-	for _, d := range drops {
+	for _, d := range deletions {
 		removeChildByID(FindNode(tree, d.parentID), d.node.ID)
 	}
-	for _, d := range drops {
+	for _, d := range deletions {
 		parent := FindNode(tree, d.parentID)
-		// each lifted child keeps what the dropped folder constrained
+		// each lifted child keeps what the deleted folder constrained
 		for _, c := range d.node.Children {
 			c.Bounds = c.Bounds.Intersect(d.node.Bounds)
 			adopt(parent, c)
 		}
-		// files sitting directly in the dropped node remap onto the parent
+		// files sitting directly in the deleted node remap onto the parent
 		parent.MergedIDs = append(parent.MergedIDs, append([]int64{d.node.ID}, d.node.MergedIDs...)...)
 		names = append(names, d.node.Name)
 	}
@@ -703,7 +703,7 @@ func dropNodes(tree []Node, ids []int64) (newTree []Node, names []string, err er
 
 // flattenNodes collapses everything below each node in ids into it, so the
 // subtree's files sit directly in it. Returns the flattened nodes' names.
-// Same re-plan caveat as dropNodes.
+// Same re-plan caveat as deleteNodes.
 func flattenNodes(tree []Node, ids []int64) (newTree []Node, absorbed int, names []string, err error) {
 	var targets []int64
 	for _, id := range ids {
@@ -718,7 +718,7 @@ func flattenNodes(tree []Node, ids []int64) (newTree []Node, absorbed int, names
 		}
 	}
 	if len(targets) == 0 {
-		return tree, 0, nil, fmt.Errorf("nothing inside the selected folders to gather")
+		return tree, 0, nil, fmt.Errorf("nothing inside the selected folders to flatten")
 	}
 
 	for _, id := range targets {

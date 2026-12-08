@@ -15,7 +15,7 @@ func (a *app) newOrganiseCmd() *cobra.Command {
 		Use:   "organise",
 		Short: "Correct the proposed folder structure before anything is copied",
 		Long: `Walks the folder hierarchy proposed by the last scan so you can rename,
-merge, drop and flatten folders before anything is copied. Every edit is kept
+merge, flatten and delete folders before anything is copied. Every edit is kept
 as you make it, across sessions; 'wandersort copy' applies them and copies
 the files. Names you type are remembered and offered as rename completions in
 later reviews.`,

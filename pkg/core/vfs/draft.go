@@ -26,16 +26,17 @@ import (
 // plan until ApplyDraft writes the edits in.
 const DraftFileName = ".wandersort.draft"
 
-// Edit ops, as written to the draft.
+// Edit ops, as written to the draft. The stored words never change, or a
+// draft already on disk would stop replaying: a delete is stored as "drop".
 const (
 	OpRename  = "rename"
 	OpMerge   = "merge"
-	OpDrop    = "drop"
+	OpDelete  = "drop"
 	OpFlatten = "flatten"
 )
 
 // Edit is one review edit. Rename names one Node (From is informational).
-// Merge, drop and flatten list Nodes; merge lists its survivor first. Plan is
+// Merge, delete and flatten list Nodes; merge lists its survivor first. Plan is
 // the fingerprint of the plan the edit was made on (planFingerprint): an edit
 // only ever replays onto that plan.
 type Edit struct {
@@ -244,10 +245,10 @@ func (d *Draft) Edits() []Edit { return slices.Clone(d.edits) }
 type Outcome struct {
 	Name     string   // rename: the new name; merge: the survivor's name
 	Parent   string   // merge: the common folder the survivor now sits under
-	Names    []string // drop, flatten: the folders acted on, in order
+	Names    []string // delete, flatten: the folders acted on, in order
 	Focus    int64    // the folder the edit leaves in view: the renamed one, the merge's survivor
 	Absorbed int      // flatten: subfolders folded in
-	Combined bool     // rename: onto a sibling's name, so the two became one (Name is the survivor's)
+	Merged   bool     // rename: onto a sibling's name, so the two were merged (Name is the survivor's)
 }
 
 // Apply runs one edit and journals it (synced) before returning. A refused edit
@@ -340,7 +341,7 @@ func applyEdit(tree []Node, e Edit) ([]Node, Outcome, error) {
 			if sib.ID != n.ID && nameKey(sib.Name) == nameKey(name) {
 				// the copy would make them one folder anyway: they become one now, the sibling's name winning
 				t, id, merged, parent, err := mergeNodes(tree, []int64{sib.ID, n.ID})
-				return t, Outcome{Focus: id, Name: merged, Parent: parent, Combined: true}, err
+				return t, Outcome{Focus: id, Name: merged, Parent: parent, Merged: true}, err
 			}
 		}
 		n.Name = name
@@ -348,8 +349,8 @@ func applyEdit(tree []Node, e Edit) ([]Node, Outcome, error) {
 	case OpMerge:
 		t, id, name, parent, err := mergeNodes(tree, e.Nodes)
 		return t, Outcome{Focus: id, Name: name, Parent: parent}, err
-	case OpDrop:
-		t, names, err := dropNodes(tree, e.Nodes)
+	case OpDelete:
+		t, names, err := deleteNodes(tree, e.Nodes)
 		return t, Outcome{Names: names}, err
 	case OpFlatten:
 		t, absorbed, names, err := flattenNodes(tree, e.Nodes)

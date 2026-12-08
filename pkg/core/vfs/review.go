@@ -53,12 +53,12 @@ type Node struct {
 	FileCount int    `json:"fileCount"`
 }
 
-// ErrFixedFolder refuses renaming or removing a year or month folder: new
-// files find them by name, so a renamed month would get a twin.
+// ErrFixedFolder refuses renaming, merging or deleting a year or month
+// folder: new files find them by name, so a renamed month would get a twin.
 var ErrFixedFolder = errors.New("year and month folders can't change")
 
 // Fixed reports whether n is a year or month folder, which the review can't
-// rename, merge or drop.
+// rename, merge or delete.
 func (n Node) Fixed() bool {
 	return n.Level == LevelYear || n.Level == LevelMonth
 }

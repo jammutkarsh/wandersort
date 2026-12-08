@@ -365,7 +365,7 @@ func TestReview(t *testing.T) {
 				t.Errorf("expected rejection for leaves with no common ancestor, got success: %q", m.statusMsg)
 			}
 		}},
-		// TestFlattenCollapsesEverythingBelowTheCursor covers [D]: the folder under
+		// TestFlattenCollapsesEverythingBelowTheCursor covers [f]: the folder under
 		// the cursor absorbs its whole subtree, so all its files sit directly in it.
 		// The folder itself stays — only what's below it goes.
 		{"FlattenCollapsesEverythingBelowTheCursor", func(t *testing.T) {
@@ -399,12 +399,12 @@ func TestReview(t *testing.T) {
 					t.Errorf("MergedIDs = %v, missing %d", april.MergedIDs, id)
 				}
 			}
-			// August is untouched — [D] acts on the cursor's subtree, nothing else
+			// August is untouched — [f] acts on the cursor's subtree, nothing else
 			if aug := vfs.FindNode(rm.draft.Tree(), pid("2023/August/Indore/Apple iPhone 13")); aug == nil {
 				t.Error("August's subtree should be untouched by a flatten on April")
 			}
 		}},
-		// TestFlattenWorksOnATopLevelRow covers the difference from [d]: flattening a
+		// TestFlattenWorksOnATopLevelRow covers the difference from [x]: flattening a
 		// Year keeps the Year itself, so the files have somewhere to go.
 		{"FlattenWorksOnATopLevelRow", func(t *testing.T) {
 			m := testModel(t, groupedTree(), nil)
@@ -438,9 +438,9 @@ func TestReview(t *testing.T) {
 				t.Errorf("tree changed on a rejected flatten: %d rows, want 7", len(rm.rows))
 			}
 		}},
-		// TestDropSingleFolderLiftsItsChildren covers [d]: one folder, its children
+		// TestDeleteSingleFolderLiftsItsChildren covers [x]: one folder, its children
 		// reattached to its parent rather than deleted along with it.
-		{"DropSingleFolderLiftsItsChildren", func(t *testing.T) {
+		{"DeleteSingleFolderLiftsItsChildren", func(t *testing.T) {
 			m := testModel(t, groupedTree(), nil)
 			m.cursor = 2 // April's Indore, which still has the device child
 			next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
@@ -454,15 +454,15 @@ func TestReview(t *testing.T) {
 				t.Fatalf("April children = %+v, want the lifted device node", april.Children)
 			}
 			if vfs.FindNode(rm.draft.Tree(), pid("2023/August/Indore")) == nil {
-				t.Error("[d] dropped more than the cursor's folder — August's Indore should be untouched")
+				t.Error("[x] deleted more than the cursor's folder — August's Indore should be untouched")
 			}
 			if got := april.MergedIDs; len(got) != 1 || got[0] != pid("2023/April/Indore") {
-				t.Errorf("MergedIDs = %v, want just the dropped folder", got)
+				t.Errorf("MergedIDs = %v, want just the deleted folder", got)
 			}
 		}},
-		// TestDropTopLevelIsRejected covers the guard: a Year has no parent to lift
-		// files into, so dropping it would dump them in the library root.
-		{"DropTopLevelIsRejected", func(t *testing.T) {
+		// TestDeleteTopLevelIsRejected covers the guard: a Year has no parent to lift
+		// files into, so deleting it would dump them in the library root.
+		{"DeleteTopLevelIsRejected", func(t *testing.T) {
 			m := testModel(t, groupedTree(), nil)
 			m.cursor = 0
 
@@ -470,10 +470,10 @@ func TestReview(t *testing.T) {
 			rm := next.(Model)
 
 			if !rm.statusIsErr {
-				t.Errorf("expected rejection dropping a top-level folder, got %q", rm.statusMsg)
+				t.Errorf("expected rejection deleting a top-level folder, got %q", rm.statusMsg)
 			}
 			if len(rm.rows) != 7 {
-				t.Errorf("tree changed on a rejected drop: %d rows, want 7", len(rm.rows))
+				t.Errorf("tree changed on a rejected delete: %d rows, want 7", len(rm.rows))
 			}
 		}},
 		// TestUndoRestoresTreeAfterFlatten covers [u] on a flatten — same whole-tree
@@ -895,7 +895,7 @@ func TestReview(t *testing.T) {
 				t.Errorf("undo on an empty stack should say so, got %q", rm2.statusMsg)
 			}
 		}},
-		// TestVisualFlattenActsOnEverySelectedFolder covers [V] + [D]: several
+		// TestVisualFlattenActsOnEverySelectedFolder covers [space] + [f]: several
 		// locations under one Day each lose their splits and keep their own folder.
 		// They are not merged — that is [m]'s job.
 		{"VisualFlattenActsOnEverySelectedFolder", func(t *testing.T) {
@@ -928,9 +928,9 @@ func TestReview(t *testing.T) {
 				t.Errorf("undo stack = %d, want one step for the whole multi-folder flatten", len(rm.draft.Edits()))
 			}
 		}},
-		// TestVisualDropActsOnEverySelectedFolder covers [V] + [d]: each selected
+		// TestVisualDeleteActsOnEverySelectedFolder covers [space] + [x]: each selected
 		// folder goes and its children are lifted onto the parent they shared.
-		{"VisualDropActsOnEverySelectedFolder", func(t *testing.T) {
+		{"VisualDeleteActsOnEverySelectedFolder", func(t *testing.T) {
 			m := testModel(t, dayWithLocationsTree(), nil)
 			m.visualAnchor, m.cursor, m.visualMode = 3, 11, true
 
@@ -946,11 +946,11 @@ func TestReview(t *testing.T) {
 				t.Fatalf("day children = %+v, want one iPhone folder holding all three", day.Children)
 			}
 			if len(day.MergedIDs) != 3 {
-				t.Errorf("day MergedIDs = %v, want the three dropped locations", day.MergedIDs)
+				t.Errorf("day MergedIDs = %v, want the three deleted locations", day.MergedIDs)
 			}
 		}},
 		// TestVisualFlattenIgnoresDeeperRowsInTheRange covers the anchor-depth rule
-		// for [D]: the splits inside a selected location are its contents, not
+		// for [f]: the splits inside a selected location are its contents, not
 		// separate flatten targets, so the Day above and the rows below are untouched.
 		{"VisualFlattenIgnoresDeeperRowsInTheRange", func(t *testing.T) {
 			m := testModel(t, dayWithLocationsTree(), nil)
@@ -1064,11 +1064,11 @@ func TestReview(t *testing.T) {
 				t.Errorf("cursor is on %d, want the merged folder", m.rows[m.cursor].node.ID)
 			}
 		}},
-		// TestDropKeepsNameOrder covers the same for lifted children.
-		{"DropKeepsNameOrder", func(t *testing.T) {
+		// TestDeleteKeepsNameOrder covers the same for lifted children.
+		{"DeleteKeepsNameOrder", func(t *testing.T) {
 			m := testModel(t, dayWithLocationsTree(), nil)
 			m.visualAnchor, m.cursor, m.visualMode = 3, 11, true
-			m.dropFolders(m.selectedRows())
+			m.deleteFolders(m.selectedRows())
 
 			day := vfs.FindNode(m.draft.Tree(), pid("2024/06_June/03"))
 			var ids []int64
@@ -1123,7 +1123,7 @@ func TestReview(t *testing.T) {
 			m.height, m.width = 40, 80
 			m.showHelp = true
 			out := ansi.Strip(m.View())
-			for _, want := range []string{"Move", "Change", "Go back", "combine them into one folder", "2024"} {
+			for _, want := range []string{"Move", "Change", "Go back", "merge them into one folder", "2024"} {
 				if !strings.Contains(out, want) {
 					t.Errorf("helpView missing %q:\n%s", want, out)
 				}
@@ -1445,7 +1445,7 @@ func tripTree() []vfs.Node {
 }
 
 // dayWithLocationsTree is one Day holding several locations, each split
-// further by device/orientation — the shape [V] + [D] is for.
+// further by device/orientation — the shape [space] + [f] is for.
 func dayWithLocationsTree() []vfs.Node {
 	loc := func(name string, n int) vfs.Node {
 		base := "2024/06_June/03/" + name
