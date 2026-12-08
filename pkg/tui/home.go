@@ -127,6 +127,9 @@ type HomeConfig struct {
 	PickFolder func() (string, error)
 	// Rules is the saved folder rules whose folders are here now.
 	Rules []config.FolderRule
+	// CopiedTo is the library folder a copy-as-is rule sends the files of a
+	// folder (its key) to, "" for none; nil for none at all.
+	CopiedTo func(key string) string
 }
 
 // folderPickedMsg is the folder dialog's answer.
@@ -790,14 +793,19 @@ func (m HomeModel) entryLine(e homeEntry) string {
 	if e.key == m.sel {
 		mode = m.preview
 	}
-	style := modeStyle(mode)
 	folder, cue := m.paths.RelativeToHome(e.dir), ""
 	switch {
 	case mode == ModeCopyAsIs && e.mode == ModeCopyAsIs && e.sendTo != "":
 		cue = " → " + e.sendTo + "/"
 	case mode == ModeIgnore:
 		cue = " ignored"
+	case mode == ModeAdd && e.mode == ModeAdd && m.cfg.CopiedTo != nil:
+		// inside a copy-as-is folder, whose rule takes its files too
+		if to := m.cfg.CopiedTo(e.key); to != "" {
+			mode, cue = ModeCopyAsIs, " → "+to+"/"
+		}
 	}
+	style := modeStyle(mode)
 	if e.key == m.sel {
 		return style.Bold(true).Render("❯ ") + style.Bold(true).Reverse(true).Render("✓ "+folder+cue)
 	}

@@ -1139,6 +1139,9 @@ func (a *app) homeConfig(ctx context.Context, lastScan []string) tui.HomeConfig 
 			return nil
 		},
 		Rules: a.rulesHere, // as last found; listRules brings them up to date
+		CopiedTo: func(key string) string {
+			return vfs.CopiedAsIsTo(a.shownSettings().FolderRules, key)
+		},
 	}
 }
 

@@ -46,6 +46,7 @@ Run the binary with `HOME` pointed at a scratch folder: `--output-path` becomes 
 9b.21. `[H]` with a saved rule listed and a folder added in Add mode, `ctrl+x` on the empty input removes the added folder; again → nothing, the rule stays; `ctrl+x` with a path typed → nothing is removed; `?` says "remove the last folder added (rules stay)".
 9b.22. `[H]` select a rule's entry and `ctrl+t` a preview, then unplug the drive of another rule listed above it → the selection and preview stay on the same folder; unplug the selected folder's own drive → the selection ends and enter saves nothing.
 9b.23. `[H]` make a folder on a network share a rule, then cut the network so the share hangs → `shift+tab` and typing on the Add tab still answer at once; the rule's entry stays until the share answers.
+9b.24. `[H]` Copy as is `<walls>`, then add `<walls>/<sub folder>` in Add mode → it is listed blue with `→ <walls>/<sub-folder>/`, and after a scan and copy its files are under `<walls>/<sub-folder>/` in the library.
 
 Settings and the plan are written together: a library never holds settings its plan was not built from. Use a library of a few thousand files so a re-plan lasts long enough to act during it; close the app before any `sqlite3` step (the app holds the database exclusively).
 

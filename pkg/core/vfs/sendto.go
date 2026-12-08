@@ -79,6 +79,15 @@ func checkFolderRules(s config.Settings) error {
 	return nil
 }
 
+// CopiedAsIsTo is where the files right in dir (canonical, source-path form)
+// go under the copy-as-is rule covering it, the deepest winning: the library
+// folder, then dir's subfolders below the rule's, cleaned ("Wallpapers/Phone");
+// "" when no copy-as-is rule covers dir.
+func CopiedAsIsTo(rules []config.FolderRule, dir string) string {
+	sent := slices.DeleteFunc(slices.Clone(rules), func(r config.FolderRule) bool { return r.SendTo == "" })
+	return strings.Join(sendToFor(dir, sent), "/")
+}
+
 // setAsideSent marks each master a copy-as-is rule covers with its folders and
 // moves them after the rest, keeping order; it returns how many are not sent.
 func setAsideSent(masters []masterFile, rules []config.FolderRule) int {

@@ -219,6 +219,27 @@ func TestAddTabListsRulesOffTheUIGoroutine(t *testing.T) {
 	}
 }
 
+// A folder added plainly inside a copy-as-is folder is copied as is too (the
+// deepest rule covering a file wins), so the Add tab lists it that way, with
+// the library folder its files go to.
+func TestAddTabShowsAFolderInsideACopyAsIsOne(t *testing.T) {
+	m := rulesShell(t)
+	walls, _ := folder(t, "walls")
+	phone := filepath.Join(walls, "My phone")
+	if err := os.Mkdir(phone, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	next, _ := m.Update(tui.FolderRuleMsg{Dirs: []string{walls}, Mode: tui.ModeCopyAsIs})
+	m = landSave(t, next.(shellModel))
+	for _, k := range []tea.KeyMsg{{Type: tea.KeyRunes, Runes: []rune(phone)}, {Type: tea.KeyEnter}} {
+		next, _ = m.Update(k)
+		m = next.(shellModel)
+	}
+	if v := addTab(m); !strings.Contains(v, "My phone → walls/My-phone/") {
+		t.Errorf("a folder inside a copy-as-is one should say where it is copied as is:\n%s", v)
+	}
+}
+
 // A selected folder is a sub-menu: the first esc leaves it and counts nothing
 // toward quitting; the next esc, on the input, does.
 func TestAddTabEscLeavesASelectionFirst(t *testing.T) {
