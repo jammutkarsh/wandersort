@@ -189,6 +189,10 @@ func TestHomeSelectsEntriesInPlace(t *testing.T) {
 	if got := entryLines(m); len(msgs) != 0 || got[1] != shown("~/skip", "") || !strings.Contains(viewText(m.View()), "enter save") {
 		t.Fatalf("ctrl+t: requests %+v, entries %q; want none, ~/skip shown as Add, and enter save:\n%s", msgs, got, viewText(m.View()))
 	}
+	m, _ = press(t, m, ctrlT) // add → copy as is: not copied yet, so no folder named
+	if got := entryLines(m); got[1] != shown("~/skip", "") {
+		t.Fatalf("previewing copy as is: entries %q, want ~/skip with no suffix", got)
+	}
 	m, msgs = press(t, m, down) // moving away drops it
 	if got := entryLines(m); len(msgs) != 0 || !slices.Equal(got, listed) {
 		t.Fatalf("after moving away: requests %+v, entries %q; want none, %q", msgs, got, listed)
@@ -271,9 +275,10 @@ func TestHomeModesAskForRules(t *testing.T) {
 		t.Errorf("ignore: requests %+v, want %+v (Check is for folders to scan)", got, want)
 	}
 
-	m, _ = press(t, m, typed("?"))
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 116, Height: 30}) // a 120-column terminal
+	m, _ = press(t, next.(HomeModel), typed("?"))
 	v := viewText(m.View())
-	for _, line := range []string{"Colours", "green", "add: sorted by date and place", "blue", "copy as is: its own top folder", "violet", "ignore: never scanned", "select a folder", "ctrl+t", "ctrl+x"} {
+	for _, line := range []string{"Colours", "green", "add: sorted by date and place", "blue", "copy as is: into a top folder of the", "same name, subfolders kept", "violet", "ignore: never scanned", "select a folder", "ctrl+t", "ctrl+x"} {
 		if !strings.Contains(v, line) {
 			t.Errorf("? lacks %q:\n%s", line, v)
 		}
@@ -363,5 +368,20 @@ func TestHomeScansACopiedFolderAddedAgain(t *testing.T) {
 	m, msgs := press(t, m, enter)
 	if len(ruleMsgs(msgs)) != 0 || !slices.Equal(m.scanPaths(), []string{filepath.Join(home, "walls")}) {
 		t.Errorf("requests %+v, scan %v; want none, and the folder scanned", ruleMsgs(msgs), m.scanPaths())
+	}
+}
+
+// The ? list fits a 120- or 173-column terminal (the screen gets four columns
+// less) without cutting a line, in two columns where it is short.
+func TestHomeHelpFits(t *testing.T) {
+	for _, size := range [][2]int{{116, 23}, {116, 40}, {169, 21}} {
+		var m tea.Model = NewHomeModel(HomeConfig{})
+		m, _ = m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		m, _ = m.Update(typed("?"))
+		for line := range strings.SplitSeq(viewText(m.View()), "\n") {
+			if line = strings.TrimRight(line, " "); strings.Contains(line, "│") && !strings.HasSuffix(line, "│") {
+				t.Errorf("%dx%d: a line of the ? list is cut: %q", size[0], size[1], line)
+			}
+		}
 	}
 }

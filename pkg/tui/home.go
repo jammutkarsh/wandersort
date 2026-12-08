@@ -214,7 +214,8 @@ type walkStep struct {
 	entry int
 }
 
-// homeKeys is the Add tab's full key list, behind ?.
+// homeKeys is the Add tab's full key list, behind ?. In two columns the first
+// three groups go left: the short ones last, so both fit 120 columns.
 var homeKeys = []KeyGroup{
 	{"Folders", []KeyLine{
 		{"drop", "drag a folder onto the terminal to add it"},
@@ -230,15 +231,16 @@ var homeKeys = []KeyGroup{
 		{"ctrl+x", "remove it, stop copying it as is, or stop ignoring it"},
 		{"esc", "back to the input"},
 	}},
-	{"Colours", []KeyLine{
-		{modeStyle(ModeAdd).Render("green"), "add: sorted by date and place"},
-		{modeStyle(ModeCopyAsIs).Render("blue"), "copy as is: its own top folder, subfolders kept, duplicates skipped"},
-		{modeStyle(ModeIgnore).Render("violet"), "ignore: never scanned"},
-	}},
 	{"Adding", []KeyLine{
 		{"enter", "on an empty line: scan the folders listed"},
 		{"ctrl+g", "add again, reading every file again (slower)"},
 		{"ctrl+r", "start over: take the files not copied yet off the list"},
+	}},
+	{"Colours", []KeyLine{
+		{modeStyle(ModeAdd).Render("green"), "add: sorted by date and place"},
+		{modeStyle(ModeCopyAsIs).Render("blue"), "copy as is: into a top folder of the"},
+		{"", "same name, subfolders kept"},
+		{modeStyle(ModeIgnore).Render("violet"), "ignore: never scanned"},
 	}},
 	{"App", []KeyLine{
 		{"shift+tab", "next tab"},
@@ -774,8 +776,6 @@ func (m HomeModel) entryLine(i int, e homeEntry) string {
 	switch {
 	case mode == ModeCopyAsIs && e.mode == ModeCopyAsIs && e.sendTo != "":
 		cue = " → " + e.sendTo + "/"
-	case mode == ModeCopyAsIs:
-		cue = " → its own folder"
 	case mode == ModeIgnore:
 		cue = " ignored"
 	}
