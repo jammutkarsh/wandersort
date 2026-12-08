@@ -74,7 +74,7 @@ func TestAddTabSavesFolderRules(t *testing.T) {
 	m := rulesShell(t)
 	dir, source := folder(t, "My walls")
 
-	next, _ := m.Update(tui.FolderRuleMsg{Dir: dir, Mode: tui.ModeCopyAsIs})
+	next, _ := m.Update(tui.FolderRuleMsg{Dirs: []string{dir}, Mode: tui.ModeCopyAsIs})
 	m = next.(shellModel)
 	want := []config.FolderRule{{Source: source, SendTo: "My-walls"}}
 	if m.a.settingsToSave == nil || !slices.Equal(m.a.settingsToSave.FolderRules, want) {
@@ -85,14 +85,14 @@ func TestAddTabSavesFolderRules(t *testing.T) {
 	}
 	m = landSave(t, m)
 
-	next, _ = m.Update(tui.FolderRuleMsg{Dir: dir, Mode: tui.ModeIgnore})
+	next, _ = m.Update(tui.FolderRuleMsg{Dirs: []string{dir}, Mode: tui.ModeIgnore})
 	m = next.(shellModel)
 	if want := []config.FolderRule{{Source: source}}; m.a.settingsToSave == nil || !slices.Equal(m.a.settingsToSave.FolderRules, want) {
 		t.Fatalf("ignoring it after: handed over %+v, want rules %+v", m.a.settingsToSave, want)
 	}
 	m = landSave(t, m)
 
-	next, _ = m.Update(tui.FolderRuleMsg{Dir: dir, Mode: tui.ModeAdd})
+	next, _ = m.Update(tui.FolderRuleMsg{Dirs: []string{dir}, Mode: tui.ModeAdd})
 	m = next.(shellModel)
 	if m.a.settingsToSave == nil || len(m.a.settingsToSave.FolderRules) != 0 {
 		t.Fatalf("removing it: handed over %+v, want no rules", m.a.settingsToSave)
@@ -113,7 +113,7 @@ func TestAddTabAsksBeforeEditsStartOver(t *testing.T) {
 	}
 	walls, _ := folder(t, "walls")
 
-	next, _ := m.Update(tui.FolderRuleMsg{Dir: walls, Mode: tui.ModeCopyAsIs})
+	next, _ := m.Update(tui.FolderRuleMsg{Dirs: []string{walls}, Mode: tui.ModeCopyAsIs})
 	m = next.(shellModel)
 	if m.a.settingsToSave != nil || !strings.Contains(addTab(m), "Organise edits") {
 		t.Fatalf("handed over %+v; want nothing yet and a question:\n%s", m.a.settingsToSave, addTab(m))
@@ -133,10 +133,32 @@ func TestAddTabAsksBeforeEditsStartOver(t *testing.T) {
 	m.a.settingsToSave = nil
 
 	skip, _ := folder(t, "skip")
-	next, _ = m.Update(tui.FolderRuleMsg{Dir: skip, Mode: tui.ModeIgnore})
+	next, _ = m.Update(tui.FolderRuleMsg{Dirs: []string{skip}, Mode: tui.ModeIgnore})
 	m = next.(shellModel)
 	if m.a.settingsToSave == nil || strings.Contains(addTab(m), "start over") {
 		t.Errorf("ignoring: handed over %+v; want it saved without a question:\n%s", m.a.settingsToSave, addTab(m))
+	}
+}
+
+// Folders dropped together are one change, saved in one go with both rules
+// and one receipt naming each.
+func TestAddTabSavesFoldersDroppedTogether(t *testing.T) {
+	m := rulesShell(t)
+	first, firstSource := folder(t, "first")
+	second, secondSource := folder(t, "second")
+	next, _ := m.Update(tui.FolderRuleMsg{Dirs: []string{first, second}, Mode: tui.ModeIgnore})
+	m = next.(shellModel)
+	want := []config.FolderRule{{Source: firstSource}, {Source: secondSource}}
+	if m.a.settingsToSave == nil || !slices.Equal(m.a.settingsToSave.FolderRules, want) {
+		t.Fatalf("handed over %+v, want rules %+v", m.a.settingsToSave, want)
+	}
+	if v := addTab(m); strings.Count(v, "Ignoring") != 2 {
+		t.Errorf("the receipt should name both folders:\n%s", v)
+	}
+	// a second change while the first saves is refused, and says why
+	next, _ = m.Update(tui.FolderRuleMsg{Dirs: []string{first}, Mode: tui.ModeAdd})
+	if v := addTab(next.(shellModel)); !strings.Contains(v, "still saving the new settings") {
+		t.Errorf("a change while one saves should say the settings are still saving:\n%s", v)
 	}
 }
 
@@ -181,9 +203,9 @@ func TestAddTabEscLeavesASelectionFirst(t *testing.T) {
 func TestAddTabSaysWhatStopped(t *testing.T) {
 	m := rulesShell(t)
 	dir, _ := folder(t, "skip")
-	next, _ := m.Update(tui.FolderRuleMsg{Dir: dir, Mode: tui.ModeIgnore})
+	next, _ := m.Update(tui.FolderRuleMsg{Dirs: []string{dir}, Mode: tui.ModeIgnore})
 	m = landSave(t, next.(shellModel))
-	next, _ = m.Update(tui.FolderRuleMsg{Dir: dir, Mode: tui.ModeAdd, Removed: true})
+	next, _ = m.Update(tui.FolderRuleMsg{Dirs: []string{dir}, Mode: tui.ModeAdd, Removed: true})
 	m = next.(shellModel)
 	if v := addTab(m); !strings.Contains(v, "Stopped ignoring") {
 		t.Errorf("the receipt should say ignoring stopped:\n%s", v)

@@ -3,6 +3,7 @@ package tui
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -125,7 +126,7 @@ func TestHomeOneEntryPerFolder(t *testing.T) {
 	if got := entryLines(m); !slices.Equal(got, want) {
 		t.Errorf("entries = %q, want %q", got, want)
 	}
-	if got := ruleMsgs(msgs); !slices.Equal(got, []FolderRuleMsg{{Dir: filepath.Join(home, "PhoneBackup"), Mode: ModeAdd}}) {
+	if got := ruleMsgs(msgs); !reflect.DeepEqual(got, []FolderRuleMsg{{Dirs: []string{filepath.Join(home, "PhoneBackup")}, Mode: ModeAdd}}) {
 		t.Errorf("rule requests = %+v, want its rule dropped", got)
 	}
 	if got := m.Folders(); !slices.Equal(got, []string{filepath.Join(home, "PhoneBackup"), filepath.Join(home, "trip")}) {
@@ -203,7 +204,7 @@ func TestHomeSelectsEntriesInPlace(t *testing.T) {
 	if got, want := entryLines(m), []string{listed[0], shown("~/skip", ""), listed[2]}; !slices.Equal(got, want) {
 		t.Errorf("after saving ~/skip as Add: entries %q, want %q", got, want)
 	}
-	if got := ruleMsgs(msgs); !slices.Equal(got, []FolderRuleMsg{{Dir: filepath.Join(home, "skip"), Mode: ModeAdd}}) {
+	if got := ruleMsgs(msgs); !reflect.DeepEqual(got, []FolderRuleMsg{{Dirs: []string{filepath.Join(home, "skip")}, Mode: ModeAdd}}) {
 		t.Errorf("rule requests = %+v, want its rule dropped", got)
 	}
 	if _, marks := selectedLine(m); m.sel >= 0 || m.mode != ModeAdd || marks != 1 {
@@ -258,8 +259,8 @@ func TestHomeModesAskForRules(t *testing.T) {
 		t.Errorf("enter should name the mode it adds in:\n%s", v)
 	}
 	m, msgs := press(t, m, enter)
-	want := []FolderRuleMsg{{Dir: filepath.Join(home, "walls"), Mode: ModeCopyAsIs}}
-	if got := ruleMsgs(msgs); !slices.Equal(got, want) || len(m.entries) != 0 || m.ti.Value() != "" {
+	want := []FolderRuleMsg{{Dirs: []string{filepath.Join(home, "walls")}, Mode: ModeCopyAsIs}}
+	if got := ruleMsgs(msgs); !reflect.DeepEqual(got, want) || len(m.entries) != 0 || m.ti.Value() != "" {
 		t.Errorf("copy as is: requests %+v, entries %+v, input %q; want %+v, listed once saved, input empty", got, m.entries, m.ti.Value(), want)
 	}
 	m, _ = press(t, m, typed("~/"+refused))
@@ -271,7 +272,7 @@ func TestHomeModesAskForRules(t *testing.T) {
 	m, _ = press(t, m, ctrlT)
 	m, _ = press(t, m, typed("~/"+refused))
 	m, msgs = press(t, m, enter)
-	if got, want := ruleMsgs(msgs), []FolderRuleMsg{{Dir: filepath.Join(home, refused), Mode: ModeIgnore}}; !slices.Equal(got, want) {
+	if got, want := ruleMsgs(msgs), []FolderRuleMsg{{Dirs: []string{filepath.Join(home, refused)}, Mode: ModeIgnore}}; !reflect.DeepEqual(got, want) {
 		t.Errorf("ignore: requests %+v, want %+v (Check is for folders to scan)", got, want)
 	}
 
@@ -330,7 +331,7 @@ func TestHomeRemovesAnyEntry(t *testing.T) {
 	if got, want := entryLines(m), []string{shown("~/walls", " → walls/"), shown("~/trip", "")}; !slices.Equal(got, want) || m.sel >= 0 {
 		t.Errorf("ctrl+x on ~/skip: entries %q, selection %d; want %q, back on the input", got, m.sel, want)
 	}
-	if got := ruleMsgs(msgs); !slices.Equal(got, []FolderRuleMsg{{Dir: filepath.Join(home, "skip"), Mode: ModeAdd, Removed: true}}) {
+	if got := ruleMsgs(msgs); !reflect.DeepEqual(got, []FolderRuleMsg{{Dirs: []string{filepath.Join(home, "skip")}, Mode: ModeAdd, Removed: true}}) {
 		t.Errorf("ctrl+x on a rule: requests %+v, want its rule dropped", got)
 	}
 
@@ -383,5 +384,19 @@ func TestHomeHelpFits(t *testing.T) {
 				t.Errorf("%dx%d: a line of the ? list is cut: %q", size[0], size[1], line)
 			}
 		}
+	}
+}
+
+// Folders dropped together in Copy as is or Ignore go to the shell as one
+// request, saved in one go: a request each would race to be saved.
+func TestHomeSavesFoldersDroppedTogetherOnce(t *testing.T) {
+	m, home := rulesHome(t, HomeConfig{}, "a", "b")
+	m, _ = press(t, m, ctrlT)
+	m, _ = press(t, m, ctrlT) // ignore
+	a, b := filepath.Join(home, "a"), filepath.Join(home, "b")
+	_, msgs := press(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("'" + a + "' '" + b + "'"), Paste: true})
+	want := []FolderRuleMsg{{Dirs: []string{a, b}, Mode: ModeIgnore}}
+	if got := ruleMsgs(msgs); !reflect.DeepEqual(got, want) {
+		t.Errorf("dropping two folders to ignore asked for %+v, want %+v", got, want)
 	}
 }

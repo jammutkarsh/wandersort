@@ -91,11 +91,12 @@ func modeStyle(mode FolderMode) lipgloss.Style {
 	return lipgloss.NewStyle().Foreground(modeColours[mode])
 }
 
-// FolderRuleMsg asks the shell to make Mode the rule for the folder Dir (as
-// added): no rule at all for ModeAdd. Removed says the folder left the list.
-// Confirmed says the user already agreed to what it costs.
+// FolderRuleMsg asks the shell to make Mode the rule for each folder in Dirs
+// (as added), in one save: no rule at all for ModeAdd. Removed says the
+// folders left the list. Confirmed says the user already agreed to what it
+// costs.
 type FolderRuleMsg struct {
-	Dir       string
+	Dirs      []string
 	Mode      FolderMode
 	Removed   bool
 	Confirmed bool
@@ -504,7 +505,7 @@ func (m *HomeModel) saveSelected() tea.Cmd {
 	if mode == ModeCopyAsIs && !slices.Contains(m.copied, e.key) {
 		m.copied = append(slices.Clone(m.copied), e.key)
 	}
-	return func() tea.Msg { return FolderRuleMsg{Dir: e.dir, Mode: mode} }
+	return func() tea.Msg { return FolderRuleMsg{Dirs: []string{e.dir}, Mode: mode} }
 }
 
 // walkSteps is the walk's stops: the entries, newest first, then the folders
@@ -590,7 +591,7 @@ func (m *HomeModel) remove() tea.Cmd {
 	if e.mode == ModeAdd {
 		return nil
 	}
-	return func() tea.Msg { return FolderRuleMsg{Dir: e.dir, Mode: ModeAdd, Removed: true} }
+	return func() tea.Msg { return FolderRuleMsg{Dirs: []string{e.dir}, Mode: ModeAdd, Removed: true} }
 }
 
 // scanPaths is what enter on an empty line scans, in list order: the Add
@@ -643,20 +644,27 @@ func (m HomeModel) enter() (tea.Model, tea.Cmd) {
 // addDropped lists every folder in text (typed, pasted or dropped) in the
 // current mode and clears the input; a folder already listed changes mode
 // where it stands. One that can't be added stops it, stays in the input and
-// is shown as the warning; added reports that text held a folder. A rule to
-// make, change or drop goes to the shell, whose rules then list it
-// (HomeRulesMsg); only an Add folder is listed here at once.
+// is shown as the warning; added reports that text held a folder. The rules
+// to make, change or drop go to the shell in one message, whose rules then
+// list them (HomeRulesMsg); only an Add folder is listed here at once.
 func (m *HomeModel) addDropped(text string) (cmd tea.Cmd, added bool) {
 	dirs := m.paths.Dropped(text)
-	var saves []tea.Cmd
+	var changed []string // the folders whose rule changes, saved together
+	save := func() tea.Cmd {
+		if len(changed) == 0 {
+			return nil
+		}
+		msg := FolderRuleMsg{Dirs: changed, Mode: m.mode}
+		return func() tea.Msg { return msg }
+	}
 	for _, dir := range dirs {
 		shown := m.paths.RelativeToHome(dir)
 		st, err := os.Stat(dir)
 		switch {
 		case err != nil:
-			return tea.Batch(append(saves, m.show(fmt.Errorf("%s: no such folder", shown), ""))...), false
+			return tea.Batch(save(), m.show(fmt.Errorf("%s: no such folder", shown), "")), false
 		case !st.IsDir():
-			return tea.Batch(append(saves, m.show(fmt.Errorf("%s is not a folder", shown), ""))...), false
+			return tea.Batch(save(), m.show(fmt.Errorf("%s is not a folder", shown), "")), false
 		}
 		key := m.keyOf(dir)
 		i := slices.IndexFunc(m.entries, func(e homeEntry) bool { return e.key == key })
@@ -664,7 +672,7 @@ func (m *HomeModel) addDropped(text string) (cmd tea.Cmd, added bool) {
 		// listed already passed, and one ignored is never scanned
 		if m.cfg.Check != nil && i < 0 && m.mode != ModeIgnore {
 			if err := m.cfg.Check(dir); err != nil {
-				return tea.Batch(append(saves, m.show(err, ""))...), false
+				return tea.Batch(save(), m.show(err, "")), false
 			}
 		}
 		m.err = nil
@@ -684,13 +692,12 @@ func (m *HomeModel) addDropped(text string) (cmd tea.Cmd, added bool) {
 			m.copied = append(slices.Clone(m.copied), key)
 		}
 		if m.mode != was {
-			msg := FolderRuleMsg{Dir: dir, Mode: m.mode}
-			saves = append(saves, func() tea.Msg { return msg })
+			changed = append(changed, dir)
 		}
 		m.ti.SetValue("")
 		m.refresh()
 	}
-	return tea.Batch(saves...), len(dirs) > 0
+	return save(), len(dirs) > 0
 }
 
 // show puts up a warning or a note (one replaces the other) for messageFor; one

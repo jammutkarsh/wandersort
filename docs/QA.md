@@ -41,6 +41,8 @@ Run the binary with `HOME` pointed at a scratch folder: `--output-path` becomes 
 9b.16. `[H]` add a folder, then Ignore one of its subfolders → Add says "Ignoring <folder>: its files won't be scanned or copied."
 9b.17. `[H]` add a folder, Ignore one of its subfolders, then Copy → no file from the ignored subfolder lands in the library, and To copy left them out as soon as the folder was ignored.
 9b.18. `[H]` add a folder, rename a folder in Organise, Ignore one of the added folder's subfolders, then add the folder again and `esc` while it reads → Organise still shows the rename, and Copy applies it.
+9b.19. `[H]` drop two folders at once in Ignore mode (or Copy as is) → both are listed and stay listed after a relaunch; one receipt names both.
+9b.20. `[H]` change a folder's mode, then another before the first save lands (a large library) → "still saving the new settings; try again in a moment", never "re-planning" for an ignore.
 
 Settings and the plan are written together: a library never holds settings its plan was not built from. Use a library of a few thousand files so a re-plan lasts long enough to act during it; close the app before any `sqlite3` step (the app holds the database exclusively).
 

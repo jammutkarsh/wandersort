@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -680,65 +681,115 @@ func (m *shellModel) settingsSaved(receipt string) tea.Cmd {
 	return tea.Batch(cmd, m.saveSettings(*s))
 }
 
-// saveFolderRule saves the folder rule the Add tab asked for through the
-// settings save, and lists the rules again at once. A change that re-plans
-// over Organise edits is asked about first.
+// saveFolderRule saves the folder rules the Add tab asked for, every folder
+// in one save made on the library's settings as they are when it lands
+// (Session.UpdateSettings), and lists the rules again at once. A change that
+// re-plans over Organise edits is asked about first.
 func (m *shellModel) saveFolderRule(msg tui.FolderRuleMsg) tea.Cmd {
-	if m.planChanging() {
+	if m.replanning() {
 		return m.forward(tabScan, tui.HomeErrMsg{Err: library.ErrReplanning})
 	}
 	paths := path.New()
-	shown := func(source string) string { return paths.RelativeToHome(path.FromSourcePath(source)) }
-	s := m.a.shownSettings()
-	var receipt, copied string
-	switch msg.Mode {
-	case tui.ModeAdd:
-		source, err := config.FolderSource(paths, msg.Dir)
+	edit := folderRuleEdit(paths, msg)
+	before := m.a.Settings()
+	after := before
+	if err := edit(&after); err != nil {
+		return m.forward(tabScan, tui.HomeErrMsg{Err: err})
+	}
+	receipt := ruleReceipt(paths, before, after, msg)
+	if after.Equal(before) {
+		return m.forward(tabScan, tui.HomeNoteMsg{Text: receipt})
+	}
+	if !msg.Confirmed {
+		ask, err := m.a.ReplansOverEdits(edit)
 		if err != nil {
-			source = path.ToSourcePath(msg.Dir) // gone since: its rule still goes
+			return m.forward(tabScan, tui.HomeErrMsg{Err: err})
 		}
-		receipt = shown(source) + " is sorted by date and place again."
-		if msg.Removed {
-			receipt = "Removed " + shown(source) + "."
-			for _, r := range s.FolderRules {
-				switch {
-				case r.Source == source && r.SendTo == "":
-					receipt = "Stopped ignoring " + shown(source) + "."
-				case r.Source == source:
-					receipt = "Stopped copying " + shown(source) + " as is."
-				}
+		if ask {
+			confirmed := msg
+			confirmed.Confirmed = true
+			// listed as saved until the answer: a no leaves the folder as it was
+			m.forward(tabScan, tui.HomeRulesMsg{Rules: before.FolderRulesHere()})
+			return m.forward(tabScan, tui.HomeAskMsg{Ask: tui.Ask{
+				Title:  "Start your Organise edits over?",
+				Detail: "Copying a folder as is, or no longer, sorts the files not copied yet again, so the edits made in Organise are lost.",
+				Action: "go ahead",
+				Msg:    confirmed,
+			}})
+		}
+	}
+	// handed over: shown and saved from now, and nothing else saves meanwhile
+	m.a.settingsToSave = &after
+	m.screens[tabReview] = nil
+	if m.refresh(); m.lib.HasEdits() && !after.SamePlan(before) {
+		receipt += " Your Organise edits were for the old folders, so they start over."
+	}
+	a, dir := m.a, m.a.OutputDir()
+	return tea.Batch(m.forward(tabScan, tui.HomeNoteMsg{Text: receipt}),
+		m.save(func(ctx context.Context) error { return a.UpdateSettings(ctx, dir, edit) }))
+}
+
+// ruleSource is dir as a rule stores it, or as given when it is gone: its rule still goes.
+func ruleSource(paths *path.Resolver, dir string) string {
+	if source, err := config.FolderSource(paths, dir); err == nil {
+		return source
+	}
+	return path.ToSourcePath(dir)
+}
+
+// folderRuleEdit is the settings change msg asks for: every folder in it made
+// Mode, by the rules core makes (no rule at all for Add).
+func folderRuleEdit(paths *path.Resolver, msg tui.FolderRuleMsg) func(*config.Settings) error {
+	return func(s *config.Settings) error {
+		for _, dir := range msg.Dirs {
+			var err error
+			switch msg.Mode {
+			case tui.ModeAdd:
+				s.DropFolderRule(ruleSource(paths, dir))
+			case tui.ModeIgnore:
+				_, err = s.IgnoreFolder(paths, dir)
+			default:
+				_, err = vfs.CopyAsIs(s, paths, dir)
+			}
+			if err != nil {
+				return err
 			}
 		}
-		s.DropFolderRule(source)
-	case tui.ModeIgnore:
-		rule, err := s.IgnoreFolder(paths, msg.Dir)
-		if err != nil {
-			return m.forward(tabScan, tui.HomeErrMsg{Err: err})
-		}
-		receipt = "Ignoring " + shown(rule.Source) + ": its files won't be scanned or copied."
-	default:
-		rule, err := vfs.CopyAsIs(&s, paths, msg.Dir)
-		if err != nil {
-			return m.forward(tabScan, tui.HomeErrMsg{Err: err})
-		}
-		copied = rule.Source
-		receipt = "Copying " + shown(rule.Source) + " as is, into " + rule.SendTo + "/."
+		return nil
 	}
-	if m.refresh(); !msg.Confirmed && m.lib.HasEdits() && !s.SamePlan(m.a.Settings()) {
-		confirmed := msg
-		confirmed.Confirmed = true
-		// listed as saved until the answer: a no leaves the folder as it was
-		m.forward(tabScan, tui.HomeRulesMsg{Rules: m.a.shownSettings().FolderRulesHere()})
-		return m.forward(tabScan, tui.HomeAskMsg{Ask: tui.Ask{
-			Title:  "Start your Organise edits over?",
-			Detail: "Copying a folder as is, or no longer, sorts the files not copied yet again, so the edits made in Organise are lost.",
-			Action: "go ahead",
-			Msg:    confirmed,
-		}})
+}
+
+// ruleReceipt says what a change from before to after did to each folder msg names.
+func ruleReceipt(paths *path.Resolver, before, after config.Settings, msg tui.FolderRuleMsg) string {
+	ruleOf := func(s config.Settings, source string) (config.FolderRule, bool) {
+		i := slices.IndexFunc(s.FolderRules, func(r config.FolderRule) bool { return r.Source == source })
+		if i < 0 {
+			return config.FolderRule{}, false
+		}
+		return s.FolderRules[i], true
 	}
-	m.a.settingsToSave = &s
-	rules := m.forward(tabScan, tui.HomeRulesMsg{Rules: s.FolderRulesHere(), Copied: copied})
-	return tea.Batch(rules, m.settingsSaved(receipt))
+	var said []string
+	for _, dir := range msg.Dirs {
+		source := ruleSource(paths, dir)
+		shown := paths.RelativeToHome(path.FromSourcePath(source))
+		was, wasRuled := ruleOf(before, source)
+		now, ruled := ruleOf(after, source)
+		switch {
+		case ruled && now.SendTo == "":
+			said = append(said, "Ignoring "+shown+": its files won't be scanned or copied.")
+		case ruled:
+			said = append(said, "Copying "+shown+" as is, into "+now.SendTo+"/.")
+		case !msg.Removed:
+			said = append(said, shown+" is sorted by date and place again.")
+		case wasRuled && was.SendTo == "":
+			said = append(said, "Stopped ignoring "+shown+".")
+		case wasRuled:
+			said = append(said, "Stopped copying "+shown+" as is.")
+		default:
+			said = append(said, "Removed "+shown+".")
+		}
+	}
+	return strings.Join(said, " ")
 }
 
 // libraryEmptiedMsg reports a discarded plan: what to tell the user, or why
@@ -754,9 +805,15 @@ type replanDoneMsg struct{ err error }
 // saveSettings saves s into the library with the plan rebuilt from it, off the
 // UI goroutine.
 func (m *shellModel) saveSettings(s config.Settings) tea.Cmd {
+	a := m.a
+	return m.save(func(ctx context.Context) error { return a.SaveSettings(ctx, s) })
+}
+
+// save runs a settings save off the UI goroutine and reports how it ended.
+func (m *shellModel) save(run func(context.Context) error) tea.Cmd {
 	a, ctx := m.a, m.ctx
 	return func() tea.Msg {
-		if err := a.SaveSettings(ctx, s); err != nil {
+		if err := run(ctx); err != nil {
 			// logged as well as shown: the library keeps the settings its plan was built from
 			a.Log().Warn("Settings not saved; the library keeps its old settings and plan. Save them again.",
 				logger.UserKey, true, "error", err)
