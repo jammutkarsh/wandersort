@@ -5,6 +5,8 @@ import (
 	"hash/fnv"
 	"reflect"
 	"testing"
+
+	"github.com/jammutkarsh/wandersort/pkg/config"
 )
 
 // pid gives every folder path a test states a stable positive ID (a hash of
@@ -301,6 +303,32 @@ func TestDeleteNodesSaysWhyATopFolderStays(t *testing.T) {
 	}}}
 	if _, _, err := deleteNodes(tree, pids("Wallpapers")); !errors.Is(err, ErrTopFolder) {
 		t.Errorf("deleting a top copy-as-is folder: err = %v, want ErrTopFolder", err)
+	}
+}
+
+// A top folder takes no name the layout makes at the top, as a copy-as-is
+// rule's folder can't: a year (it would sit among them, or merge into one) or
+// a name WanderSort keeps. Below the top, a year is just a name.
+func TestRenameKeepsTopFoldersApartFromTheLayouts(t *testing.T) {
+	tree := func() []Node {
+		return []Node{
+			{ID: pid("2024"), Name: "2024", Level: LevelYear, Children: []Node{{ID: pid("2024/06"), Name: "06_June", Level: LevelMonth, Children: []Node{
+				{ID: pid("2024/06/03"), Name: "03", FileCount: 1},
+			}}}},
+			{ID: pid("Wallpapers"), Name: "Wallpapers", Level: LevelSendTo, FileCount: 1},
+		}
+	}
+	for _, to := range []string{"2023", "2024", "unsorted"} {
+		_, _, err := applyEdit(tree(), Edit{Op: OpRename, Node: pid("Wallpapers"), To: to})
+		if refusal := (*config.FolderRuleError)(nil); !errors.As(err, &refusal) {
+			t.Errorf("renaming a top folder to %q: err = %v, want a FolderRuleError", to, err)
+		}
+	}
+	if _, out, err := applyEdit(tree(), Edit{Op: OpRename, Node: pid("Wallpapers"), To: "Phone pics"}); err != nil || out.Name != "Phone-pics" {
+		t.Errorf("renaming a top folder to a plain name = %q, %v; want it cleaned and kept", out.Name, err)
+	}
+	if _, _, err := applyEdit(tree(), Edit{Op: OpRename, Node: pid("2024/06/03"), To: "2023"}); err != nil {
+		t.Errorf("renaming a day folder to a year: %v, want it kept", err)
 	}
 }
 

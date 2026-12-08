@@ -336,6 +336,9 @@ func applyEdit(tree []Node, e Edit) ([]Node, Outcome, error) {
 		siblings := tree
 		if parent := parentOf(tree, n.ID); parent != nil {
 			siblings = parent.Children
+		} else if _, err := SendToFolder(name); err != nil {
+			// at the top, as a copy-as-is rule's folder: no year, no name the layout keeps
+			return tree, Outcome{}, err
 		}
 		for _, sib := range siblings {
 			if sib.ID != n.ID && nameKey(sib.Name) == nameKey(name) {
