@@ -74,10 +74,12 @@ func (v *VFS) Run(ctx context.Context) (int, error) {
 	}
 	if len(masters) == 0 {
 		v.log.Info("No master files to organize")
-		if v.settings == nil {
-			return 0, nil
-		}
-		return 0, config.SaveSettings(ctx, v.db, *v.settings)
+		return 0, v.db.Writer.WriteSync(ctx, func(ctx context.Context, tx *sqlx.Tx) error {
+			if err := v.forgetIgnored(ctx, tx); err != nil || v.settings == nil {
+				return err
+			}
+			return config.WriteSettings(ctx, tx, *v.settings)
+		})
 	}
 
 	cfg := v.cfg
@@ -175,19 +177,20 @@ func (v *VFS) placedTimes(ctx context.Context) ([]time.Time, error) {
 	return times, nil
 }
 
-// loadMasters reads every live, unplaced file with its metadata and elects one
-// copy per hash. A hash group with a placed member is dropped in SQL: the
-// placed file is that hash's master, so a re-imported card isn't copied again.
-// Ordered by (file_dir, file_name) so election, clustering and suffixes are
-// deterministic.
+// loadMasters reads every live, unplaced file with its metadata, but those
+// under an ignored folder, and elects one copy per hash. A hash group with a
+// placed member is dropped in SQL: the placed file is that hash's master, so a
+// re-imported card isn't copied again. Ordered by (file_dir, file_name) so
+// election, clustering and suffixes are deterministic.
 func (v *VFS) loadMasters(ctx context.Context) ([]masterFile, error) {
+	ignored, args := db.UnderAny("fr.file_dir", v.cfg.Ignored)
 	var rows []masterFile
 	if err := v.db.SQL.SelectContext(ctx, &rows, masterColumns+`
-		WHERE fr.placed = 0 AND (fm.file_hash, fm.file_sha256) NOT IN (
+		WHERE fr.placed = 0 AND NOT `+ignored+` AND (fm.file_hash, fm.file_sha256) NOT IN (
 			SELECT fm2.file_hash, fm2.file_sha256 FROM file_metadata fm2
 			JOIN file_registry fr2 ON fr2.id = fm2.file_id
 			WHERE fr2.placed = 1)
-		ORDER BY fr.file_dir, fr.file_name`); err != nil {
+		ORDER BY fr.file_dir, fr.file_name`, args...); err != nil {
 		return nil, fmt.Errorf("query master files: %w", err)
 	}
 	for i := range rows {
@@ -200,11 +203,34 @@ func (v *VFS) loadMasters(ctx context.Context) ([]masterFile, error) {
 	return masters, nil
 }
 
+// forgetIgnored forgets the files recorded under the folders the library
+// ignores, in the plan's own transaction. A scan only stops walking them, so
+// one that stops before its plan leaves the plan, and the Organise edits made
+// on it, as they were.
+func (v *VFS) forgetIgnored(ctx context.Context, tx *sqlx.Tx) error {
+	ignored, args := db.UnderAny("file_dir", v.cfg.Ignored)
+	var gone []int64
+	if err := tx.SelectContext(ctx, &gone, `SELECT id FROM file_registry WHERE `+ignored, args...); err != nil {
+		return fmt.Errorf("find files in ignored folders: %w", err)
+	}
+	if err := db.ForgetIn(ctx, tx, gone); err != nil {
+		return fmt.Errorf("forget files in ignored folders: %w", err)
+	}
+	if len(gone) > 0 {
+		v.log.Info("Removed files in ignored folders", "filesRemoved", len(gone))
+	}
+	return nil
+}
+
 // persist replaces the pending part of the plan in one synchronous
 // transaction and leaves decided rows (placed, or TRANSFER error) alone, except
-// a failed row whose file is no longer an elected master.
+// a failed row whose file is no longer an elected master, and the files under
+// ignored folders, which it forgets.
 func (v *VFS) persist(ctx context.Context, masters []masterFile) (int, error) {
 	err := v.db.Writer.WriteSync(ctx, func(ctx context.Context, tx *sqlx.Tx) error {
+		if err := v.forgetIgnored(ctx, tx); err != nil {
+			return err
+		}
 		if v.settings != nil {
 			if err := config.WriteSettings(ctx, tx, *v.settings); err != nil {
 				return err

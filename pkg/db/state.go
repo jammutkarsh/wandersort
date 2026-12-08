@@ -68,11 +68,16 @@ func (d *DB) Forget(ctx context.Context, fileIDs []int64) error {
 		return nil
 	}
 	if err := d.Writer.WriteSync(ctx, func(ctx context.Context, tx *sqlx.Tx) error {
-		return ExecIn(ctx, tx, `DELETE FROM file_registry WHERE id IN (?)`, fileIDs)
+		return ForgetIn(ctx, tx, fileIDs)
 	}); err != nil {
 		return fmt.Errorf("forget files: %w", err)
 	}
 	return nil
+}
+
+// ForgetIn is Forget inside the caller's transaction.
+func ForgetIn(ctx context.Context, tx *sqlx.Tx, fileIDs []int64) error {
+	return ExecIn(ctx, tx, `DELETE FROM file_registry WHERE id IN (?)`, fileIDs)
 }
 
 // ForgetChanged forgets the registry row at dir/name on volume when the file

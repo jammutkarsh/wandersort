@@ -930,21 +930,36 @@ func TestRunSkipsIgnoredFolders(t *testing.T) {
 	}
 }
 
-// A folder ignored after its files were found takes them out of the plan on
-// the next scan, whichever folders it walks. With nothing else left under the
-// root, the walk is empty, and an empty walk otherwise keeps its rows in case
-// the drive isn't mounted.
-func TestRunForgetsFilesInFoldersIgnoredSince(t *testing.T) {
+// warnLog is a Logger keeping the warnings a run gives.
+type warnLog struct {
+	mu    sync.Mutex
+	warns []string
+}
+
+func (l *warnLog) Debug(string, ...any) {}
+func (l *warnLog) Info(string, ...any)  {}
+func (l *warnLog) Error(string, ...any) {}
+func (l *warnLog) Warn(msg string, _ ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.warns = append(l.warns, msg)
+}
+
+// A folder ignored after its files were found keeps their rows through a
+// scan, whichever folders it walks: the plan forgets them (vfs.Propose), so a
+// scan that stops before its plan changes no plan and voids no Organise edit.
+// The walk skips the folder without sweeping it, and a root holding nothing
+// else is not taken for an unmounted drive.
+func TestRunLeavesIgnoredFilesToThePlan(t *testing.T) {
 	tests := []struct {
 		name   string
 		files  []string
 		ignore string
 		rescan string
-		want   []string
 	}{
-		{"part of the root", []string{"keep/a.jpg", "junk/b.jpg"}, "junk", ".", []string{"a.jpg"}},
-		{"everything under the root", []string{"junk/b.jpg", "junk/sub/c.jpg"}, "junk", ".", nil},
-		{"outside the folders scanned", []string{"other/a.jpg", "junk/b.jpg"}, "junk", "other", []string{"a.jpg"}},
+		{"part of the root", []string{"keep/a.jpg", "junk/b.jpg"}, "junk", "."},
+		{"everything under the root", []string{"junk/b.jpg", "junk/sub/c.jpg"}, "junk", "."},
+		{"outside the folders scanned", []string{"other/a.jpg", "junk/b.jpg"}, "junk", "other"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -955,26 +970,28 @@ func TestRunForgetsFilesInFoldersIgnoredSince(t *testing.T) {
 			if _, err := sc.Run(ctx, []string{root}, false); err != nil {
 				t.Fatal(err)
 			}
-			if got := recordedNames(t, d); len(got) != len(tt.files) {
-				t.Fatalf("first scan recorded %v, want all of %v", got, tt.files)
-			}
 			for name, row := range registryByName(t, d) {
 				dbtest.SeedEntry(t, d, row.ID, "/src/"+name, "plan/"+name)
 			}
 
 			ignoreFolders(t, d, filepath.Join(root, tt.ignore))
+			said := &warnLog{}
+			sc.log = said
 			if _, err := sc.Run(ctx, []string{filepath.Join(root, tt.rescan)}, false); err != nil {
 				t.Fatal(err)
 			}
-			if got := recordedNames(t, d); !slices.Equal(got, tt.want) {
-				t.Errorf("after ignoring %s: recorded %v, want %v", tt.ignore, got, tt.want)
+			if len(said.warns) > 0 {
+				t.Errorf("after ignoring %s the scan warned %q", tt.ignore, said.warns)
+			}
+			if got := recordedNames(t, d); len(got) != len(tt.files) {
+				t.Errorf("after ignoring %s: recorded %v, want all of %v kept for the plan", tt.ignore, got, tt.files)
 			}
 			var planned int
 			if err := d.SQL.Get(&planned, `SELECT COUNT(*) FROM virtual_fs_entries`); err != nil {
 				t.Fatal(err)
 			}
-			if planned != len(tt.want) {
-				t.Errorf("after ignoring %s: %d files planned, want %d", tt.ignore, planned, len(tt.want))
+			if planned != len(tt.files) {
+				t.Errorf("after ignoring %s: %d files planned, want the plan unchanged (%d)", tt.ignore, planned, len(tt.files))
 			}
 		})
 	}

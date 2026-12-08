@@ -40,6 +40,7 @@ Run the binary with `HOME` pointed at a scratch folder: `--output-path` becomes 
 9b.15. `[H]` two copy-as-is folders with the same name → they share one library folder, and clashing file names get `_2`.
 9b.16. `[H]` add a folder, then Ignore one of its subfolders → Add says "Ignoring <folder>: its files won't be scanned or copied."
 9b.17. `[H]` add a folder, Ignore one of its subfolders, then Copy → no file from the ignored subfolder lands in the library, and To copy left them out as soon as the folder was ignored.
+9b.18. `[H]` add a folder, rename a folder in Organise, Ignore one of the added folder's subfolders, then add the folder again and `esc` while it reads → Organise still shows the rename, and Copy applies it.
 
 Settings and the plan are written together: a library never holds settings its plan was not built from. Use a library of a few thousand files so a re-plan lasts long enough to act during it; close the app before any `sqlite3` step (the app holds the database exclusively).
 

@@ -56,15 +56,13 @@ func New(db *db.DB, log logger.Logger, workers int) *Scanner {
 
 // Run scans all paths concurrently and returns how many files it found. force
 // replaces every touched row, so later phases re-read the files. No folder the
-// library ignores is walked, and no file recorded under one is kept.
+// library ignores is walked; the files recorded under one are kept for the
+// plan to forget (vfs.Propose), so a scan that stops first changes no plan.
 func (s *Scanner) Run(ctx context.Context, paths []string, force bool) (int, error) {
 	s.log.Info("Scanner Phase: Processing all paths", "pathCount", len(paths))
 
 	settings, err := config.LoadSettings(ctx, s.db)
 	if err != nil {
-		return 0, err
-	}
-	if err := s.forgetIgnored(ctx, settings.IgnoredFolders()); err != nil {
 		return 0, err
 	}
 
@@ -208,8 +206,9 @@ type walkResult struct {
 	drives []sweptRoot
 }
 
-// walkGaps is what a walk couldn't see: directories it couldn't list, files it
-// couldn't stat. Their rows aren't gone, so the sweep keeps them.
+// walkGaps is what a walk couldn't see: directories it couldn't list or
+// skipped as ignored, files it couldn't stat. Their rows aren't gone, so the
+// sweep keeps them.
 type walkGaps struct {
 	dirs  []string    // source-path form
 	files [][2]string // (file_dir, file_name), source-path form
@@ -280,6 +279,8 @@ func (s *Scanner) walkRoot(ctx context.Context, absRoot, volumeUUID string, sett
 			}
 			if _, ignored := settings.IgnoredFolder(p); ignored {
 				s.log.Debug("Ignored folder", "walkingPath", s.path.RelativeToHome(p))
+				// unseen, not gone: the sweep keeps its rows for the plan to forget
+				gaps.dirs = append(gaps.dirs, path.ToSourcePath(p))
 				return filepath.SkipDir
 			}
 			// compared with the drive holding it, so only the mount point
@@ -422,10 +423,22 @@ func (s *Scanner) sweep(ctx context.Context, scan int64, r sweptRoot, gaps walkG
 	prefix := trimmed + "/"
 	prefixEnd := trimmed + string(rune('/'+1))
 
+	// rows under the gaps are kept, and don't count toward the root's own
+	unseen, unseenArgs := "", []any{}
+	for _, d := range gaps.dirs {
+		d = strings.TrimSuffix(d, "/")
+		unseen += ` AND NOT ` + underDir
+		unseenArgs = append(unseenArgs, d, d+"/", d+string(rune('/'+1)))
+	}
+	for _, f := range gaps.files {
+		unseen += ` AND NOT (file_dir = ? AND file_name = ?)`
+		unseenArgs = append(unseenArgs, f[0], f[1])
+	}
+
 	if r.seen == 0 {
 		var known int
-		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM file_registry WHERE `+underDir,
-			trimmed, prefix, prefixEnd).Scan(&known); err != nil {
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM file_registry WHERE `+underDir+unseen,
+			append([]any{trimmed, prefix, prefixEnd}, unseenArgs...)...).Scan(&known); err != nil {
 			return fmt.Errorf("sweep %q: %w", root, err)
 		}
 		if known > 0 {
@@ -438,19 +451,8 @@ func (s *Scanner) sweep(ctx context.Context, scan int64, r sweptRoot, gaps walkG
 	// a root whose volume can't be read may be another card at the same path:
 	// it sweeps only rows of no known volume
 	query := `SELECT id FROM file_registry WHERE last_seen_scan < ? AND ` + underDir +
-		` AND volume_uuid IN ('', ?)`
-	args := []any{scan, trimmed, prefix, prefixEnd, r.volume}
-	if !gaps.empty() {
-		for _, d := range gaps.dirs {
-			d = strings.TrimSuffix(d, "/")
-			query += ` AND NOT ` + underDir
-			args = append(args, d, d+"/", d+string(rune('/'+1)))
-		}
-		for _, f := range gaps.files {
-			query += ` AND NOT (file_dir = ? AND file_name = ?)`
-			args = append(args, f[0], f[1])
-		}
-	}
+		` AND volume_uuid IN ('', ?)` + unseen
+	args := append([]any{scan, trimmed, prefix, prefixEnd, r.volume}, unseenArgs...)
 
 	var gone []int64
 	if err := s.db.SQL.SelectContext(ctx, &gone, query, args...); err != nil {
@@ -461,27 +463,6 @@ func (s *Scanner) sweep(ctx context.Context, scan int64, r sweptRoot, gaps walkG
 	}
 	if len(gone) > 0 {
 		s.log.Info("Removed vanished files", "path", root, "filesRemoved", len(gone))
-	}
-	return nil
-}
-
-// forgetIgnored forgets every file recorded under the ignored folders, on any
-// drive, whatever this scan walks: the walk skips them, and a root holding
-// nothing else would look empty to the sweep, which then keeps its rows.
-func (s *Scanner) forgetIgnored(ctx context.Context, folders []string) error {
-	for _, folder := range folders {
-		trimmed := strings.TrimSuffix(folder, "/")
-		var gone []int64
-		if err := s.db.SQL.SelectContext(ctx, &gone, `SELECT id FROM file_registry WHERE `+underDir,
-			trimmed, trimmed+"/", trimmed+string(rune('/'+1))); err != nil {
-			return fmt.Errorf("forget ignored %q: %w", folder, err)
-		}
-		if err := s.db.Forget(ctx, gone); err != nil {
-			return fmt.Errorf("forget ignored %q: %w", folder, err)
-		}
-		if len(gone) > 0 {
-			s.log.Info("Removed files in an ignored folder", "path", s.path.RelativeToHome(path.FromSourcePath(folder)), "filesRemoved", len(gone))
-		}
 	}
 	return nil
 }

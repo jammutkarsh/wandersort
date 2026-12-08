@@ -47,6 +47,9 @@ type Config struct {
 	// SendTo is the copy-as-is rules (SendTo set): their files skip the
 	// layout and keep their folders; see setAsideSent.
 	SendTo []config.FolderRule
+	// Ignored is the folders the library ignores, in source-path form: the
+	// files recorded under them leave as the plan is made.
+	Ignored []string
 	// Placed is the library-relative path of every file already placed, loaded
 	// by Run. assignTargetPaths never hands one of these names to a new file.
 	Placed []string
@@ -128,6 +131,7 @@ func ConfigFor(appCfg *config.Configuration) Config {
 			cfg.SendTo = append(cfg.SendTo, r)
 		}
 	}
+	cfg.Ignored = appCfg.IgnoredFolders()
 	switch {
 	// RuleNone is interpreted only here
 	case len(appCfg.Rules) == 1 && appCfg.Rules[0] == RuleNone:

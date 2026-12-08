@@ -1048,6 +1048,53 @@ func TestProposeWritesSettingsWithThePlan(t *testing.T) {
 	}
 }
 
+// The plan forgets the files recorded under an ignored folder, failed ones
+// included, in its own transaction, also when they are all there is; the rest
+// are planned as before.
+func TestProposeForgetsIgnoredFiles(t *testing.T) {
+	ctx := context.Background()
+	meta := metaWith("2024:06:03 14:00:00", 0, 0, 3024, 4032)
+	for _, tc := range []struct {
+		name string
+		kept []string
+	}{
+		{"beside other files", []string{"keep/IMG_0001.JPG"}},
+		{"and nothing else", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			for _, f := range tc.kept {
+				h.addFile(t, f, classifier.MediaTypeImage, meta)
+			}
+			junk := h.addFile(t, "junk/IMG_0002.JPG", classifier.MediaTypeImage, meta)
+			failed := h.addFile(t, "junk/sub/IMG_0003.JPG", classifier.MediaTypeImage, meta)
+			dbtest.SeedEntry(t, h.d, junk, "/src/junk/IMG_0002.JPG", "2024/06_June/03/IMG_0002.JPG")
+			dbtest.SeedEntry(t, h.d, failed, "/src/junk/sub/IMG_0003.JPG", "2024/06_June/03/IMG_0003.JPG")
+			dbtest.SeedTransferError(t, h.d, failed, "earlier failure")
+
+			appCfg := &config.Configuration{Settings: config.DefaultSettings()}
+			appCfg.FolderRules = []config.FolderRule{{Source: "/src/junk"}}
+			if _, err := Propose(ctx, h.d, nil, appCfg, logger.NewNoopLogger()); err != nil {
+				t.Fatal(err)
+			}
+			var names, planned []string
+			if err := h.d.SQL.SelectContext(ctx, &names, `SELECT file_name FROM file_registry ORDER BY file_name`); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.d.SQL.SelectContext(ctx, &planned, `SELECT target_path FROM virtual_fs_entries ORDER BY target_path`); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{}
+			for _, f := range tc.kept {
+				want = append(want, filepath.Base(f))
+			}
+			if !slices.Equal(names, want) || len(planned) != len(want) {
+				t.Errorf("recorded %v, planned %v; want only %v", names, planned, want)
+			}
+		})
+	}
+}
+
 // Files sharing only an MD5 are each planned, beside a placed one too.
 func TestMD5TwinsAreEachPlanned(t *testing.T) {
 	ctx := context.Background()
