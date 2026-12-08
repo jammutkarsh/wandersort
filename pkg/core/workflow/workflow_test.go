@@ -125,8 +125,8 @@ func TestRunScanRefusesRootsOverlappingTheLibrary(t *testing.T) {
 }
 
 // A scan root that is an ignored folder or sits in one is refused before
-// anything is walked, naming the folder to stop ignoring; a folder holding an
-// ignored one is scanned without it.
+// anything is walked, naming the folder to stop ignoring, even beside a
+// folder holding it; a folder holding an ignored one is scanned without it.
 func TestRunScanRefusesRootsInIgnoredFolders(t *testing.T) {
 	r := path.New()
 	base, err := r.RealPath(t.TempDir())
@@ -143,20 +143,22 @@ func TestRunScanRefusesRootsInIgnoredFolders(t *testing.T) {
 	if _, err := settings.IgnoreFolder(r, wallpapers); err != nil {
 		t.Fatal(err)
 	}
+	photos := filepath.Join(base, "photos")
 	tests := []struct {
 		name    string
-		root    string
+		roots   []string
 		refused bool
 	}{
-		{"the ignored folder", wallpapers, true},
-		{"a folder inside it", filepath.Join(wallpapers, "2024"), true},
-		{"a folder holding it", filepath.Join(base, "photos"), false},
-		{"a sibling whose name starts the same", filepath.Join(base, "photos", "wallpapers-old"), false},
+		{"the ignored folder", []string{wallpapers}, true},
+		{"a folder inside it", []string{filepath.Join(wallpapers, "2024")}, true},
+		{"a folder holding it", []string{photos}, false},
+		{"a sibling whose name starts the same", []string{filepath.Join(base, "photos", "wallpapers-old")}, false},
+		{"the ignored folder beside one holding it", []string{photos, wallpapers}, true},
 	}
 	library := filepath.Join(base, "library")
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := CheckRoots(r, library, settings, []string{tt.root})
+			_, err := CheckRoots(r, library, settings, tt.roots)
 			if got := errors.Is(err, ErrIgnoredFolder); got != tt.refused {
 				t.Errorf("refused = %v (err %v), want %v", got, err, tt.refused)
 			}

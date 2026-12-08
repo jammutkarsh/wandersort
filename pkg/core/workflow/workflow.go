@@ -175,9 +175,23 @@ func (wf *Workflow) RunScan(ctx context.Context, paths []string, force bool) (Re
 
 // CheckRoots is the folders a scan of paths walks (nested ones pruned), or why
 // it can't: a folder that is the library, holds it, or sits in it, or one that
-// settings ignore. The library folder need not exist yet, so a scan is refused
-// before one is made.
+// settings ignore, asked for alone or beside a folder holding it. The library
+// folder need not exist yet, so a scan is refused before one is made.
 func CheckRoots(r *path.Resolver, outputDir string, settings config.Settings, paths []string) ([]string, error) {
+	// every folder asked for, before nested ones are pruned
+	for _, p := range paths {
+		dir, err := r.RealPath(filepath.Clean(p))
+		if err != nil {
+			continue // ReduceRoots says why
+		}
+		if folder, ignored := settings.IgnoredFolder(dir); ignored {
+			shown := r.Friendly(path.FromSourcePath(folder))
+			if path.ToSourcePath(dir) != folder {
+				shown = r.Friendly(dir) + " is inside " + shown + ", which"
+			}
+			return nil, fmt.Errorf("%s %w; stop ignoring it to add it", shown, ErrIgnoredFolder)
+		}
+	}
 	roots, err := path.ReduceRoots(r, paths)
 	if err != nil {
 		return nil, err
@@ -189,13 +203,6 @@ func CheckRoots(r *path.Resolver, outputDir string, settings config.Settings, pa
 	for _, root := range roots {
 		if path.Overlaps(root, library) {
 			return nil, fmt.Errorf("%s %w; pick another folder", r.RelativeToHome(root), ErrOverlapsLibrary)
-		}
-		if folder, ignored := settings.IgnoredFolder(root); ignored {
-			shown := r.Friendly(path.FromSourcePath(folder))
-			if path.ToSourcePath(root) != folder {
-				shown = r.Friendly(root) + " is inside " + shown + ", which"
-			}
-			return nil, fmt.Errorf("%s %w; stop ignoring it to add it", shown, ErrIgnoredFolder)
 		}
 	}
 	return roots, nil

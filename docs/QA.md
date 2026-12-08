@@ -65,7 +65,7 @@ Settings and the plan are written together: a library never holds settings its p
 12. `[A]` `add -p ./a -p ./b` and `-p ./a,./b` → identical result; nested roots (`/x` and `/x/y`) walked once.
 13. `[A]` `add -p /does/not/exist` → clear error, non-zero exit, nothing written.
 14. `[A]` `add --plain` with no `-p` → error asking for paths.
-15. `[A]` `add -p <the library or a folder inside it>` → refused ("overlaps the library"); `add -p <an ignored folder or one inside it>` → refused ("…, which is ignored; stop ignoring it to add it").
+15. `[A]` `add -p <the library or a folder inside it>` → refused ("overlaps the library"); `add -p <an ignored folder or one inside it>` → refused ("…, which is ignored; stop ignoring it to add it"); `add -p <a folder> -p <an ignored folder inside it>` → refused the same.
 16. `[A]` folder with `.DS_Store`, `.Spotlight-V100`, `._*` AppleDouble files, `.photoslibrary` bundles → skipped, no warnings flood.
 17. `[A]` mixed-case extensions (`.JPG`, `.HeIc`), no-extension files, `.txt` → media classified, others skipped, no crash.
 18. `[A]` same file copied 3× → one duplicate group, one master; the copy in a descriptively named folder wins.
