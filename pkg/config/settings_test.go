@@ -124,3 +124,33 @@ func TestFolderRulesHereAndDropped(t *testing.T) {
 		t.Errorf("after dropping %s: rules %+v (a copy %+v); want %+v, the copy untouched", gone, s.FolderRules, shared.FolderRules, want)
 	}
 }
+
+// A rule matches its folder as the drive spells it now as well as stored;
+// one whose folder is gone keeps its stored spelling alone.
+func TestOnDisk(t *testing.T) {
+	r := path.New()
+	base, err := r.RealPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, now := filepath.Join(base, "Walls"), filepath.Join(base, "walls")
+	if err := os.Mkdir(old, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(old, now); err != nil {
+		t.Fatal(err)
+	}
+	gone := FolderRule{Source: path.ToSourcePath(filepath.Join(base, "unplugged"))}
+	renamed := FolderRule{Source: path.ToSourcePath(old), SendTo: "Walls"}
+	s := Settings{FolderRules: []FolderRule{gone, renamed}}
+	want := []FolderRule{gone, renamed}
+	if _, err := os.Stat(old); err == nil { // the drive folds case: one folder, two spellings
+		want = append(want, FolderRule{Source: path.ToSourcePath(now), SendTo: "Walls"})
+	}
+	if got := s.OnDisk(r).FolderRules; !slices.Equal(got, want) {
+		t.Errorf("OnDisk rules = %+v, want %+v", got, want)
+	}
+	if len(s.FolderRules) != 2 {
+		t.Errorf("OnDisk changed the settings it read: %+v", s.FolderRules)
+	}
+}

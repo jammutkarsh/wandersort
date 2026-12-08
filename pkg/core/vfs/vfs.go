@@ -55,7 +55,10 @@ func Propose(ctx context.Context, database *db.DB, resolver *location.Resolver, 
 			return 0, err
 		}
 	}
-	cfg := ConfigFor(appCfg)
+	// rules matched as their folders are spelled on disk now too; written as saved
+	planCfg := *appCfg
+	planCfg.Settings = appCfg.Settings.OnDisk(wspath.New())
+	cfg := ConfigFor(&planCfg)
 	cfg.Anchors = resolver.BuildAnchors(ctx, appCfg.SavedPlaces())
 	log.Info("Proposing destination folders", "rules", cfg.Rules, "anchors", len(cfg.Anchors))
 	v := New(database, resolver, log, cfg)

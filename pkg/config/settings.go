@@ -156,6 +156,26 @@ func FolderSource(r *path.Resolver, dir string) (string, error) {
 	return path.ToSourcePath(canonical), nil
 }
 
+// OnDisk is s with each folder rule also under its folder's spelling on disk
+// now, where that differs (another letter case after a rename, on a drive that
+// folds case), for a scan or plan to match folders by: the walk spells them as
+// the drive lists them, while records made before the rename keep the old
+// spelling. A rule whose folder is gone keeps its stored spelling alone. It
+// looks at every rule's folder, so call it where a scan or plan starts, off a
+// UI goroutine; read it, never save it.
+func (s Settings) OnDisk(r *path.Resolver) Settings {
+	rules := make([]FolderRule, 0, len(s.FolderRules))
+	for _, rule := range s.FolderRules {
+		rules = append(rules, rule)
+		if now, err := FolderSource(r, path.FromSourcePath(rule.Source)); err == nil && now != rule.Source {
+			rule.Source = now
+			rules = append(rules, rule)
+		}
+	}
+	s.FolderRules = rules
+	return s
+}
+
 // DropFolderRule removes the decision about source, whatever it is.
 func (s *Settings) DropFolderRule(source string) {
 	// cloned: a copy of these settings may share the slice

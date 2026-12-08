@@ -65,6 +65,7 @@ func (s *Scanner) Run(ctx context.Context, paths []string, force bool) (int, err
 	if err != nil {
 		return 0, err
 	}
+	settings = settings.OnDisk(s.path)
 
 	// every row seen is stamped with scan (one past the highest stored); the
 	// sweep deletes older stamps. A counter, never a clock: clocks step back.
@@ -222,7 +223,9 @@ func (g walkGaps) empty() bool { return len(g.dirs) == 0 && len(g.files) == 0 }
 // root, and gets its own volume. Folders settings ignore are skipped, the root
 // included. found counts the run's files across its roots, for Progress.
 func (s *Scanner) walkRoot(ctx context.Context, absRoot, volumeUUID string, settings config.Settings, output chan<- FileDiscovery, found *atomic.Int64) (walkResult, error) {
-	var gaps walkGaps
+	// unseen, not gone: the sweep keeps the rows under ignored folders, in
+	// every spelling, for the plan to forget
+	gaps := walkGaps{dirs: settings.IgnoredFolders()}
 	unsupported := 0 // summed into one warning: a folder of documents is not a flood of problems
 
 	// drives[0] is the root's own; the rest are mounted inside it, in walk
@@ -279,8 +282,6 @@ func (s *Scanner) walkRoot(ctx context.Context, absRoot, volumeUUID string, sett
 			}
 			if _, ignored := settings.IgnoredFolder(p); ignored {
 				s.log.Debug("Ignored folder", "walkingPath", s.path.RelativeToHome(p))
-				// unseen, not gone: the sweep keeps its rows for the plan to forget
-				gaps.dirs = append(gaps.dirs, path.ToSourcePath(p))
 				return filepath.SkipDir
 			}
 			// compared with the drive holding it, so only the mount point

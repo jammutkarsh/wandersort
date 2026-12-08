@@ -258,3 +258,52 @@ func TestProposeRefusesABadFolderRule(t *testing.T) {
 		}
 	}
 }
+
+// A copy-as-is folder renamed in letter case only, on a drive that folds case,
+// is still copied as is: files found before the rename (the old spelling) and
+// after it (the new) both go to its library folder.
+func TestCopyAsIsFollowsAFolderRenamedInCase(t *testing.T) {
+	ctx := context.Background()
+	base, err := wspath.New().RealPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, now := filepath.Join(base, "Walls"), filepath.Join(base, "walls")
+	if err := os.Mkdir(old, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(old, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); err != nil {
+		t.Skip("this drive tells letter case apart: the renamed folder is another folder")
+	}
+	h := newHarness(t)
+	meta := metaWith("2024:06:03 14:00:00", 0, 0, 3024, 4032)
+	before := h.addFile(t, "x/IMG_0001.JPG", classifier.MediaTypeImage, meta)
+	after := h.addFile(t, "x/IMG_0002.JPG", classifier.MediaTypeImage, meta)
+	for id, dir := range map[int64]string{before: old, after: now} {
+		if _, err := h.d.SQL.ExecContext(ctx, `UPDATE file_registry SET file_dir = ? WHERE id = ?`, wspath.ToSourcePath(dir), id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	appCfg := &config.Configuration{Settings: config.DefaultSettings()}
+	appCfg.FolderRules = []config.FolderRule{{Source: wspath.ToSourcePath(old), SendTo: "Walls"}}
+	if _, err := Propose(ctx, h.d, nil, appCfg, logger.NewNoopLogger()); err != nil {
+		t.Fatal(err)
+	}
+	var targets []string
+	if err := h.d.SQL.SelectContext(ctx, &targets, `SELECT target_path FROM virtual_fs_entries ORDER BY file_id`); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"Walls/IMG_0001.JPG", "Walls/IMG_0002.JPG"}; !slices.Equal(targets, want) {
+		t.Errorf("targets %v, want %v", targets, want)
+	}
+	saved, err := config.LoadSettings(ctx, h.d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(saved.FolderRules, appCfg.FolderRules) {
+		t.Errorf("rules saved %+v, want them as given %+v", saved.FolderRules, appCfg.FolderRules)
+	}
+}

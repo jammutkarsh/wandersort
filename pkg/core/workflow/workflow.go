@@ -152,7 +152,7 @@ func (wf *Workflow) RunScan(ctx context.Context, paths []string, force bool) (Re
 	if err != nil {
 		return Result{}, err
 	}
-	roots, err := CheckRoots(wf.path, wf.outputDir, settings, paths)
+	roots, err := CheckRoots(wf.path, wf.outputDir, settings.OnDisk(wf.path), paths)
 	if err != nil {
 		wf.log.Warn("Invalid scan roots", "error", err)
 		return Result{}, err

@@ -49,6 +49,7 @@ Run the binary with `HOME` pointed at a scratch folder: `--output-path` becomes 
 9b.24. `[H]` Copy as is `<walls>`, then add `<walls>/<sub folder>` in Add mode → it is listed blue with `→ <walls>/<sub-folder>/`, and after a scan and copy its files are under `<walls>/<sub-folder>/` in the library.
 9b.25. `[H]` Organise → `x` on a copy-as-is folder at the library's top → "a folder at the top of the library can't be deleted from the plan: what's inside would land loose at the top", never "year and month folders can't change".
 9b.26. `[H]` Organise → rename a copy-as-is folder at the library's top to `2023` → "2023 would sit among the year folders"; to `Unsorted` → "Unsorted is a name WanderSort keeps for its own folders"; a day folder can still be named `2023`.
+9b.27. `[H]` macOS: rename an ignored folder in letter case only (`Junk` → `junk`), put a new photo in it and add its parent again → nothing from it is added; do the same to a copy-as-is folder → its new photo still goes to `<its name>/`.
 
 Settings and the plan are written together: a library never holds settings its plan was not built from. Use a library of a few thousand files so a re-plan lasts long enough to act during it; close the app before any `sqlite3` step (the app holds the database exclusively).
 

@@ -996,3 +996,34 @@ func TestRunLeavesIgnoredFilesToThePlan(t *testing.T) {
 		})
 	}
 }
+
+// An ignored folder renamed in letter case only, on a drive that folds case,
+// is still the folder ignored: the walk spells it as the drive lists it now,
+// and the rule's records under the old spelling stay for the plan to forget.
+func TestRunKeepsIgnoringAFolderRenamedInCase(t *testing.T) {
+	ctx := context.Background()
+	root, err := path.New().RealPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, root, "keep/a.jpg", "Junk/b.jpg")
+	sc, d := newDBScanner(t)
+	if _, err := sc.Run(ctx, []string{root}, false); err != nil {
+		t.Fatal(err)
+	}
+	ignoreFolders(t, d, filepath.Join(root, "Junk"))
+	if err := os.Rename(filepath.Join(root, "Junk"), filepath.Join(root, "junk")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "Junk")); err != nil {
+		t.Skip("this drive tells letter case apart: the renamed folder is another folder")
+	}
+	writeFiles(t, root, "junk/c.jpg")
+
+	if _, err := sc.Run(ctx, []string{root}, false); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := recordedNames(t, d), []string{"a.jpg", "b.jpg"}; !slices.Equal(got, want) {
+		t.Errorf("recorded %v, want %v: nothing new from the ignored folder, nothing it held forgotten by the scan", got, want)
+	}
+}
