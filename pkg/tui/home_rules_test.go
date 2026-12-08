@@ -298,8 +298,12 @@ func TestHomeEntriesStayInPlace(t *testing.T) {
 	trip := config.FolderRule{Source: source(home, "trip"), SendTo: "trip"}
 	m = withRules(m, walls, skip)
 	m = typeHome(typeHome(m, "~/trip"), "~/more")
+	m, _ = press(t, m, ctrlT)
+	m = typeHome(m, "~/trip") // made copy as is here
+	m, _ = press(t, m, ctrlT)
+	m, _ = press(t, m, ctrlT) // back to Add
 
-	next, _ := m.Update(HomeRulesMsg{Rules: []config.FolderRule{walls, skip, trip}, Copied: trip.Source})
+	next, _ := m.Update(HomeRulesMsg{Rules: []config.FolderRule{walls, skip, trip}})
 	m = next.(HomeModel)
 	if got, want := entryLines(m), []string{shown("~/walls", " → walls/"), shown("~/skip", " ignored"), shown("~/trip", " → trip/"), shown("~/more", "")}; !slices.Equal(got, want) {
 		t.Errorf("entries = %q, want %q", got, want)

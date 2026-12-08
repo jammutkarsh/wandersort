@@ -103,12 +103,8 @@ type FolderRuleMsg struct {
 }
 
 // HomeRulesMsg is the saved folder rules whose folders are here now, listed
-// on the Add tab. Copied is a rule's source just made copy as is, scanned with
-// the Add folders while it stays so.
-type HomeRulesMsg struct {
-	Rules  []config.FolderRule
-	Copied string
-}
+// on the Add tab.
+type HomeRulesMsg struct{ Rules []config.FolderRule }
 
 // HomeAskMsg puts a question up on the Add tab before something hard to undo.
 type HomeAskMsg struct{ Ask Ask }
@@ -309,9 +305,6 @@ func (m HomeModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case HomeRulesMsg:
 		m.setRules(msg.Rules)
-		if msg.Copied != "" && !slices.Contains(m.copied, msg.Copied) {
-			m.copied = append(m.copied, msg.Copied)
-		}
 		return m, nil
 	case HomeAskMsg:
 		m.ask = &msg.Ask
