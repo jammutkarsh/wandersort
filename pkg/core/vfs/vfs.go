@@ -43,7 +43,7 @@ func New(db *db.DB, resolver *location.Resolver, log logger.Logger, cfg Config) 
 // (config, anchors, then Run) and writes those settings with it, in one
 // transaction: a proposal that fails or is cut short leaves both as they were.
 func Propose(ctx context.Context, database *db.DB, resolver *location.Resolver, appCfg *config.Configuration, log logger.Logger) (int, error) {
-	if err := checkSendTo(appCfg.FolderRules); err != nil {
+	if err := checkFolderRules(appCfg.Settings); err != nil {
 		return 0, err
 	}
 	// a new proposal has new folder IDs, so old review edits are void
@@ -203,14 +203,15 @@ func (v *VFS) loadMasters(ctx context.Context) ([]masterFile, error) {
 	return masters, nil
 }
 
-// forgetIgnored forgets the files recorded under the folders the library
-// ignores, in the plan's own transaction. A scan only stops walking them, so
-// one that stops before its plan leaves the plan, and the Organise edits made
-// on it, as they were.
+// forgetIgnored forgets the unplaced files recorded under the folders the
+// library ignores, in the plan's own transaction. A scan only stops walking
+// them, so one that stops before its plan leaves the plan, and the Organise
+// edits made on it, as they were. A placed file is the library's, whatever
+// folder it came from.
 func (v *VFS) forgetIgnored(ctx context.Context, tx *sqlx.Tx) error {
 	ignored, args := db.UnderAny("file_dir", v.cfg.Ignored)
 	var gone []int64
-	if err := tx.SelectContext(ctx, &gone, `SELECT id FROM file_registry WHERE `+ignored, args...); err != nil {
+	if err := tx.SelectContext(ctx, &gone, `SELECT id FROM file_registry WHERE placed = 0 AND `+ignored, args...); err != nil {
 		return fmt.Errorf("find files in ignored folders: %w", err)
 	}
 	if err := db.ForgetIn(ctx, tx, gone); err != nil {

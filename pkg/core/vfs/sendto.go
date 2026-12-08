@@ -18,11 +18,6 @@ import (
 // them; no rule-built file is routed into them.
 const LevelSendTo = "sendto"
 
-// FolderRuleError refuses a folder rule, saying why in words a person reads.
-type FolderRuleError struct{ Reason string }
-
-func (e *FolderRuleError) Error() string { return e.Reason }
-
 // SendToFolder is the top-level library folder a copy-as-is rule may name,
 // from a folder's own name: cleaned as a review rename is, and refused when it
 // is a path, a dot name, or a top-level folder the layout makes (a year,
@@ -31,16 +26,16 @@ func SendToFolder(name string) (string, error) {
 	name = strings.TrimSpace(name)
 	switch {
 	case name == "":
-		return "", &FolderRuleError{"a library folder needs a name"}
+		return "", &config.FolderRuleError{Reason: "a library folder needs a name"}
 	case name == "." || name == ".." || strings.ContainsAny(name, `/\`):
-		return "", &FolderRuleError{fmt.Sprintf("%q isn't one folder name", name)}
+		return "", &config.FolderRuleError{Reason: fmt.Sprintf("%q isn't one folder name", name)}
 	}
 	cleaned := wspath.ToLibrary(wspath.SanitizeSegment(name))
 	if strings.Trim(cleaned, "0123456789") == "" {
-		return "", &FolderRuleError{cleaned + " would sit among the year folders"}
+		return "", &config.FolderRuleError{Reason: cleaned + " would sit among the year folders"}
 	}
 	if key := nameKey(cleaned); key == nameKey(fallbackDir) || key == nameKey(OrphanDir) {
-		return "", &FolderRuleError{cleaned + " is a name WanderSort keeps for its own folders"}
+		return "", &config.FolderRuleError{Reason: cleaned + " is a name WanderSort keeps for its own folders"}
 	}
 	return cleaned, nil
 }
@@ -62,16 +57,20 @@ func CopyAsIs(s *config.Settings, r *wspath.Resolver, dir string) (config.Folder
 	return rule, nil
 }
 
-// checkSendTo refuses a copy-as-is rule whose folder no front end cleaned:
-// one SendToFolder would not give back as it is.
-func checkSendTo(rules []config.FolderRule) error {
-	for _, r := range rules {
+// checkFolderRules refuses a rule whose folder is not a full path
+// (Settings.CheckRuleFolders), and a copy-as-is rule whose library folder no
+// front end cleaned: one SendToFolder would not give back as it is.
+func checkFolderRules(s config.Settings) error {
+	if err := s.CheckRuleFolders(); err != nil {
+		return err
+	}
+	for _, r := range s.FolderRules {
 		if r.SendTo == "" {
 			continue // an ignore rule: the scanner's
 		}
 		name, err := SendToFolder(r.SendTo)
 		if err == nil && name != r.SendTo {
-			err = &FolderRuleError{fmt.Sprintf("%q is not a cleaned folder name (%q)", r.SendTo, name)}
+			err = &config.FolderRuleError{Reason: fmt.Sprintf("%q is not a cleaned folder name (%q)", r.SendTo, name)}
 		}
 		if err != nil {
 			return fmt.Errorf("folder rule for %s: %w", r.Source, err)

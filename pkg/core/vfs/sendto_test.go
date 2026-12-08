@@ -110,7 +110,7 @@ func TestCopyAsIs(t *testing.T) {
 		t.Errorf("CopyAsIs = %+v, rules %+v; want %+v, rules %+v", got, s.FolderRules, want[1], want)
 	}
 
-	if _, err := CopyAsIs(&s, r, filepath.Join(base, "2024")); !errors.As(err, new(*FolderRuleError)) {
+	if _, err := CopyAsIs(&s, r, filepath.Join(base, "2024")); !errors.As(err, new(*config.FolderRuleError)) {
 		t.Errorf("a folder named like a year = %v, want a FolderRuleError", err)
 	}
 	if _, err := CopyAsIs(&s, r, filepath.Join(base, "missing")); !errors.Is(err, fs.ErrNotExist) {
@@ -228,20 +228,21 @@ func TestSendToFolder(t *testing.T) {
 	}
 }
 
-// Only a cleaned folder name reaches the library: a proposal given anything
-// else writes neither settings nor plan.
-func TestProposeRefusesABadSendToRule(t *testing.T) {
+// Only a cleaned folder name, for a folder named by its full path, reaches
+// the library: a proposal given anything else writes neither settings nor plan.
+func TestProposeRefusesABadFolderRule(t *testing.T) {
 	ctx := context.Background()
 	for _, rule := range []config.FolderRule{
 		{Source: "/src/walls", SendTo: "2024"},
 		{Source: "/src/walls", SendTo: "My wallpapers"},
+		{Source: "walls", SendTo: "walls"},
 	} {
 		h := newHarness(t)
 		h.addFile(t, "walls/IMG_0001.JPG", classifier.MediaTypeImage, metaWith("2024:06:03 14:00:00", 0, 0, 3024, 4032))
 		appCfg := &config.Configuration{Settings: config.DefaultSettings()}
 		appCfg.FolderRules = []config.FolderRule{rule}
 		_, err := Propose(ctx, h.d, nil, appCfg, logger.NewNoopLogger())
-		if refusal := (*FolderRuleError)(nil); !errors.As(err, &refusal) {
+		if refusal := (*config.FolderRuleError)(nil); !errors.As(err, &refusal) {
 			t.Errorf("rule %+v: Propose error %v, want a FolderRuleError", rule, err)
 		}
 		saved, err := config.SettingsSaved(ctx, h.d)

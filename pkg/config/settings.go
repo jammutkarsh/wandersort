@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -41,6 +42,26 @@ type FolderRule struct {
 	Source string `json:"source"`
 	// SendTo is the library folder its files go to; "" means the folder is ignored and never scanned.
 	SendTo string `json:"sendTo,omitempty"`
+}
+
+// FolderRuleError refuses a folder rule, saying why in words a person reads.
+type FolderRuleError struct{ Reason string }
+
+func (e *FolderRuleError) Error() string { return e.Reason }
+
+// CheckRuleFolders refuses a folder rule whose folder is not a full, clean
+// path in source-path form, as FolderSource gives it: an empty or relative one
+// would match files already in the library, whose records hold library paths.
+func (s Settings) CheckRuleFolders() error {
+	for _, r := range s.FolderRules {
+		native := path.FromSourcePath(r.Source)
+		// slash-rooted counts on Windows too: it can't name a library path either
+		full := strings.HasPrefix(r.Source, "/") || filepath.IsAbs(native)
+		if r.Source == "" || !full || filepath.Clean(native) != native {
+			return &FolderRuleError{fmt.Sprintf("a folder rule needs the folder's full path, not %q", r.Source)}
+		}
+	}
+	return nil
 }
 
 // DefaultSettings is what a brand-new library starts from.

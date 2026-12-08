@@ -208,6 +208,34 @@ func TestSaveSettingsReplansOnlyForThePlan(t *testing.T) {
 	}
 }
 
+// A folder rule names its folder by its full path, as config.FolderSource
+// gives it: an empty or relative one would match files already in the
+// library, so a save refuses it, the plan's and the settings-only one alike,
+// and the library keeps what it had.
+func TestSaveSettingsRefusesARuleWithoutAFullPath(t *testing.T) {
+	ctx := context.Background()
+	for _, rule := range []config.FolderRule{
+		{Source: ""},
+		{Source: "Wallpapers"},
+		{Source: "Wallpapers", SendTo: "Wallpapers"},
+		{Source: "/photos/../walls"},
+	} {
+		s := testSession(t)
+		if err := s.Open(ctx); err != nil {
+			t.Fatal(err)
+		}
+		changed := s.Settings()
+		changed.FolderRules = []config.FolderRule{rule}
+		err := s.SaveSettings(ctx, changed, noPlaces)
+		if refusal := (*config.FolderRuleError)(nil); !errors.As(err, &refusal) {
+			t.Errorf("rule %+v: SaveSettings = %v, want a FolderRuleError", rule, err)
+		}
+		if onDisk, err := config.LoadSettings(ctx, s.DB()); err != nil || len(onDisk.FolderRules) > 0 || len(s.Settings().FolderRules) > 0 {
+			t.Errorf("rule %+v: library holds %+v (%v), session %+v; want no rule saved", rule, onDisk.FolderRules, err, s.Settings().FolderRules)
+		}
+	}
+}
+
 // A new folder starts an empty library with the same settings; an organised one opens with its own.
 func TestSwitch(t *testing.T) {
 	ctx := context.Background()

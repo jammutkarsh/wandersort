@@ -277,6 +277,10 @@ func (s *Session) SaveSettings(ctx context.Context, settings config.Settings, pl
 	if s.DB() != nil && settings.Equal(s.Settings()) {
 		return nil // nothing changed: the plan and its review edits stay
 	}
+	// the plan's save checks too (vfs.Propose); a settings-only one has only this
+	if err := settings.CheckRuleFolders(); err != nil {
+		return err
+	}
 	dir := s.OutputDir() // the library these settings were chosen for
 	resolver, err := places(ctx)
 	if err != nil {
