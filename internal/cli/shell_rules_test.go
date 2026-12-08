@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/jammutkarsh/wandersort/pkg/config"
@@ -155,5 +156,36 @@ func TestAddTabListsTheLibrarysRulesOnceOpen(t *testing.T) {
 	m.refresh()
 	if v := addTab(m); !strings.Contains(v, filepath.Base(dir)+" → walls/") {
 		t.Errorf("the library's copy-as-is folder is not listed:\n%s", v)
+	}
+}
+
+// A selected folder is a sub-menu: the first esc leaves it and counts nothing
+// toward quitting; the next esc, on the input, does.
+func TestAddTabEscLeavesASelectionFirst(t *testing.T) {
+	m := rulesShell(t)
+	dir, _ := folder(t, "trip")
+	for _, k := range append([]tea.KeyMsg{{Type: tea.KeyRunes, Runes: []rune(dir)}}, tea.KeyMsg{Type: tea.KeyEnter}, tea.KeyMsg{Type: tea.KeyUp}, tea.KeyMsg{Type: tea.KeyEsc}) {
+		next, _ := m.Update(k)
+		m = next.(shellModel)
+	}
+	if m.escArmed {
+		t.Fatal("esc on a selected folder armed quitting")
+	}
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if !next.(shellModel).escArmed {
+		t.Error("esc on the input should arm quitting")
+	}
+}
+
+// Removing a ruled folder from the Add tab says what stopped.
+func TestAddTabSaysWhatStopped(t *testing.T) {
+	m := rulesShell(t)
+	dir, _ := folder(t, "skip")
+	next, _ := m.Update(tui.FolderRuleMsg{Dir: dir, Mode: tui.ModeIgnore})
+	m = landSave(t, next.(shellModel))
+	next, _ = m.Update(tui.FolderRuleMsg{Dir: dir, Mode: tui.ModeAdd, Removed: true})
+	m = next.(shellModel)
+	if v := addTab(m); !strings.Contains(v, "Stopped ignoring") {
+		t.Errorf("the receipt should say ignoring stopped:\n%s", v)
 	}
 }

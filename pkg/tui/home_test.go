@@ -155,8 +155,8 @@ func TestHome(t *testing.T) {
 				t.Fatalf("ctrl+x should remove the folder, got %v", got)
 			}
 		}},
-		// ↑ reaches the folders added here first, newest first, each staying
-		// listed where it is while shown; then the history.
+		// ↑ reaches the folders added here first, newest first, selected in
+		// the list with the input left empty; then the history, in the input.
 		{"ArrowsReachAddedFoldersFirst", func(t *testing.T) {
 			added, scanned := t.TempDir(), t.TempDir()
 			m := typeHome(NewHomeModel(HomeConfig{History: []string{scanned, added}}), added)
@@ -166,8 +166,8 @@ func TestHome(t *testing.T) {
 			}
 
 			press(tea.KeyUp)
-			if m.ti.Value() != added || len(m.Folders()) != 1 {
-				t.Fatalf("↑: input %q, list %v; want the added folder shown and still listed", m.ti.Value(), m.Folders())
+			if m.ti.Value() != "" || m.sel != 0 || len(m.Folders()) != 1 {
+				t.Fatalf("↑: input %q, selection %d, list %v; want the added folder selected and still listed", m.ti.Value(), m.sel, m.Folders())
 			}
 			press(tea.KeyUp)
 			if m.ti.Value() != scanned || len(m.Folders()) != 1 || m.Folders()[0] != added {
@@ -183,15 +183,15 @@ func TestHome(t *testing.T) {
 				t.Errorf("↓ past the newest: input %q, list %v; want empty, list whole", m.ti.Value(), m.Folders())
 			}
 		}},
-		// Removing the folder lifted into the input for editing, then walking
-		// again, must not index past the shortened list.
+		// Removing the selected folder, then walking again, must not index
+		// past the shortened list.
 		{"WalkAfterDroppingTheLiftedFolder", func(t *testing.T) {
 			m := typeHome(typeHome(NewHomeModel(HomeConfig{}), t.TempDir()), t.TempDir())
 			press := func(k tea.KeyType) {
 				next, _ := m.Update(tea.KeyMsg{Type: k})
 				m = next.(HomeModel)
 			}
-			press(tea.KeyUp)    // the newest is lifted into the input
+			press(tea.KeyUp)    // the newest is selected
 			press(tea.KeyCtrlX) // and removed: one folder is left
 			press(tea.KeyUp)
 			press(tea.KeyDown)

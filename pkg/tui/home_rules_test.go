@@ -89,12 +89,27 @@ func withRules(m HomeModel, rules ...config.FolderRule) HomeModel {
 func entryLines(m HomeModel) []string {
 	var out []string
 	for line := range strings.SplitSeq(viewText(m.View()), "\n") {
-		// the entry the walk is on is marked; its text is the same
+		// the selected entry is marked; its text is the same
 		if line = strings.TrimPrefix(strings.TrimSpace(line), "❯ "); strings.HasPrefix(line, "✓") {
 			out = append(out, line)
 		}
 	}
 	return out
+}
+
+// shown is an entry's line as the tab draws it: rel, a folder under home with
+// "/", in this system's spelling, then the mode's cue.
+func shown(rel, cue string) string { return "✓ " + filepath.FromSlash(rel) + cue }
+
+// selectedLine is the view's line marked ❯, and how many are.
+func selectedLine(m HomeModel) (string, int) {
+	line, marks := "", 0
+	for l := range strings.SplitSeq(viewText(m.View()), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(l), "❯") {
+			line, marks = strings.TrimSpace(l), marks+1
+		}
+	}
+	return line, marks
 }
 
 // One folder, one entry: adding a folder copied as is again in Add mode turns
@@ -106,7 +121,7 @@ func TestHomeOneEntryPerFolder(t *testing.T) {
 
 	m, _ = press(t, m, typed("~/PhoneBackup"))
 	m, msgs := press(t, m, enter)
-	want := []string{"✓ ~/PhoneBackup", "✓ ~/trip"}
+	want := []string{shown("~/PhoneBackup", ""), shown("~/trip", "")}
 	if got := entryLines(m); !slices.Equal(got, want) {
 		t.Errorf("entries = %q, want %q", got, want)
 	}
@@ -118,10 +133,12 @@ func TestHomeOneEntryPerFolder(t *testing.T) {
 	}
 }
 
-// ↑/↓ walk every entry, newest first, then the recent folders, and ↓ past the
-// newest empties the line; a walked entry comes up in its own mode, and
-// ctrl+t then enter changes its mode where it stands.
-func TestHomeWalksAndEditsEveryEntry(t *testing.T) {
+// ↑ selects the newest entry in the list itself, one ❯ on screen and the
+// input left empty; ↑/↓ move the selection, past the oldest to the recent
+// folders (in the input) and past the newest back to the input. ctrl+x names
+// what it undoes; ctrl+t previews another mode in place, saved only by enter;
+// moving away, esc or typing drops the preview.
+func TestHomeSelectsEntriesInPlace(t *testing.T) {
 	// as the shell does, Check refuses a folder that is ignored
 	m, home := rulesHome(t, HomeConfig{Check: func(dir string) error {
 		if filepath.Base(dir) == "skip" {
@@ -135,48 +152,78 @@ func TestHomeWalksAndEditsEveryEntry(t *testing.T) {
 		config.FolderRule{Source: source(home, "skip")},
 	)
 	m = typeHome(m, "~/trip")
-	listed := []string{"✓ ~/walls → walls/", "✓ ~/skip ignored", "✓ ~/trip"}
+	listed := []string{shown("~/walls", " → walls/"), shown("~/skip", " ignored"), shown("~/trip", "")}
 
 	for _, step := range []struct {
-		key  tea.KeyMsg
-		want string
-		mode FolderMode
+		key             tea.KeyMsg
+		selected, input string // ~/<folder> marked ❯, and the input's text
+		ctrlX           string // the footer's ctrl+x
 	}{
-		{up, "~/trip", ModeAdd},
-		{up, "~/skip", ModeIgnore},
-		{up, "~/walls", ModeCopyAsIs},
-		{up, "~/older", ModeAdd},
-		{down, "~/walls", ModeCopyAsIs},
-		{down, "~/skip", ModeIgnore},
+		{up, "~/trip", "", "ctrl+x remove"},
+		{up, "~/skip", "", "ctrl+x stop ignoring"},
+		{up, "~/walls", "", "ctrl+x stop copying as is"},
+		{up, "", "~/older", ""},
+		{down, "~/walls", "", "ctrl+x stop copying as is"},
+		{down, "~/skip", "", "ctrl+x stop ignoring"},
 	} {
 		m, _ = press(t, m, step.key)
-		if m.ti.Value() != filepath.FromSlash(step.want) || m.mode != step.mode {
-			t.Fatalf("input %q mode %v, want %q mode %v", m.ti.Value(), m.mode, step.want, step.mode)
+		line, marks := selectedLine(m)
+		if marks != 1 {
+			t.Fatalf("%d lines marked ❯, want one:\n%s", marks, viewText(m.View()))
+		}
+		if m.ti.Value() != filepath.FromSlash(step.input) {
+			t.Fatalf("input %q, want %q", m.ti.Value(), step.input)
+		}
+		if step.selected != "" && !strings.Contains(line, "✓ "+filepath.FromSlash(step.selected)) {
+			t.Fatalf("selected %q, want %s", line, step.selected)
+		}
+		if v := viewText(m.View()); step.ctrlX != "" && !strings.Contains(v, step.ctrlX) {
+			t.Fatalf("footer lacks %q:\n%s", step.ctrlX, v)
 		}
 		if got := entryLines(m); !slices.Equal(got, listed) {
 			t.Fatalf("walking moved the entries: %q, want %q", got, listed)
 		}
 	}
 
-	m, _ = press(t, m, ctrlT) // ignore → add
-	m, msgs := press(t, m, enter)
-	if got, want := entryLines(m), []string{"✓ ~/walls → walls/", "✓ ~/skip", "✓ ~/trip"}; !slices.Equal(got, want) {
-		t.Errorf("after making ~/skip Add: entries %q, want %q", got, want)
+	m, msgs := press(t, m, ctrlT) // ~/skip: ignore → add, a preview
+	if got := entryLines(m); len(msgs) != 0 || got[1] != shown("~/skip", "") || !strings.Contains(viewText(m.View()), "enter save") {
+		t.Fatalf("ctrl+t: requests %+v, entries %q; want none, ~/skip shown as Add, and enter save:\n%s", msgs, got, viewText(m.View()))
+	}
+	m, msgs = press(t, m, down) // moving away drops it
+	if got := entryLines(m); len(msgs) != 0 || !slices.Equal(got, listed) {
+		t.Fatalf("after moving away: requests %+v, entries %q; want none, %q", msgs, got, listed)
+	}
+	m, _ = press(t, m, up)
+	m, _ = press(t, m, ctrlT)
+	m, msgs = press(t, m, enter)
+	if got, want := entryLines(m), []string{listed[0], shown("~/skip", ""), listed[2]}; !slices.Equal(got, want) {
+		t.Errorf("after saving ~/skip as Add: entries %q, want %q", got, want)
 	}
 	if got := ruleMsgs(msgs); !slices.Equal(got, []FolderRuleMsg{{Dir: filepath.Join(home, "skip"), Mode: ModeAdd}}) {
 		t.Errorf("rule requests = %+v, want its rule dropped", got)
 	}
+	if _, marks := selectedLine(m); m.sel >= 0 || m.mode != ModeAdd || marks != 1 {
+		t.Errorf("after enter: selection %d mode %v, %d ❯; want back on the input, in Add", m.sel, m.mode, marks)
+	}
+
 	m, _ = press(t, m, up)
-	m, _ = press(t, m, up) // ~/skip, now Add
-	m, _ = press(t, m, up) // ~/walls, copy as is
-	m, _ = press(t, m, ctrlT)
-	if m, _ = press(t, m, enter); m.mode != ModeAdd {
-		t.Errorf("after editing a walked entry: mode %v, want back to the mode the walk began in", m.mode)
+	if !m.Nested() {
+		t.Error("a selection is a sub-menu: esc closes it, never counts toward quitting")
+	}
+	m, _ = press(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	if m.sel >= 0 || m.Nested() {
+		t.Errorf("esc: selection %d; want back on the input", m.sel)
 	}
 	m, _ = press(t, m, up)
+	m, _ = press(t, m, typed("x"))
+	if m.sel >= 0 || m.ti.Value() != "x" {
+		t.Errorf("typing: selection %d input %q; want it typed into the input", m.sel, m.ti.Value())
+	}
+	m.ti.SetValue("")
+	m, _ = press(t, m, up)
 	m, _ = press(t, m, down)
-	if m.ti.Value() != "" || m.mode != ModeAdd {
-		t.Errorf("↓ past the newest: input %q mode %v, want an empty line in Add", m.ti.Value(), m.mode)
+	if m.sel >= 0 || m.ti.Value() != "" || m.mode != ModeAdd {
+		t.Errorf("↓ past the newest: selection %d input %q mode %v, want an empty line in Add", m.sel, m.ti.Value(), m.mode)
 	}
 }
 
@@ -226,7 +273,7 @@ func TestHomeModesAskForRules(t *testing.T) {
 
 	m, _ = press(t, m, typed("?"))
 	v := viewText(m.View())
-	for _, line := range []string{"Colours", "green", "add: sorted by date and place", "blue", "copy as is: its own top folder", "violet", "ignore: never scanned", "ctrl+t", "ctrl+x"} {
+	for _, line := range []string{"Colours", "green", "add: sorted by date and place", "blue", "copy as is: its own top folder", "violet", "ignore: never scanned", "select a folder", "ctrl+t", "ctrl+x"} {
 		if !strings.Contains(v, line) {
 			t.Errorf("? lacks %q:\n%s", line, v)
 		}
@@ -248,7 +295,7 @@ func TestHomeEntriesStayInPlace(t *testing.T) {
 
 	next, _ := m.Update(HomeRulesMsg{Rules: []config.FolderRule{walls, skip, trip}, Copied: trip.Source})
 	m = next.(HomeModel)
-	if got, want := entryLines(m), []string{"✓ ~/walls → walls/", "✓ ~/skip ignored", "✓ ~/trip → trip/", "✓ ~/more"}; !slices.Equal(got, want) {
+	if got, want := entryLines(m), []string{shown("~/walls", " → walls/"), shown("~/skip", " ignored"), shown("~/trip", " → trip/"), shown("~/more", "")}; !slices.Equal(got, want) {
 		t.Errorf("entries = %q, want %q", got, want)
 	}
 	_, msgs := press(t, m, enter)
@@ -257,13 +304,13 @@ func TestHomeEntriesStayInPlace(t *testing.T) {
 	}
 
 	m = withRules(m, skip) // trip's save failed, walls' rule went elsewhere
-	if got, want := entryLines(m), []string{"✓ ~/skip ignored", "✓ ~/trip", "✓ ~/more"}; !slices.Equal(got, want) {
+	if got, want := entryLines(m), []string{shown("~/skip", " ignored"), shown("~/trip", ""), shown("~/more", "")}; !slices.Equal(got, want) {
 		t.Errorf("after the shell's rules: entries %q, want %q", got, want)
 	}
 }
 
-// ctrl+x removes the entry the walk is on, whatever it is (a rule's through
-// the shell), or else the last one; a click on an entry walks to it.
+// ctrl+x removes the selected entry, whatever it is (a rule's through the
+// shell), or else the last one; a click on an entry selects it.
 func TestHomeRemovesAnyEntry(t *testing.T) {
 	m, home := rulesHome(t, HomeConfig{}, "walls", "skip", "trip")
 	m = withRules(m,
@@ -275,30 +322,31 @@ func TestHomeRemovesAnyEntry(t *testing.T) {
 	m, _ = press(t, m, up)
 	m, _ = press(t, m, up) // ~/skip
 	m, msgs := press(t, m, ctrlX)
-	if got, want := entryLines(m), []string{"✓ ~/walls → walls/", "✓ ~/trip"}; !slices.Equal(got, want) || m.ti.Value() != "" {
-		t.Errorf("ctrl+x on ~/skip: entries %q, input %q; want %q, empty", got, m.ti.Value(), want)
+	if got, want := entryLines(m), []string{shown("~/walls", " → walls/"), shown("~/trip", "")}; !slices.Equal(got, want) || m.sel >= 0 {
+		t.Errorf("ctrl+x on ~/skip: entries %q, selection %d; want %q, back on the input", got, m.sel, want)
 	}
-	if got := ruleMsgs(msgs); !slices.Equal(got, []FolderRuleMsg{{Dir: filepath.Join(home, "skip"), Mode: ModeAdd}}) {
+	if got := ruleMsgs(msgs); !slices.Equal(got, []FolderRuleMsg{{Dir: filepath.Join(home, "skip"), Mode: ModeAdd, Removed: true}}) {
 		t.Errorf("ctrl+x on a rule: requests %+v, want its rule dropped", got)
 	}
 
 	var keys []string
+	trip := shown("~/trip", "")
 	for _, target := range ClickTargets(m.View()) {
-		if strings.Contains(strings.Split(viewText(m.View()), "\n")[target.Row], "~/trip") {
+		if strings.Contains(strings.Split(viewText(m.View()), "\n")[target.Row], trip) {
 			keys = target.Keys
 		}
 	}
 	for _, k := range keys {
 		m, _ = press(t, m, KeyMsgFor(k))
 	}
-	if m.ti.Value() != filepath.Join("~", "trip") {
-		t.Fatalf("a click on ~/trip: input %q, want it walked to", m.ti.Value())
+	if line, _ := selectedLine(m); !strings.Contains(line, trip) {
+		t.Fatalf("a click on %s: selected %q, want it", trip, line)
 	}
-	if m, msgs = press(t, m, ctrlX); len(ruleMsgs(msgs)) != 0 || !slices.Equal(entryLines(m), []string{"✓ ~/walls → walls/"}) {
+	if m, msgs = press(t, m, ctrlX); len(ruleMsgs(msgs)) != 0 || !slices.Equal(entryLines(m), []string{shown("~/walls", " → walls/")}) {
 		t.Errorf("ctrl+x on an Add folder: requests %+v, entries %q; want none, only it gone", ruleMsgs(msgs), entryLines(m))
 	}
 	if m, msgs = press(t, m, ctrlX); len(m.entries) != 0 || len(ruleMsgs(msgs)) != 1 {
-		t.Errorf("ctrl+x with no walk: entries %+v, requests %+v; want the last one gone, its rule dropped", m.entries, ruleMsgs(msgs))
+		t.Errorf("ctrl+x with nothing selected: entries %+v, requests %+v; want the last one gone, its rule dropped", m.entries, ruleMsgs(msgs))
 	}
 }
 

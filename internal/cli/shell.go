@@ -697,8 +697,19 @@ func (m *shellModel) saveFolderRule(msg tui.FolderRuleMsg) tea.Cmd {
 		if err != nil {
 			source = path.ToSourcePath(msg.Dir) // gone since: its rule still goes
 		}
-		s.DropFolderRule(source)
 		receipt = shown(source) + " is sorted by date and place again."
+		if msg.Removed {
+			receipt = "Removed " + shown(source) + "."
+			for _, r := range s.FolderRules {
+				switch {
+				case r.Source == source && r.SendTo == "":
+					receipt = "Stopped ignoring " + shown(source) + "."
+				case r.Source == source:
+					receipt = "Stopped copying " + shown(source) + " as is."
+				}
+			}
+		}
+		s.DropFolderRule(source)
 	case tui.ModeIgnore:
 		rule, err := s.IgnoreFolder(paths, msg.Dir)
 		if err != nil {
