@@ -316,7 +316,7 @@ func TestHomeEntriesStayInPlace(t *testing.T) {
 }
 
 // ctrl+x removes the selected entry, whatever it is (a rule's through the
-// shell), or else the last one; a click on an entry selects it.
+// shell); a click on an entry selects it.
 func TestHomeRemovesAnyEntry(t *testing.T) {
 	m, home := rulesHome(t, HomeConfig{}, "walls", "skip", "trip")
 	m = withRules(m,
@@ -351,8 +351,25 @@ func TestHomeRemovesAnyEntry(t *testing.T) {
 	if m, msgs = press(t, m, ctrlX); len(ruleMsgs(msgs)) != 0 || !slices.Equal(entryLines(m), []string{shown("~/walls", " → walls/")}) {
 		t.Errorf("ctrl+x on an Add folder: requests %+v, entries %q; want none, only it gone", ruleMsgs(msgs), entryLines(m))
 	}
-	if m, msgs = press(t, m, ctrlX); len(m.entries) != 0 || len(ruleMsgs(msgs)) != 1 {
-		t.Errorf("ctrl+x with nothing selected: entries %+v, requests %+v; want the last one gone, its rule dropped", m.entries, ruleMsgs(msgs))
+}
+
+// ctrl+x with nothing selected removes the last folder added here in Add
+// mode, never a saved rule, and nothing while a path is being typed.
+func TestHomeCtrlXOnTheInputKeepsRules(t *testing.T) {
+	m, home := rulesHome(t, HomeConfig{}, "skip", "trip", "more")
+	m = withRules(m, config.FolderRule{Source: source(home, "skip")})
+	m = typeHome(m, "~/trip")
+	m, _ = press(t, m, typed("~/mo"))
+	if m, msgs := press(t, m, ctrlX); len(m.entries) != 2 || len(msgs) != 0 {
+		t.Errorf("ctrl+x while typing: entries %q, messages %v; want both kept", entryLines(m), msgs)
+	}
+	m.ti.SetValue("")
+	m, _ = press(t, m, ctrlX)
+	if got, want := entryLines(m), []string{shown("~/skip", " ignored")}; !slices.Equal(got, want) {
+		t.Errorf("ctrl+x: entries %q, want %q (the folder added here gone)", got, want)
+	}
+	if m, msgs := press(t, m, ctrlX); len(m.entries) != 1 || len(ruleMsgs(msgs)) != 0 {
+		t.Errorf("ctrl+x with only a saved rule listed: entries %q, requests %+v; want the rule kept", entryLines(m), ruleMsgs(msgs))
 	}
 }
 

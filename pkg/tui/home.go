@@ -224,7 +224,7 @@ var homeKeys = []KeyGroup{
 		{"enter", "add the folder typed, in the colour shown"},
 		{"tab", "complete the folder name"},
 		{"ctrl+t", "switch what adding does: add, copy as is, ignore"},
-		{"ctrl+x", "remove the last folder"},
+		{"ctrl+x", "remove the last folder added (rules stay)"},
 	}},
 	{"A folder in the list", []KeyLine{
 		{"↑ ↓", "on an empty line: select a folder, then recent ones"},
@@ -381,6 +381,9 @@ func (m HomeModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		case "ctrl+x":
+			if m.ti.Value() != "" {
+				return m, nil // a path being typed: nothing listed is meant
+			}
 			return m, m.remove()
 		case "up":
 			switch {
@@ -573,12 +576,15 @@ func (m HomeModel) keyOf(dir string) string {
 	return path.ToSourcePath(dir)
 }
 
-// remove takes the selected entry off the list, or else the last one; a
-// saved rule's is dropped through the shell.
+// remove takes the selected entry off the list, a saved rule's dropped
+// through the shell; with none selected, the last folder added here in Add
+// mode, never a rule.
 func (m *HomeModel) remove() tea.Cmd {
 	i := m.sel
-	if i < 0 {
-		i = len(m.entries) - 1
+	for j := len(m.entries) - 1; i < 0 && j >= 0; j-- {
+		if e := m.entries[j]; e.added && e.mode == ModeAdd {
+			i = j
+		}
 	}
 	if i < 0 {
 		return nil
