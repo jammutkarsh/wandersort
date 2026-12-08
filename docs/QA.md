@@ -38,6 +38,8 @@ Run the binary with `HOME` pointed at a scratch folder: `--output-path` becomes 
 9b.13. `[H]` one file in a copy-as-is folder and in a plain folder → it is planned once; the copy kept decides where it goes.
 9b.14. `[H]` `add` a copy-as-is folder again → its files still plan under `<its name>/`.
 9b.15. `[H]` two copy-as-is folders with the same name → they share one library folder, and clashing file names get `_2`.
+9b.16. `[H]` add a folder, then Ignore one of its subfolders → Add says "Ignoring <folder>: its files won't be scanned or copied."
+9b.17. `[H]` add a folder, Ignore one of its subfolders, then Copy → no file from the ignored subfolder lands in the library, and To copy left them out as soon as the folder was ignored.
 
 Settings and the plan are written together: a library never holds settings its plan was not built from. Use a library of a few thousand files so a re-plan lasts long enough to act during it; close the app before any `sqlite3` step (the app holds the database exclusively).
 

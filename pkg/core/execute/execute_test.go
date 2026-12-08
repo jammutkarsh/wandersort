@@ -23,6 +23,7 @@ import (
 	"github.com/jammutkarsh/wandersort/pkg/db"
 	"github.com/jammutkarsh/wandersort/pkg/db/dbtest"
 	"github.com/jammutkarsh/wandersort/pkg/logger"
+	wspath "github.com/jammutkarsh/wandersort/pkg/path"
 )
 
 // seedApproved writes srcContent to a real file under t.TempDir(), then rows
@@ -325,6 +326,59 @@ func TestPendingSidecarsAreCountedApartFromPhotos(t *testing.T) {
 	}
 	if files, _, _ := Pending(ctx, d); files != 2 {
 		t.Errorf("Pending = %d, want 2: the sidecar still copies", files)
+	}
+}
+
+// A folder ignored after its files were planned keeps them out of every copy,
+// and out of what a copy would do: they stay planned, untouched, until the
+// plan is next made.
+func TestRunLeavesOutIgnoredFolders(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.New(t)
+	out := libraryDir(t)
+	base, err := wspath.New().RealPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := func(id int64, folder, content string) {
+		dir := filepath.Join(base, folder)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		src := filepath.Join(dir, folder+".jpg")
+		if err := os.WriteFile(src, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		scanned := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC) // as SeedFile records
+		if err := os.Chtimes(src, scanned, scanned); err != nil {
+			t.Fatal(err)
+		}
+		dbtest.SeedFile(t, d, id, wspath.ToSourcePath(dir), filepath.Base(src), int64(len(content)))
+		dbtest.SeedEntry(t, d, id, wspath.ToSourcePath(src), "2024/"+filepath.Base(src))
+		dbtest.SeedHash(t, d, id, hashOf(content))
+	}
+	seed(1, "keep", "kept")
+	seed(2, "Screenshots", "ignored since")
+	settings := config.DefaultSettings()
+	if _, err := settings.IgnoreFolder(wspath.New(), filepath.Join(base, "Screenshots")); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SaveSettings(ctx, d, settings); err != nil {
+		t.Fatal(err)
+	}
+
+	if files, bytes, err := Pending(ctx, d); err != nil || files != 1 || bytes != int64(len("kept")) {
+		t.Errorf("Pending = %d files, %d bytes, %v; want only the file not ignored", files, bytes, err)
+	}
+	rep, err := Run(ctx, d, logger.NewNoopLogger(), out, Options{})
+	if err != nil || rep.Done != 1 || rep.Failed != 0 {
+		t.Fatalf("Run = %+v, %v; want the one file not ignored copied", rep, err)
+	}
+	if _, err := os.Stat(filepath.Join(out, "2024", "Screenshots.jpg")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a file in the ignored folder was copied into the library (%v)", err)
+	}
+	if status, _ := rowStatus(t, d, 2); status != statePending {
+		t.Errorf("the ignored file's row is %s, want it left pending for the next plan", status)
 	}
 }
 

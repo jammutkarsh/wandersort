@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	stdpath "path"
+	"strings"
 	"time"
 
 	"github.com/jmoiron/sqlx"
@@ -105,4 +106,23 @@ func ExecIn(ctx context.Context, tx *sqlx.Tx, query string, ids []int64) error {
 		}
 	}
 	return nil
+}
+
+// UnderAny is an SQL condition, with its arguments, matching a row whose
+// column (a folder in source-path form) is one of dirs or below one: a range
+// per folder (dir, dir+"/", dir+"0"), so it seeks and needs no LIKE escaping.
+// With no dirs it matches nothing.
+func UnderAny(column string, dirs []string) (string, []any) {
+	if len(dirs) == 0 {
+		return "0", nil
+	}
+	conds := make([]string, 0, len(dirs))
+	args := make([]any, 0, 3*len(dirs))
+	for _, d := range dirs {
+		// trimmed, or "/" becomes the range ["//", "/0"), which matches nothing
+		d = strings.TrimSuffix(d, "/")
+		conds = append(conds, fmt.Sprintf("(%[1]s = ? OR (%[1]s >= ? AND %[1]s < ?))", column))
+		args = append(args, d, d+"/", d+string(rune('/'+1)))
+	}
+	return "(" + strings.Join(conds, " OR ") + ")", args
 }

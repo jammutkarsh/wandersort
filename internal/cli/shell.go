@@ -715,7 +715,7 @@ func (m *shellModel) saveFolderRule(msg tui.FolderRuleMsg) tea.Cmd {
 		if err != nil {
 			return m.forward(tabScan, tui.HomeErrMsg{Err: err})
 		}
-		receipt = "Ignoring " + shown(rule.Source) + ": no scan reads it."
+		receipt = "Ignoring " + shown(rule.Source) + ": its files won't be scanned or copied."
 	default:
 		rule, err := vfs.CopyAsIs(&s, paths, msg.Dir)
 		if err != nil {

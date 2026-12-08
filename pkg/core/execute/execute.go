@@ -81,8 +81,13 @@ func (e *NotEnoughSpaceError) Error() string {
 
 // Pending counts every planned file not yet in the library, and their total
 // size: what a transfer started now would copy, since it retries earlier
-// failures too. Review edits never change sizes.
+// failures too, and leaves out the folders the library ignores. Review edits
+// never change sizes.
 func Pending(ctx context.Context, database *db.DB) (files int, bytes int64, err error) {
+	ignored, args, err := ignoredFolders(ctx, database)
+	if err != nil {
+		return 0, 0, err
+	}
 	var n struct {
 		Files int   `db:"files"`
 		Bytes int64 `db:"bytes"`
@@ -90,7 +95,7 @@ func Pending(ctx context.Context, database *db.DB) (files int, bytes int64, err 
 	if err := database.SQL.GetContext(ctx, &n,
 		`SELECT count(*) AS files, COALESCE(SUM(fr.file_size), 0) AS bytes
 		FROM virtual_fs_entries ve JOIN file_registry fr ON fr.id = ve.file_id
-		WHERE fr.placed = 0`); err != nil {
+		WHERE fr.placed = 0 AND NOT `+ignored, args...); err != nil {
 		return 0, 0, fmt.Errorf("count pending files: %w", err)
 	}
 	return n.Files, n.Bytes, nil
@@ -98,15 +103,33 @@ func Pending(ctx context.Context, database *db.DB) (files int, bytes int64, err 
 
 // PendingSidecars counts the planned, not yet placed files that are edit
 // sidecars (Photos' .AAE and the like): they travel with a photo, so they are
-// part of Pending but not of "how many photos".
+// part of Pending but not of "how many photos". Like Pending, it leaves out
+// the folders the library ignores.
 func PendingSidecars(ctx context.Context, database *db.DB) (int, error) {
+	ignored, args, err := ignoredFolders(ctx, database)
+	if err != nil {
+		return 0, err
+	}
 	var n int
 	if err := database.SQL.GetContext(ctx, &n,
 		`SELECT count(*) FROM virtual_fs_entries ve JOIN file_registry fr ON fr.id = ve.file_id
-		WHERE fr.placed = 0 AND fr.media_type = ?`, classifier.MediaTypeSidecar); err != nil {
+		WHERE fr.placed = 0 AND fr.media_type = ? AND NOT `+ignored,
+		append([]any{classifier.MediaTypeSidecar}, args...)...); err != nil {
 		return 0, fmt.Errorf("count pending sidecars: %w", err)
 	}
 	return n, nil
+}
+
+// ignoredFolders is the SQL condition, with its arguments, matching the files
+// under a folder the library ignores now. The plan keeps them until it is
+// next made, but no copy brings them in.
+func ignoredFolders(ctx context.Context, database *db.DB) (string, []any, error) {
+	settings, err := config.LoadSettings(ctx, database)
+	if err != nil {
+		return "", nil, err
+	}
+	where, args := db.UnderAny("fr.file_dir", settings.IgnoredFolders())
+	return where, args, nil
 }
 
 // LeftBehind lists, as source paths, every scanned file no transfer will bring
@@ -162,14 +185,15 @@ func (r pendingRow) scanned() scanned {
 	return scanned{hash: r.FileSHA256, size: r.Size}
 }
 
-func loadPending(ctx context.Context, q sqlx.QueryerContext) ([]pendingRow, error) {
+// loadPending reads the rows a run places, but those ignored matches (see ignoredFolders).
+func loadPending(ctx context.Context, q sqlx.QueryerContext, ignored string, args []any) ([]pendingRow, error) {
 	var rows []pendingRow
 	if err := sqlx.SelectContext(ctx, q, &rows,
 		`SELECT ve.id, ve.file_id, ve.source_path, ve.target_path, COALESCE(fm.file_sha256, '') AS file_sha256,
 			fr.file_size
 		FROM virtual_fs_entries ve JOIN file_registry fr ON fr.id = ve.file_id
 		LEFT JOIN file_metadata fm ON fm.file_id = ve.file_id
-		WHERE `+db.PendingTransfer("ve.file_id")+` ORDER BY ve.id`); err != nil {
+		WHERE `+db.PendingTransfer("ve.file_id")+` AND NOT `+ignored+` ORDER BY ve.id`, args...); err != nil {
 		return nil, fmt.Errorf("load pending entries: %w", err)
 	}
 	return rows, nil
@@ -179,6 +203,11 @@ func loadPending(ctx context.Context, q sqlx.QueryerContext) ([]pendingRow, erro
 // again, space check (a refusal changes nothing else), apply the draft, read
 // the pending rows. A dry run does all of it in a rolled-back transaction.
 func prepare(ctx context.Context, database *db.DB, outputDir string, o Options) ([]pendingRow, error) {
+	// read first: a dry run's transaction holds the one connection
+	ignored, args, err := ignoredFolders(ctx, database)
+	if err != nil {
+		return nil, err
+	}
 	if o.DryRun {
 		var rows []pendingRow
 		err := vfs.PreviewDraft(ctx, database, outputDir, func(ctx context.Context, tx *sqlx.Tx) error {
@@ -186,7 +215,7 @@ func prepare(ctx context.Context, database *db.DB, outputDir string, o Options) 
 				return err
 			}
 			var err error
-			rows, err = loadPending(ctx, tx)
+			rows, err = loadPending(ctx, tx, ignored, args)
 			return err
 		})
 		return rows, err
@@ -211,7 +240,7 @@ func prepare(ctx context.Context, database *db.DB, outputDir string, o Options) 
 	if o.OnApplied != nil {
 		o.OnApplied()
 	}
-	return loadPending(ctx, database.SQL)
+	return loadPending(ctx, database.SQL, ignored, args)
 }
 
 // CheckFits reports *NotEnoughSpaceError when the output volume can't hold
