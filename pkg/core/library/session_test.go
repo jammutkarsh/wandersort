@@ -236,6 +236,134 @@ func TestSaveSettingsRefusesARuleWithoutAFullPath(t *testing.T) {
 	}
 }
 
+// gatedPlaces is a places func that says when it is asked, then waits for
+// release: a save asked for is then not yet holding the library.
+func gatedPlaces() (places func(context.Context) (*location.Resolver, error), asked <-chan struct{}, release func()) {
+	ask, free := make(chan struct{}, 1), make(chan struct{})
+	var once sync.Once
+	return func(context.Context) (*location.Resolver, error) {
+		ask <- struct{}{}
+		<-free
+		return nil, nil
+	}, ask, func() { once.Do(func() { close(free) }) }
+}
+
+// ignoring is the settings change that ignores dir.
+func ignoring(dir string) func(*config.Settings) error {
+	return func(s *config.Settings) error {
+		_, err := s.IgnoreFolder(path.New(), dir)
+		return err
+	}
+}
+
+// A settings change asked for one library never lands in another: a switch
+// made before it is saved, before it is asked for or while it waits, refuses it.
+func TestUpdateSettingsStaysWithItsLibrary(t *testing.T) {
+	ctx := context.Background()
+	for _, meanwhile := range []bool{false, true} {
+		s := testSession(t)
+		if err := s.Open(ctx); err != nil {
+			t.Fatal(err)
+		}
+		asked, other, skip := s.OutputDir(), filepath.Join(t.TempDir(), "other"), t.TempDir()
+		var err error
+		if meanwhile {
+			places, waiting, release := gatedPlaces()
+			saved := make(chan error, 1)
+			go func() { saved <- s.UpdateSettings(ctx, asked, ignoring(skip), places) }()
+			<-waiting
+			switchErr := s.Switch(ctx, other)
+			release()
+			if err = <-saved; switchErr != nil {
+				t.Fatal(switchErr)
+			}
+		} else {
+			if err := s.Switch(ctx, other); err != nil {
+				t.Fatal(err)
+			}
+			err = s.UpdateSettings(ctx, asked, ignoring(skip), noPlaces)
+		}
+		if !errors.Is(err, ErrLibraryChanged) {
+			t.Errorf("switched while it waited %v: UpdateSettings = %v, want ErrLibraryChanged", meanwhile, err)
+		}
+		onDisk, err := config.LoadSettings(ctx, s.DB())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(onDisk.FolderRules)+len(s.Settings().FolderRules) > 0 {
+			t.Errorf("switched while it waited %v: the change for %s landed in %s", meanwhile, asked, s.OutputDir())
+		}
+	}
+}
+
+// Two changes asked for at once both land: each is made to the settings as
+// they are once its save holds the library, not as they were when asked for.
+func TestUpdateSettingsKeepsAChangeMadeMeanwhile(t *testing.T) {
+	ctx := context.Background()
+	s := testSession(t)
+	if err := s.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	first, second := t.TempDir(), t.TempDir()
+	places, waiting, release := gatedPlaces()
+	defer release()
+	saved := make(chan error, 1)
+	go func() { saved <- s.UpdateSettings(ctx, s.OutputDir(), ignoring(first), places) }()
+	<-waiting
+	if err := s.UpdateSettings(ctx, s.OutputDir(), ignoring(second), noPlaces); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if err := <-saved; err != nil {
+		t.Fatal(err)
+	}
+	onDisk, err := config.LoadSettings(ctx, s.DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(onDisk.IgnoredFolders()) != 2 || len(s.Settings().IgnoredFolders()) != 2 {
+		t.Errorf("ignored in the library %v, in the session %v; want both folders", onDisk.IgnoredFolders(), s.Settings().IgnoredFolders())
+	}
+}
+
+// A front end asks before a save that re-plans while Organise edits wait:
+// never for a change to ignored folders alone, nor with no edits waiting.
+func TestReplansOverEdits(t *testing.T) {
+	s := testSession(t)
+	if err := s.Open(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	walls := filepath.Join(t.TempDir(), "walls")
+	if err := os.Mkdir(walls, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	copyAsIs := func(st *config.Settings) error {
+		_, err := vfs.CopyAsIs(st, path.New(), walls)
+		return err
+	}
+	ask := func(edit func(*config.Settings) error) bool {
+		t.Helper()
+		got, err := s.ReplansOverEdits(edit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if ask(copyAsIs) {
+		t.Error("no edits wait, yet it would ask")
+	}
+	draft := filepath.Join(s.OutputDir(), vfs.DraftFileName)
+	if err := os.WriteFile(draft, []byte(`{"seq":1,"op":"drop"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !ask(copyAsIs) {
+		t.Error("a copy-as-is folder re-plans over the edits waiting, yet it wouldn't ask")
+	}
+	if ask(ignoring(t.TempDir())) {
+		t.Error("ignoring a folder re-plans nothing, yet it would ask")
+	}
+}
+
 // A new folder starts an empty library with the same settings; an organised one opens with its own.
 func TestSwitch(t *testing.T) {
 	ctx := context.Background()

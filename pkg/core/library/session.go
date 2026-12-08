@@ -222,7 +222,7 @@ func (s *Session) closeLibrary(d *db.DB, l *lock.Lock) {
 
 // ErrReplanning refuses changing the settings or the library while a plan
 // rewrite, which reads both, is waiting or running.
-var ErrReplanning = errors.New("still re-planning with the new settings; try again in a moment")
+var ErrReplanning = errors.New("still saving the new settings; try again in a moment")
 
 // ErrLibraryChanged refuses a settings save whose library was switched away
 // while the save waited: the settings were chosen for the other one.
@@ -263,25 +263,38 @@ func (e *BusyError) Unwrap() error { return ErrBusy }
 // transaction, so the library never holds settings its plan was not built
 // from: a save that fails or is cancelled leaves the library and Settings as
 // they were. A change to ignored folders alone shapes the next scan, not the
-// plan, so it is written without re-planning and the review's edits stay. It waits for work running on the library, may take minutes on a
-// large one, and meanwhile refuses other saves and switches (ErrReplanning).
-// A scan or copy running refuses it (ErrBusy). places opens the location
-// database the plan names places from; it is waited for before the library is
-// held, so a download never keeps other work off the library.
+// plan, so it is written without re-planning and the review's edits stay. It
+// waits for work running on the library, may take minutes on a large one,
+// and meanwhile refuses other saves and switches (ErrReplanning). A scan or
+// copy running refuses it (ErrBusy). places opens the location database the
+// plan names places from; it is waited for before the library is held, so a
+// download never keeps other work off the library.
 func (s *Session) SaveSettings(ctx context.Context, settings config.Settings, places func(context.Context) (*location.Resolver, error)) error {
+	return s.UpdateSettings(ctx, s.OutputDir(), func(current *config.Settings) error {
+		*current = copySettings(settings)
+		return nil
+	}, places)
+}
+
+// UpdateSettings is SaveSettings for a change to part of the settings: edit
+// changes the settings of the library in dir as they are once the save holds
+// the library, so a front end never writes back a copy it read earlier. Two
+// changes asked for at once both land, and one asked for a library switched
+// away from is refused (ErrLibraryChanged). An edit that fails changes nothing.
+func (s *Session) UpdateSettings(ctx context.Context, dir string, edit func(*config.Settings) error, places func(context.Context) (*location.Resolver, error)) error {
 	ctx, cancel := s.bound(ctx)
 	defer cancel()
 	if s.Work.Rewriting() {
 		return ErrReplanning
 	}
-	if s.DB() != nil && settings.Equal(s.Settings()) {
-		return nil // nothing changed: the plan and its review edits stay
+	// a change that changes nothing throws no plan or review edit away
+	early := s.Settings()
+	if s.DB() != nil && s.OutputDir() == dir {
+		changed := copySettings(early)
+		if err := edit(&changed); err != nil || changed.Equal(early) {
+			return err
+		}
 	}
-	// the plan's save checks too (vfs.Propose); a settings-only one has only this
-	if err := settings.CheckRuleFolders(); err != nil {
-		return err
-	}
-	dir := s.OutputDir() // the library these settings were chosen for
 	resolver, err := places(ctx)
 	if err != nil {
 		return fmt.Errorf("location database: %w", err)
@@ -295,20 +308,30 @@ func (s *Session) SaveSettings(ctx context.Context, settings config.Settings, pl
 		return err
 	}
 	defer done()
-	// a switch may have taken the library while this waited
+	// switched away from before this was asked for, or while it waited
 	if s.OutputDir() != dir {
 		return ErrLibraryChanged
 	}
 	if err := s.Open(ctx); err != nil {
 		return err
 	}
-	if settings.Equal(s.Settings()) {
+	// read while held: no other save lands between this and the write
+	before := s.Settings()
+	settings := copySettings(before)
+	if err := edit(&settings); err != nil {
+		return err
+	}
+	if settings.Equal(before) {
 		return nil
+	}
+	// the plan's save checks too (vfs.Propose); a settings-only one has only this
+	if err := settings.CheckRuleFolders(); err != nil {
+		return err
 	}
 	// the library can't be switched or closed while this holds it
 	cfg := s.Configuration()
-	cfg.Settings = copySettings(settings)
-	if settings.SamePlan(s.Settings()) {
+	cfg.Settings = settings
+	if settings.SamePlan(before) {
 		if err := config.SaveSettings(ctx, s.DB(), cfg.Settings); err != nil {
 			return err
 		}
@@ -322,6 +345,22 @@ func (s *Session) SaveSettings(ctx context.Context, settings config.Settings, pl
 	s.cfg.Settings = cfg.Settings
 	s.mu.Unlock()
 	return nil
+}
+
+// ReplansOverEdits reports whether saving edit now would re-plan while
+// Organise edits wait, so they would be lost: what a front end asks about
+// before it saves. An edit that fails says why.
+func (s *Session) ReplansOverEdits(edit func(*config.Settings) error) (bool, error) {
+	before := s.Settings()
+	after := copySettings(before)
+	if err := edit(&after); err != nil {
+		return false, err
+	}
+	if after.SamePlan(before) {
+		return false, nil
+	}
+	n, err := vfs.CountEdits(s.OutputDir())
+	return err != nil || n > 0, nil // unreadable counts as edits, as State does
 }
 
 // Switch makes dir the session's library. A library there opens with its own
