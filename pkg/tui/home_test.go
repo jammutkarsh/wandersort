@@ -166,8 +166,8 @@ func TestHome(t *testing.T) {
 			}
 
 			press(tea.KeyUp)
-			if m.ti.Value() != "" || m.sel != 0 || len(m.Folders()) != 1 {
-				t.Fatalf("↑: input %q, selection %d, list %v; want the added folder selected and still listed", m.ti.Value(), m.sel, m.Folders())
+			if m.ti.Value() != "" || m.sel == "" || len(m.Folders()) != 1 {
+				t.Fatalf("↑: input %q, selection %q, list %v; want the added folder selected and still listed", m.ti.Value(), m.sel, m.Folders())
 			}
 			press(tea.KeyUp)
 			if m.ti.Value() != scanned || len(m.Folders()) != 1 || m.Folders()[0] != added {

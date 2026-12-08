@@ -186,14 +186,16 @@ type HomeModel struct {
 	walk       []walkStep
 	ti         textinput.Model
 	lib        HomeLibraryMsg
-	suggCursor int        // ↑/↓-picked completion; -1 = none picked
-	histIdx    int        // walk entry in the input; -1 = not walking
-	sel        int        // the entry selected; -1 = none, the input has the cursor
-	preview    FolderMode // the mode the selected entry shows; enter saves it
-	shown      int        // which err/note is up, so only its own timer clears it
-	w, h       int
-	mode       FolderMode // what enter, a drop and ctrl+o add as
-	walkFrom   FolderMode // the mode the walk began in
+	suggCursor int // ↑/↓-picked completion; -1 = none picked
+	histIdx    int // walk entry in the input; -1 = not walking
+	// sel is the key of the entry selected, "" for none (the input has the
+	// cursor): a folder, so entries leaving the list never move it to another
+	sel      string
+	preview  FolderMode // the mode the selected entry shows; enter saves it
+	shown    int        // which err/note is up, so only its own timer clears it
+	w, h     int
+	mode     FolderMode // what enter, a drop and ctrl+o add as
+	walkFrom FolderMode // the mode the walk began in
 
 	showKeys bool // the ? overlay is up
 	picking  bool // the folder window is open; one at a time
@@ -208,11 +210,11 @@ type homeEntry struct {
 	added  bool // added in this session, so it stays listed without a rule
 }
 
-// walkStep is one stop of the ↑/↓ walk: an entry, or a folder scanned before
-// (entry -1).
+// walkStep is one stop of the ↑/↓ walk: an entry (its key), or a folder
+// scanned before (key "").
 type walkStep struct {
-	dir   string
-	entry int
+	dir string
+	key string
 }
 
 // homeKeys is the Add tab's full key list, behind ?. In two columns the first
@@ -254,7 +256,7 @@ func NewHomeModel(cfg HomeConfig) HomeModel {
 	paths := path.New()
 	ti := textinput.New()
 	ti.Focus()
-	m := HomeModel{cfg: cfg, ti: ti, paths: paths, suggCursor: -1, histIdx: -1, sel: -1}
+	m := HomeModel{cfg: cfg, ti: ti, paths: paths, suggCursor: -1, histIdx: -1}
 	m.setRules(cfg.Rules)
 	m.setMode(ModeAdd)
 	m.refresh()
@@ -281,7 +283,7 @@ func (m HomeModel) Busy() bool { return false }
 
 // Nested reports a question, the key list or a selected folder up: esc closes
 // it.
-func (m HomeModel) Nested() bool { return m.ask != nil || m.showKeys || m.sel >= 0 }
+func (m HomeModel) Nested() bool { return m.ask != nil || m.showKeys || m.sel != "" }
 
 func (m HomeModel) Init() tea.Cmd { return textinput.Blink }
 
@@ -336,7 +338,7 @@ func (m HomeModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.showKeys = false
 			return m, nil
 		}
-		if m.sel >= 0 {
+		if m.sel != "" {
 			if next, cmd, done := m.selectedKey(msg); done {
 				return next, cmd
 			}
@@ -439,7 +441,7 @@ func (m *HomeModel) walkHistory(step int) {
 	if m.histIdx < 0 {
 		m.walk, m.walkFrom = m.walkSteps(), m.mode
 	}
-	m.sel = -1
+	m.sel = ""
 	i := min(m.histIdx+step, len(m.walk)-1)
 	if i < 0 {
 		m.ti.SetValue("")
@@ -447,8 +449,8 @@ func (m *HomeModel) walkHistory(step int) {
 		m.refresh()
 		return
 	}
-	if st := m.walk[i]; st.entry >= 0 {
-		m.sel, m.preview = st.entry, m.entries[st.entry].mode
+	if st := m.walk[i]; st.key != "" {
+		m.sel, m.preview = st.key, m.entries[m.index(st.key)].mode
 		m.ti.SetValue("")
 	} else {
 		m.setMode(m.walkFrom)
@@ -485,9 +487,14 @@ func (m HomeModel) selectedKey(k tea.KeyMsg) (next HomeModel, cmd tea.Cmd, done 
 	return m, cmd, true
 }
 
+// index is the place in the list of the entry keyed key, -1 for none.
+func (m HomeModel) index(key string) int {
+	return slices.IndexFunc(m.entries, func(e homeEntry) bool { return e.key == key })
+}
+
 // unselect puts the cursor back on the input, dropping any preview.
 func (m *HomeModel) unselect() {
-	m.sel = -1
+	m.sel = ""
 	m.setMode(m.walkFrom)
 	m.refresh()
 }
@@ -495,7 +502,7 @@ func (m *HomeModel) unselect() {
 // saveSelected saves the mode the selected folder shows, if it changed: an
 // Add folder is listed here at once, a rule goes to the shell.
 func (m *HomeModel) saveSelected() tea.Cmd {
-	i, mode := m.sel, m.preview
+	i, mode := m.index(m.sel), m.preview
 	m.unselect()
 	e := m.entries[i]
 	if mode == e.mode {
@@ -516,11 +523,11 @@ func (m *HomeModel) saveSelected() tea.Cmd {
 func (m HomeModel) walkSteps() []walkStep {
 	steps := make([]walkStep, 0, len(m.entries)+len(m.cfg.History))
 	for i := len(m.entries) - 1; i >= 0; i-- {
-		steps = append(steps, walkStep{dir: m.entries[i].dir, entry: i})
+		steps = append(steps, walkStep{dir: m.entries[i].dir, key: m.entries[i].key})
 	}
 	for _, d := range m.cfg.History {
 		if !slices.ContainsFunc(m.entries, func(e homeEntry) bool { return e.dir == d || e.key == path.ToSourcePath(d) }) {
-			steps = append(steps, walkStep{dir: d, entry: -1})
+			steps = append(steps, walkStep{dir: d})
 		}
 	}
 	return steps
@@ -555,8 +562,14 @@ func (m *HomeModel) setRules(rules []config.FolderRule) {
 		}
 	}
 	m.entries = entries
-	if m.sel >= len(m.entries) {
-		m.unselect()
+	// a walk keeps its place by folder; one whose stop left the list ends,
+	// a selection and its preview with it
+	if m.histIdx >= 0 {
+		at := m.walk[m.histIdx]
+		m.walk = m.walkSteps()
+		if m.histIdx = slices.Index(m.walk, at); m.histIdx < 0 {
+			m.unselect()
+		}
 	}
 }
 
@@ -580,7 +593,7 @@ func (m HomeModel) keyOf(dir string) string {
 // through the shell; with none selected, the last folder added here in Add
 // mode, never a rule.
 func (m *HomeModel) remove() tea.Cmd {
-	i := m.sel
+	i := m.index(m.sel)
 	for j := len(m.entries) - 1; i < 0 && j >= 0; j-- {
 		if e := m.entries[j]; e.added && e.mode == ModeAdd {
 			i = j
@@ -590,7 +603,7 @@ func (m *HomeModel) remove() tea.Cmd {
 		return nil
 	}
 	e := m.entries[i]
-	if m.sel >= 0 {
+	if m.sel != "" {
 		m.unselect()
 	}
 	m.entries = slices.Delete(slices.Clone(m.entries), i, i+1)
@@ -763,8 +776,8 @@ func (m HomeModel) View() string {
 	}
 	b.WriteString(row(Text.Bold(true).Render(title), "", m.w))
 	b.WriteString("\n\n")
-	for i, e := range m.entries {
-		b.WriteString(row(m.clickToLift(m.entryLine(i, e), i), "", m.w))
+	for _, e := range m.entries {
+		b.WriteString(row(m.clickToLift(m.entryLine(e), e.key), "", m.w))
 		b.WriteString("\n")
 	}
 	b.WriteString(m.inputView())
@@ -779,9 +792,9 @@ func (m HomeModel) View() string {
 // entryLine is one listed folder in its mode's colour, with a word for the
 // mode too, so it doesn't rest on colour alone. The selected one is marked
 // and highlighted in the mode it shows, a preview included.
-func (m HomeModel) entryLine(i int, e homeEntry) string {
+func (m HomeModel) entryLine(e homeEntry) string {
 	mode := e.mode
-	if i == m.sel {
+	if e.key == m.sel {
 		mode = m.preview
 	}
 	style := modeStyle(mode)
@@ -792,7 +805,7 @@ func (m HomeModel) entryLine(i int, e homeEntry) string {
 	case mode == ModeIgnore:
 		cue = " ignored"
 	}
-	if i == m.sel {
+	if e.key == m.sel {
 		return style.Bold(true).Render("❯ ") + style.Bold(true).Reverse(true).Render("✓ "+folder+cue)
 	}
 	line := style.Bold(true).Render("✓ ") + style.Render(folder)
@@ -804,7 +817,7 @@ func (m HomeModel) entryLine(i int, e homeEntry) string {
 
 // clickToLift makes an entry's line select it on a click, as ↑/↓ would; not
 // while a path is being typed.
-func (m HomeModel) clickToLift(line string, entry int) string {
+func (m HomeModel) clickToLift(line, key string) string {
 	walk, at := m.walk, m.histIdx
 	if at < 0 && m.ti.Value() != "" {
 		return line
@@ -812,8 +825,8 @@ func (m HomeModel) clickToLift(line string, entry int) string {
 	if at < 0 {
 		walk = m.walkSteps()
 	}
-	i := slices.IndexFunc(walk, func(s walkStep) bool { return s.entry == entry })
-	if i < 0 || m.sel == entry {
+	i := slices.IndexFunc(walk, func(s walkStep) bool { return s.key == key })
+	if i < 0 || m.sel == key {
 		return line
 	}
 	key, n := "up", i-at
@@ -826,7 +839,7 @@ func (m HomeModel) clickToLift(line string, entry int) string {
 // inputView is the folder input and the completions under it; with a folder
 // selected it is an empty row, so one cursor shows.
 func (m HomeModel) inputView() string {
-	if m.sel >= 0 {
+	if m.sel != "" {
 		return "\n"
 	}
 	var b strings.Builder
@@ -888,7 +901,7 @@ func (m HomeModel) footer() string {
 		b.WriteString("\n")
 	}
 	var hints []string
-	if m.sel >= 0 {
+	if m.sel != "" {
 		b.WriteString(Footer(strings.Join(m.selectedHints(), "   "), m.w))
 		return b.String()
 	}
@@ -922,14 +935,15 @@ func (m HomeModel) footer() string {
 // ctrl+t names the mode it previews next, ctrl+x what removing it undoes.
 func (m HomeModel) selectedHints() []string {
 	var hints []string
-	if m.preview != m.entries[m.sel].mode {
+	e := m.entries[m.index(m.sel)]
+	if m.preview != e.mode {
 		hints = append(hints, KeyHint("enter", "save"))
 	}
 	hints = append(hints,
 		KeyHint("ctrl+t", modeNames[(m.preview+1)%FolderMode(len(modeNames))]),
-		KeyHint("ctrl+x", removeWords[m.entries[m.sel].mode]),
+		KeyHint("ctrl+x", removeWords[e.mode]),
 	)
-	if m.preview == m.entries[m.sel].mode {
+	if m.preview == e.mode {
 		hints = append(hints, KeyHint("↑↓", "select a folder"))
 	}
 	return append(hints, KeyHint("esc", "cancel"), MoreKeys())

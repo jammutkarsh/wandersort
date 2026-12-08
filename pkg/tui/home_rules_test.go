@@ -207,8 +207,8 @@ func TestHomeSelectsEntriesInPlace(t *testing.T) {
 	if got := ruleMsgs(msgs); !reflect.DeepEqual(got, []FolderRuleMsg{{Dirs: []string{filepath.Join(home, "skip")}, Mode: ModeAdd}}) {
 		t.Errorf("rule requests = %+v, want its rule dropped", got)
 	}
-	if _, marks := selectedLine(m); m.sel >= 0 || m.mode != ModeAdd || marks != 1 {
-		t.Errorf("after enter: selection %d mode %v, %d ❯; want back on the input, in Add", m.sel, m.mode, marks)
+	if _, marks := selectedLine(m); m.sel != "" || m.mode != ModeAdd || marks != 1 {
+		t.Errorf("after enter: selection %q mode %v, %d ❯; want back on the input, in Add", m.sel, m.mode, marks)
 	}
 
 	m, _ = press(t, m, up)
@@ -216,19 +216,19 @@ func TestHomeSelectsEntriesInPlace(t *testing.T) {
 		t.Error("a selection is a sub-menu: esc closes it, never counts toward quitting")
 	}
 	m, _ = press(t, m, tea.KeyMsg{Type: tea.KeyEsc})
-	if m.sel >= 0 || m.Nested() {
-		t.Errorf("esc: selection %d; want back on the input", m.sel)
+	if m.sel != "" || m.Nested() {
+		t.Errorf("esc: selection %q; want back on the input", m.sel)
 	}
 	m, _ = press(t, m, up)
 	m, _ = press(t, m, typed("x"))
-	if m.sel >= 0 || m.ti.Value() != "x" {
-		t.Errorf("typing: selection %d input %q; want it typed into the input", m.sel, m.ti.Value())
+	if m.sel != "" || m.ti.Value() != "x" {
+		t.Errorf("typing: selection %q input %q; want it typed into the input", m.sel, m.ti.Value())
 	}
 	m.ti.SetValue("")
 	m, _ = press(t, m, up)
 	m, _ = press(t, m, down)
-	if m.sel >= 0 || m.ti.Value() != "" || m.mode != ModeAdd {
-		t.Errorf("↓ past the newest: selection %d input %q mode %v, want an empty line in Add", m.sel, m.ti.Value(), m.mode)
+	if m.sel != "" || m.ti.Value() != "" || m.mode != ModeAdd {
+		t.Errorf("↓ past the newest: selection %q input %q mode %v, want an empty line in Add", m.sel, m.ti.Value(), m.mode)
 	}
 }
 
@@ -328,8 +328,8 @@ func TestHomeRemovesAnyEntry(t *testing.T) {
 	m, _ = press(t, m, up)
 	m, _ = press(t, m, up) // ~/skip
 	m, msgs := press(t, m, ctrlX)
-	if got, want := entryLines(m), []string{shown("~/walls", " → walls/"), shown("~/trip", "")}; !slices.Equal(got, want) || m.sel >= 0 {
-		t.Errorf("ctrl+x on ~/skip: entries %q, selection %d; want %q, back on the input", got, m.sel, want)
+	if got, want := entryLines(m), []string{shown("~/walls", " → walls/"), shown("~/trip", "")}; !slices.Equal(got, want) || m.sel != "" {
+		t.Errorf("ctrl+x on ~/skip: entries %q, selection %q; want %q, back on the input", got, m.sel, want)
 	}
 	if got := ruleMsgs(msgs); !reflect.DeepEqual(got, []FolderRuleMsg{{Dirs: []string{filepath.Join(home, "skip")}, Mode: ModeAdd, Removed: true}}) {
 		t.Errorf("ctrl+x on a rule: requests %+v, want its rule dropped", got)
@@ -415,5 +415,37 @@ func TestHomeSavesFoldersDroppedTogetherOnce(t *testing.T) {
 	want := []FolderRuleMsg{{Dirs: []string{a, b}, Mode: ModeIgnore}}
 	if got := ruleMsgs(msgs); !reflect.DeepEqual(got, want) {
 		t.Errorf("dropping two folders to ignore asked for %+v, want %+v", got, want)
+	}
+}
+
+// The selection is a folder, not a place in the list: rules sent again
+// without an unplugged drive's entries leave it on the folder selected, so
+// enter saves the preview on it; once its own entry is gone it ends, preview
+// and all.
+func TestHomeSelectionFollowsItsFolder(t *testing.T) {
+	m, home := rulesHome(t, HomeConfig{}, "walls", "skip", "trip")
+	walls := config.FolderRule{Source: source(home, "walls"), SendTo: "walls"}
+	skip := config.FolderRule{Source: source(home, "skip")}
+	m = withRules(m, walls, skip)
+	m = typeHome(m, "~/trip")
+	m, _ = press(t, m, up)
+	m, _ = press(t, m, up)    // ~/skip
+	m, _ = press(t, m, ctrlT) // preview Add
+
+	m = withRules(m, skip) // the drive with ~/walls unplugged
+	if line, _ := selectedLine(m); !strings.Contains(line, shown("~/skip", "")) {
+		t.Errorf("after the list changed, selected %q; want ~/skip still", line)
+	}
+	_, msgs := press(t, m, enter)
+	if got, want := ruleMsgs(msgs), []FolderRuleMsg{{Dirs: []string{filepath.Join(home, "skip")}, Mode: ModeAdd}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("enter saved %+v, want the preview on ~/skip: %+v", got, want)
+	}
+
+	m = withRules(m) // ~/skip's drive gone too
+	if _, marks := selectedLine(m); m.Nested() || marks != 1 {
+		t.Errorf("its entry gone: still selected (%d ❯ on screen); want back on the input", marks)
+	}
+	if _, msgs := press(t, m, enter); len(ruleMsgs(msgs)) != 0 {
+		t.Errorf("enter after the selected entry went saved %+v; want nothing", ruleMsgs(msgs))
 	}
 }
