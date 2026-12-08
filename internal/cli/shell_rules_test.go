@@ -45,7 +45,8 @@ func folder(t *testing.T, name string) (dir, source string) {
 	return dir, path.ToSourcePath(real)
 }
 
-// landSave saves what was handed over, as the shell's save would, and tells the shell.
+// landSave saves what was handed over, as the shell's save would, and tells
+// the shell, then lists the rules as the command it returns would.
 func landSave(t *testing.T, m shellModel) shellModel {
 	t.Helper()
 	noPlaces := func(context.Context) (*location.Resolver, error) { return nil, nil }
@@ -53,6 +54,13 @@ func landSave(t *testing.T, m shellModel) shellModel {
 		t.Fatal(err)
 	}
 	next, _ := m.Update(replanDoneMsg{})
+	return listed(next.(shellModel))
+}
+
+// listed is m once the folders of the rules it shows were looked for, as the
+// listing command the shell returns does.
+func listed(m shellModel) shellModel {
+	next, _ := m.Update(m.listRules()())
 	return next.(shellModel)
 }
 
@@ -75,7 +83,7 @@ func TestAddTabSavesFolderRules(t *testing.T) {
 	dir, source := folder(t, "My walls")
 
 	next, _ := m.Update(tui.FolderRuleMsg{Dirs: []string{dir}, Mode: tui.ModeCopyAsIs})
-	m = next.(shellModel)
+	m = listed(next.(shellModel))
 	want := []config.FolderRule{{Source: source, SendTo: "My-walls"}}
 	if m.a.settingsToSave == nil || !slices.Equal(m.a.settingsToSave.FolderRules, want) {
 		t.Fatalf("handed over %+v, want rules %+v", m.a.settingsToSave, want)
@@ -175,9 +183,39 @@ func TestAddTabListsTheLibrarysRulesOnceOpen(t *testing.T) {
 	if err := m.a.Session.SaveSettings(context.Background(), saved, noPlaces); err != nil {
 		t.Fatal(err)
 	}
-	m.refresh()
-	if v := addTab(m); !strings.Contains(v, filepath.Base(dir)+" → walls/") {
+	next, _ := m.Update(m.refresh()())
+	if v := addTab(next.(shellModel)); !strings.Contains(v, filepath.Base(dir)+" → walls/") {
 		t.Errorf("the library's copy-as-is folder is not listed:\n%s", v)
+	}
+}
+
+// The Add tab's rules are looked for on disk off the UI goroutine, so a rule
+// on a hung network drive never freezes the terminal: the list lands as a
+// message, and one read for rules since changed is dropped.
+func TestAddTabListsRulesOffTheUIGoroutine(t *testing.T) {
+	m := rulesShell(t)
+	ctx := context.Background()
+	noPlaces := func(context.Context) (*location.Resolver, error) { return nil, nil }
+	before := m.refresh() // no rules yet
+	_, source := folder(t, "walls")
+	saved := m.a.Settings()
+	saved.FolderRules = []config.FolderRule{{Source: source, SendTo: "walls"}}
+	if err := m.a.Session.SaveSettings(ctx, saved, noPlaces); err != nil {
+		t.Fatal(err)
+	}
+
+	listed := m.refresh()
+	if v := addTab(m); strings.Contains(v, "→ walls/") {
+		t.Fatalf("the rules were looked for on the UI goroutine:\n%s", v)
+	}
+	next, _ := m.Update(listed())
+	m = next.(shellModel)
+	if v := addTab(m); !strings.Contains(v, "→ walls/") {
+		t.Fatalf("the rules found here are not listed:\n%s", v)
+	}
+	next, _ = m.Update(before())
+	if v := addTab(next.(shellModel)); !strings.Contains(v, "→ walls/") {
+		t.Errorf("a list read before the rule was saved replaced it:\n%s", v)
 	}
 }
 

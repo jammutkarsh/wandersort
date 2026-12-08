@@ -237,7 +237,7 @@ func (m shellModel) updateGate(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if err := m.a.Open(m.ctx); err != nil {
 					cmds = append(cmds, m.forward(tabScan, tui.HomeErrMsg{Err: err}))
 				}
-				m.refresh()
+				cmds = append(cmds, m.refresh())
 			}
 			return m, tea.Batch(cmds...)
 		}
@@ -345,8 +345,8 @@ func (m shellModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tui.NothingNewMsg:
-		m.refresh()
-		return m, m.homeAgain(msg.Text)
+		rules := m.refresh()
+		return m, tea.Batch(rules, m.homeAgain(msg.Text))
 
 	case tui.OpenReviewMsg:
 		if m.copyRunning() {
@@ -367,6 +367,13 @@ func (m shellModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tui.FolderRuleMsg:
 		return m, m.saveFolderRule(msg)
 
+	case rulesHereMsg:
+		if !slices.Equal(msg.all, m.a.shownSettings().FolderRules) {
+			return m, nil // read for rules since changed; a newer read follows
+		}
+		m.a.rulesHere = msg.here
+		return m, m.forward(tabScan, tui.HomeRulesMsg{Rules: msg.here})
+
 	case tui.SettingsSavedMsg:
 		if dir := m.a.OutputDir(); dir != m.libraryBefore {
 			// another library: screens built over the old one are stale, and
@@ -379,16 +386,17 @@ func (m shellModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if h, ok := m.screens[tabScan].(tui.HomeModel); ok {
 				listed = h.Folders()
 			}
+			m.a.rulesHere = nil // the old library's
 			home := m.a.newHomeScreen(m.ctx, nil)
 			home.Add(listed...)
 			placed := m.place(tabScan, home)
-			m.refresh()
+			rules := m.refresh()
 			note := m.forward(tabScan, tui.HomeNoteMsg{Text: "Now using the library " + path.New().Friendly(dir)})
 			if retry := m.pendingScan; retry != nil {
 				m.pendingScan = nil
-				return m, tea.Batch(placed, note, msgCmd(*retry))
+				return m, tea.Batch(placed, rules, note, msgCmd(*retry))
 			}
-			return m, tea.Batch(placed, note)
+			return m, tea.Batch(placed, rules, note)
 		}
 		// a row of the settings list saved: re-plan if it changed anything
 		return m, m.settingsSaved("Settings saved.")
@@ -396,11 +404,11 @@ func (m shellModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tui.CopyFinishedMsg:
 		// files moved into the library: the counts changed and a kept review
 		// would show folders that are now placed
-		m.refresh()
+		rules := m.refresh()
 		if m.tab != tabReview {
 			m.screens[tabReview] = nil
 		}
-		return m, nil
+		return m, rules
 
 	case scanReadyMsg:
 		if msg.err != nil {
@@ -412,10 +420,10 @@ func (m shellModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// the scan this starts moves Plan on once (StartJob); its own review
 		// is built over that plan
 		m.scanPlan = m.a.Work.Plan() + 1
-		m.refresh() // the library is open now, so the counts are real
+		rules := m.refresh() // the library is open now, so the counts are real
 		m.tab = tabScan
 		screen := m.a.newScanScreen(m.ctx, msg.paths, msg.force)
-		return m, m.place(tabScan, screen)
+		return m, tea.Batch(rules, m.place(tabScan, screen))
 
 	case tui.DiscardPlanMsg:
 		a, ctx := m.a, m.ctx
@@ -435,16 +443,15 @@ func (m shellModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// the plan is gone: a kept review shows it, and the finished scan's
 		// summary counts it
 		m.screens[tabReview] = nil
-		m.refresh()
+		rules := m.refresh()
 		m.tab = tabScan
 		cmd := m.place(tabScan, m.a.newHomeScreen(m.ctx, nil))
 		m.forward(tabScan, homeMsg(m.lib))
-		return m, tea.Batch(cmd, m.forward(tabScan, tui.HomeNoteMsg{Text: msg.note}))
+		return m, tea.Batch(cmd, rules, m.forward(tabScan, tui.HomeNoteMsg{Text: msg.note}))
 
 	case replanDoneMsg:
 		m.a.settingsToSave = nil // landed or not, the library's own settings are the ones to show
-		m.refresh()              // the plan was just rewritten
-		rules := m.forward(tabScan, tui.HomeRulesMsg{Rules: m.a.Settings().FolderRulesHere()})
+		rules := m.refresh()     // the plan was just rewritten
 		if msg.err == nil {
 			return m, rules
 		}
@@ -467,8 +474,8 @@ func (m shellModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.forward(tabScan, tui.HomeNoteMsg{Text: explain.Error(msg.err)})
 		}
 		if msg.err != nil {
-			m.refresh() // a library that refused to open shuts Organise
-			return m, m.forward(tabScan, tui.HomeErrMsg{Err: msg.err})
+			rules := m.refresh() // a library that refused to open shuts Organise
+			return m, tea.Batch(rules, m.forward(tabScan, tui.HomeErrMsg{Err: msg.err}))
 		}
 		m.tab = tabReview
 		return m, m.place(tabReview, msg.model)
@@ -483,25 +490,23 @@ func (m shellModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m shellModel) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if k.String() == "shift+tab" {
 		// shift+tab is where "where can I go?" is asked, so refresh here
-		m.refresh()
+		rules := m.refresh()
 		next := m.nextTab()
 		if next == tabReview && m.screens[tabReview] == nil {
 			// nothing prefetched: build it from disk; the tab switches when
 			// the screen lands, so there is no blank frame
-			return m, m.openReview()
+			return m, tea.Batch(rules, m.openReview())
 		}
 		m.tab = next
 		switch {
 		case m.tab == tabSettings && m.screens[tabSettings] == nil:
-			return m, m.openSettings()
+			return m, tea.Batch(rules, m.openSettings())
 		case m.tab == tabCopy && !m.copyRunning():
-			return m, m.openCopy() // fresh numbers every visit
+			return m, tea.Batch(rules, m.openCopy()) // fresh numbers every visit
 		case m.tab == tabScan:
-			if cmd := m.scanTabHome(); cmd != nil {
-				return m, cmd
-			}
+			return m, tea.Batch(rules, m.scanTabHome())
 		}
-		return m, nil
+		return m, rules
 	}
 
 	if k.String() != "esc" {
@@ -638,7 +643,7 @@ func (m shellModel) handleLeave(l tui.Leave) (tea.Model, tea.Cmd) {
 	case tabReview:
 		// review edits live in the draft; the home screen says where they go
 		// next, but only if there are any
-		m.refresh()
+		cmd = m.refresh()
 		if m.lib.HasEdits() {
 			note = "Your edits are saved. Copy uses them; adding more folders starts them over."
 			m.a.Log().Info(note, logger.UserKey, true)
@@ -646,7 +651,7 @@ func (m shellModel) handleLeave(l tui.Leave) (tea.Model, tea.Cmd) {
 		m.screens[tabReview] = nil
 	case tabCopy:
 		m.screens[tabCopy] = nil
-		m.refresh()
+		cmd = m.refresh()
 	}
 
 	// Not a quit: the session goes on. A settled plan or a saved setting
@@ -675,10 +680,11 @@ func (m *shellModel) settingsSaved(receipt string) tea.Cmd {
 		return cmd // a visit that changed nothing throws no plan away
 	}
 	m.screens[tabReview] = nil
-	if m.refresh(); m.lib.HasEdits() && !s.SamePlan(m.a.Settings()) {
+	rules := m.refresh()
+	if m.lib.HasEdits() && !s.SamePlan(m.a.Settings()) {
 		cmd = m.forward(tabScan, tui.HomeNoteMsg{Text: receipt + " Your Organise edits were for the old folders, so they start over."})
 	}
-	return tea.Batch(cmd, m.saveSettings(*s))
+	return tea.Batch(cmd, rules, m.saveSettings(*s))
 }
 
 // saveFolderRule saves the folder rules the Add tab asked for, every folder
@@ -709,23 +715,23 @@ func (m *shellModel) saveFolderRule(msg tui.FolderRuleMsg) tea.Cmd {
 			confirmed := msg
 			confirmed.Confirmed = true
 			// listed as saved until the answer: a no leaves the folder as it was
-			m.forward(tabScan, tui.HomeRulesMsg{Rules: before.FolderRulesHere()})
-			return m.forward(tabScan, tui.HomeAskMsg{Ask: tui.Ask{
+			return tea.Batch(m.listRules(), m.forward(tabScan, tui.HomeAskMsg{Ask: tui.Ask{
 				Title:  "Start your Organise edits over?",
 				Detail: "Copying a folder as is, or no longer, sorts the files not copied yet again, so the edits made in Organise are lost.",
 				Action: "go ahead",
 				Msg:    confirmed,
-			}})
+			}}))
 		}
 	}
 	// handed over: shown and saved from now, and nothing else saves meanwhile
 	m.a.settingsToSave = &after
 	m.screens[tabReview] = nil
-	if m.refresh(); m.lib.HasEdits() && !after.SamePlan(before) {
+	rules := m.refresh()
+	if m.lib.HasEdits() && !after.SamePlan(before) {
 		receipt += " Your Organise edits were for the old folders, so they start over."
 	}
 	a, dir := m.a, m.a.OutputDir()
-	return tea.Batch(m.forward(tabScan, tui.HomeNoteMsg{Text: receipt}),
+	return tea.Batch(rules, m.forward(tabScan, tui.HomeNoteMsg{Text: receipt}),
 		m.save(func(ctx context.Context) error { return a.UpdateSettings(ctx, dir, edit) }))
 }
 
@@ -830,15 +836,15 @@ func (m shellModel) handleSwitch(msg tui.SwitchMsg) (tea.Model, tea.Cmd) {
 		return m, nil // a screen leaving says so with tui.Leave, not with this
 	}
 	// kept, and the tab bar marks it; opened only when the user picked it
-	m.refresh() // the scan that produced it is done
+	rules := m.refresh() // the scan that produced it is done
 	if m.a.Work.Plan() != m.scanPlan || m.replanning() {
-		return m, nil // built over the plan a re-plan replaced
+		return m, rules // built over the plan a re-plan replaced
 	}
 	cmd := m.place(tabReview, msg.Next)
 	if msg.Open {
 		m.tab = tabReview
 	}
-	return m, cmd
+	return m, tea.Batch(rules, cmd)
 }
 
 // scanTabHome turns a finished scan's screen back into a folder input when the
@@ -869,7 +875,7 @@ func (m *shellModel) homeAgain(note string) tea.Cmd {
 	home.Add(added...)
 	cmd := m.place(tabScan, home)
 	m.forward(tabScan, homeMsg(m.lib))
-	return cmd
+	return tea.Batch(cmd, m.listRules())
 }
 
 // nextTab cycles the tabs, skipping any that can't be used now.
@@ -917,12 +923,25 @@ func (m shellModel) now() library.State {
 }
 
 // refresh re-reads the library state after something that can change it (a
-// scan opening it, a review closing, a re-plan), and the folder rules the Add
-// tab lists: it is built before the library opens.
-func (m *shellModel) refresh() {
+// scan opening it, a review closing, a re-plan); its command lists the folder
+// rules on the Add tab again (listRules): the tab is built before the library
+// opens, and a drive may have come or gone.
+func (m *shellModel) refresh() tea.Cmd {
 	m.lib = m.a.State(m.ctx)
 	m.forward(tabScan, homeMsg(m.lib))
-	m.forward(tabScan, tui.HomeRulesMsg{Rules: m.a.shownSettings().FolderRulesHere()})
+	return m.listRules()
+}
+
+// rulesHereMsg is the folder rules all, and those of them whose folders were
+// found here.
+type rulesHereMsg struct{ all, here []config.FolderRule }
+
+// listRules looks for the folders of the rules shown on disk off the UI
+// goroutine, so a rule on a hung network drive never freezes the terminal;
+// the Add tab lists what it finds (rulesHereMsg).
+func (m *shellModel) listRules() tea.Cmd {
+	s := m.a.shownSettings()
+	return func() tea.Msg { return rulesHereMsg{all: s.FolderRules, here: s.FolderRulesHere()} }
 }
 
 // homeMsg is the library state as the Add tab shows it.
@@ -1119,7 +1138,7 @@ func (a *app) homeConfig(ctx context.Context, lastScan []string) tui.HomeConfig 
 			}
 			return nil
 		},
-		Rules: a.shownSettings().FolderRulesHere(),
+		Rules: a.rulesHere, // as last found; listRules brings them up to date
 	}
 }
 

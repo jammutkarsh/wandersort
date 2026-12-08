@@ -163,7 +163,8 @@ func (s *Settings) DropFolderRule(source string) {
 }
 
 // FolderRulesHere is the rules whose folder is on this computer now; one on
-// a drive not plugged in stays saved, unlisted.
+// a drive not plugged in stays saved, unlisted. It looks at every rule's
+// folder, which can hang on a network drive: call it off a UI goroutine.
 func (s Settings) FolderRulesHere() []FolderRule {
 	var here []FolderRule
 	for _, r := range s.FolderRules {

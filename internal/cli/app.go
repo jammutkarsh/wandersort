@@ -34,6 +34,9 @@ type app struct {
 	// settingsToSave is a settings form's answer on its way to the library:
 	// the form hands it over, the shell saves it off the UI goroutine
 	settingsToSave *config.Settings
+	// rulesHere is the folder rules last found here (the shell's listRules),
+	// listed by a new Add tab at once
+	rulesHere []config.FolderRule
 	// Version is the build main.go stamps via -ldflags; `wandersort --version` prints it
 	Version string
 
