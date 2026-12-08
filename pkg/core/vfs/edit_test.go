@@ -293,6 +293,17 @@ func TestDeleteNodesRejectsTopLevel(t *testing.T) {
 	}
 }
 
+// A top folder that isn't a year, a copy-as-is one say, is refused with its
+// own reason: what is inside would land loose at the library's top.
+func TestDeleteNodesSaysWhyATopFolderStays(t *testing.T) {
+	tree := []Node{{ID: pid("Wallpapers"), Name: "Wallpapers", Level: LevelSendTo, Children: []Node{
+		{ID: pid("Wallpapers/Phone"), Name: "Phone", Level: LevelSendTo, FileCount: 1},
+	}}}
+	if _, _, err := deleteNodes(tree, pids("Wallpapers")); !errors.Is(err, ErrTopFolder) {
+		t.Errorf("deleting a top copy-as-is folder: err = %v, want ErrTopFolder", err)
+	}
+}
+
 func TestSortTreeOrdersSplicedChildren(t *testing.T) {
 	tree := []Node{{ID: pid("2024"), Name: "2024", Children: []Node{
 		{ID: pid("2024/June"), Name: "June"},

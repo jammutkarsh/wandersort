@@ -76,7 +76,7 @@ One file per command, plus `app.go` (the `app` struct embedding `*library.Sessio
 - Source paths are stored byte-exact (`ToSourcePath`); library paths are NFC (`ToLibrary`).
 - Every time is wall clock with no zone: EXIF times as written, file and run times via `db.FormatTime` (`db.TimeLayout`).
 - Placed files are never re-proposed or moved; folders holding them are never reused by a new plan.
-- Year and Month folders are fixed in review (`vfs.ErrFixedFolder`).
+- Year and Month folders are fixed in review (`vfs.ErrFixedFolder`); another top folder (copy as is, Unsorted) can't be deleted from the plan (`vfs.ErrTopFolder`).
 - One day lives in exactly one date folder.
 - A row means a file that exists. Records end only through `DB.Forget` (sweep, `check`, duplicate cleanup alike: no backup, no limit). `placed` changes only in `pkg/db/state.go`.
 - Execute only copies: no code path deletes or modifies a source file.

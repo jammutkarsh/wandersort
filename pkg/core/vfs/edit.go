@@ -663,18 +663,18 @@ func deleteNodes(tree []Node, ids []int64) (newTree []Node, names []string, err 
 	}
 	deletions := make([]deletion, 0, len(ids))
 	for _, id := range ids {
-		parent := parentOf(tree, id)
-		if parent == nil {
-			// a top-level node has no parent to lift its children onto: its
-			// files would land in the library root
-			return tree, nil, ErrFixedFolder
-		}
 		n := FindNode(tree, id)
 		if n == nil {
 			return tree, nil, fmt.Errorf("internal error locating delete target %d", id)
 		}
 		if n.Fixed() {
 			return tree, nil, ErrFixedFolder
+		}
+		parent := parentOf(tree, id)
+		if parent == nil {
+			// a top-level node has no parent to lift its children onto: its
+			// files would land in the library root
+			return tree, nil, ErrTopFolder
 		}
 		deletions = append(deletions, deletion{parentID: parent.ID, node: *n})
 	}
