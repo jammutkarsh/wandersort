@@ -735,14 +735,6 @@ func (m *shellModel) saveFolderRule(msg tui.FolderRuleMsg) tea.Cmd {
 		m.save(func(ctx context.Context) error { return a.UpdateSettings(ctx, dir, edit) }))
 }
 
-// ruleSource is dir as a rule stores it, or as given when it is gone: its rule still goes.
-func ruleSource(paths *path.Resolver, dir string) string {
-	if source, err := config.FolderSource(paths, dir); err == nil {
-		return source
-	}
-	return path.ToSourcePath(dir)
-}
-
 // folderRuleEdit is the settings change msg asks for: every folder in it made
 // Mode, by the rules core makes (no rule at all for Add).
 func folderRuleEdit(paths *path.Resolver, msg tui.FolderRuleMsg) func(*config.Settings) error {
@@ -751,7 +743,7 @@ func folderRuleEdit(paths *path.Resolver, msg tui.FolderRuleMsg) func(*config.Se
 			var err error
 			switch msg.Mode {
 			case tui.ModeAdd:
-				s.DropFolderRule(ruleSource(paths, dir))
+				s.DropFolderRule(paths, dir)
 			case tui.ModeIgnore:
 				_, err = s.IgnoreFolder(paths, dir)
 			default:
@@ -767,19 +759,11 @@ func folderRuleEdit(paths *path.Resolver, msg tui.FolderRuleMsg) func(*config.Se
 
 // ruleReceipt says what a change from before to after did to each folder msg names.
 func ruleReceipt(paths *path.Resolver, before, after config.Settings, msg tui.FolderRuleMsg) string {
-	ruleOf := func(s config.Settings, source string) (config.FolderRule, bool) {
-		i := slices.IndexFunc(s.FolderRules, func(r config.FolderRule) bool { return r.Source == source })
-		if i < 0 {
-			return config.FolderRule{}, false
-		}
-		return s.FolderRules[i], true
-	}
 	var said []string
 	for _, dir := range msg.Dirs {
-		source := ruleSource(paths, dir)
-		shown := paths.RelativeToHome(path.FromSourcePath(source))
-		was, wasRuled := ruleOf(before, source)
-		now, ruled := ruleOf(after, source)
+		shown := paths.RelativeToHome(filepath.Clean(dir))
+		was, wasRuled := before.FolderRuleOf(paths, dir)
+		now, ruled := after.FolderRuleOf(paths, dir)
 		switch {
 		case ruled && now.SendTo == "":
 			said = append(said, "Ignoring "+shown+": its files won't be scanned or copied.")
@@ -1132,7 +1116,10 @@ func (a *app) homeConfig(ctx context.Context, lastScan []string) tui.HomeConfig 
 		PickFolder: pickFolder,
 		// only the library overlap and ignored folders: anything else is the scan's to report
 		Check: func(dir string) error {
-			_, err := workflow.CheckRoots(paths, a.OutputDir(), a.shownSettings(), []string{dir})
+			// the rules as saved, and as their folders are spelled now
+			rules := a.shownSettings()
+			rules.FolderRules = append(slices.Clone(rules.FolderRules), a.rulesHere...)
+			_, err := workflow.CheckRoots(paths, a.OutputDir(), rules, []string{dir})
 			if errors.Is(err, workflow.ErrOverlapsLibrary) || errors.Is(err, workflow.ErrIgnoredFolder) {
 				return err
 			}
@@ -1140,7 +1127,7 @@ func (a *app) homeConfig(ctx context.Context, lastScan []string) tui.HomeConfig 
 		},
 		Rules: a.rulesHere, // as last found; listRules brings them up to date
 		CopiedTo: func(key string) string {
-			return vfs.CopiedAsIsTo(a.shownSettings().FolderRules, key)
+			return vfs.CopiedAsIsTo(append(slices.Clone(a.shownSettings().FolderRules), a.rulesHere...), key)
 		},
 	}
 }

@@ -7,7 +7,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -129,16 +128,53 @@ func (s Settings) IgnoredFolder(dir string) (string, bool) {
 	return "", false
 }
 
-// IgnoreFolder makes dir, stored canonical, a folder no scan walks into. It
-// replaces any other decision about that folder, and returns the rule saved.
+// IgnoreFolder makes dir a folder no scan walks into (see Decide), and
+// returns the rule saved.
 func (s *Settings) IgnoreFolder(r *path.Resolver, dir string) (FolderRule, error) {
+	return s.Decide(r, dir, "")
+}
+
+// Decide makes sendTo ("" for ignore) the one decision about dir's folder,
+// the latest replacing any other. A folder with a rule already keeps the
+// spelling that rule was saved under (files recorded under it match it); a
+// new rule takes the folder canonical (FolderSource). It looks at dir's folder
+// on disk: call it off a UI goroutine.
+func (s *Settings) Decide(r *path.Resolver, dir, sendTo string) (FolderRule, error) {
 	source, err := FolderSource(r, dir)
 	if err != nil {
 		return FolderRule{}, err
 	}
-	rule := FolderRule{Source: source}
+	if was, ok := s.FolderRuleOf(r, dir); ok {
+		source = was.Source
+	}
+	rule := FolderRule{Source: source, SendTo: sendTo}
 	s.PutFolderRule(rule)
 	return rule, nil
+}
+
+// FolderRuleOf is the rule deciding about dir's folder, under whichever
+// spelling it was saved: dir's own, or one that is the same folder on disk
+// now (a rename in letter case). Only rules spelled like dir but for letter
+// case are looked up on disk; call it off a UI goroutine.
+func (s Settings) FolderRuleOf(r *path.Resolver, dir string) (FolderRule, bool) {
+	want := path.ToSourcePath(dir)
+	if source, err := FolderSource(r, dir); err == nil {
+		want = source
+	}
+	for _, rule := range s.FolderRules {
+		if rule.Source == want || rule.Source == path.ToSourcePath(dir) {
+			return rule, true
+		}
+	}
+	for _, rule := range s.FolderRules {
+		if !strings.EqualFold(rule.Source, want) {
+			continue
+		}
+		if now, err := FolderSource(r, path.FromSourcePath(rule.Source)); err == nil && now == want {
+			return rule, true
+		}
+	}
+	return FolderRule{}, false
 }
 
 // FolderSource is the folder dir as a rule stores it: canonical (symlinks
@@ -244,20 +280,27 @@ func recordedSpellings(ctx context.Context, database *db.DB, source string) ([]s
 	return found, nil
 }
 
-// DropFolderRule removes the decision about source, whatever it is.
-func (s *Settings) DropFolderRule(source string) {
+// DropFolderRule removes the decision about dir's folder, whatever it is and
+// however it was spelled (FolderRuleOf); dir may be gone.
+func (s *Settings) DropFolderRule(r *path.Resolver, dir string) {
+	rule, ok := s.FolderRuleOf(r, dir)
+	if !ok {
+		return
+	}
 	// cloned: a copy of these settings may share the slice
-	s.FolderRules = slices.DeleteFunc(slices.Clone(s.FolderRules), func(f FolderRule) bool { return f.Source == source })
+	s.FolderRules = slices.DeleteFunc(slices.Clone(s.FolderRules), func(f FolderRule) bool { return f.Source == rule.Source })
 }
 
-// FolderRulesHere is the rules whose folder is on this computer now; one on
-// a drive not plugged in stays saved, unlisted. It looks at every rule's
-// folder, which can hang on a network drive: call it off a UI goroutine.
+// FolderRulesHere is the rules whose folder is on this computer now, each
+// spelled as the folder is there now (a rename in letter case); one on a drive
+// not plugged in stays saved, unlisted. It looks at every rule's folder, which
+// can hang on a network drive: call it off a UI goroutine.
 func (s Settings) FolderRulesHere() []FolderRule {
 	var here []FolderRule
-	for _, r := range s.FolderRules {
-		if st, err := os.Stat(path.FromSourcePath(r.Source)); err == nil && st.IsDir() {
-			here = append(here, r)
+	r := path.New()
+	for _, rule := range s.FolderRules {
+		if now, err := FolderSource(r, path.FromSourcePath(rule.Source)); err == nil {
+			here = append(here, FolderRule{Source: now, SendTo: rule.SendTo})
 		}
 	}
 	return here

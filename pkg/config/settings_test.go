@@ -113,8 +113,13 @@ func TestSamePlan(t *testing.T) {
 // A rule whose folder isn't here (a drive unplugged) stays saved but isn't
 // listed; dropping a folder's rule removes only that one, whatever it is.
 func TestFolderRulesHereAndDropped(t *testing.T) {
-	here := path.ToSourcePath(t.TempDir())
-	gone := path.ToSourcePath(filepath.Join(t.TempDir(), "unplugged"))
+	r := path.New()
+	base, err := r.RealPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	here := path.ToSourcePath(base) // canonical, as rules store folders
+	gone := path.ToSourcePath(filepath.Join(base, "unplugged"))
 	s := Settings{FolderRules: []FolderRule{{Source: gone, SendTo: "Gone"}, {Source: here}, {Source: "/<other>"}}}
 	if got, want := s.FolderRulesHere(), []FolderRule{{Source: here}}; !slices.Equal(got, want) {
 		t.Errorf("FolderRulesHere = %+v, want %+v", got, want)
@@ -123,7 +128,7 @@ func TestFolderRulesHereAndDropped(t *testing.T) {
 		t.Errorf("listing changed the rules: %+v", s.FolderRules)
 	}
 	shared := s // a copy of the settings shares the rules
-	s.DropFolderRule(gone)
+	s.DropFolderRule(r, path.FromSourcePath(gone))
 	if want := []FolderRule{{Source: here}, {Source: "/<other>"}}; !slices.Equal(s.FolderRules, want) || shared.FolderRules[0].Source != gone {
 		t.Errorf("after dropping %s: rules %+v (a copy %+v); want %+v, the copy untouched", gone, s.FolderRules, shared.FolderRules, want)
 	}

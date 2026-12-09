@@ -41,8 +41,8 @@ func SendToFolder(name string) (string, error) {
 }
 
 // CopyAsIs makes dir a folder copied into the library as it is, into a
-// top-level folder named after it, replacing any other decision about dir. It
-// returns the rule saved.
+// top-level folder named after it, replacing any other decision about dir
+// (config.Settings.Decide). It returns the rule saved.
 func CopyAsIs(s *config.Settings, r *wspath.Resolver, dir string) (config.FolderRule, error) {
 	source, err := config.FolderSource(r, dir)
 	if err != nil {
@@ -52,9 +52,7 @@ func CopyAsIs(s *config.Settings, r *wspath.Resolver, dir string) (config.Folder
 	if err != nil {
 		return config.FolderRule{}, fmt.Errorf("%s can't be copied as is: %w", r.Friendly(wspath.FromSourcePath(source)), err)
 	}
-	rule := config.FolderRule{Source: source, SendTo: name}
-	s.PutFolderRule(rule)
-	return rule, nil
+	return s.Decide(r, dir, name)
 }
 
 // checkFolderRules refuses a rule whose folder is not a full path

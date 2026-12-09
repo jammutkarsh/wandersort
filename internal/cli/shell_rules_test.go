@@ -270,3 +270,50 @@ func TestAddTabSaysWhatStopped(t *testing.T) {
 		t.Errorf("the receipt should say ignoring stopped:\n%s", v)
 	}
 }
+
+// A rule follows its folder through a rename in letter case (on a drive that
+// folds case): the folder is listed once, and stopping, re-making or changing
+// its rule acts on the rule it has, whatever spelling that was saved under.
+func TestAddTabRuleFollowsAFolderRenamedInCase(t *testing.T) {
+	m := rulesShell(t)
+	old, oldSource := folder(t, "Junk")
+	now := filepath.Join(filepath.Dir(old), "junk")
+	next, _ := m.Update(tui.FolderRuleMsg{Dirs: []string{old}, Mode: tui.ModeIgnore})
+	m = landSave(t, next.(shellModel))
+	if err := os.Rename(old, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); err != nil {
+		t.Skip("this drive tells letter case apart: the renamed folder is another folder")
+	}
+	m = listed(m)
+	for _, k := range []tea.KeyMsg{{Type: tea.KeyRunes, Runes: []rune(now)}, {Type: tea.KeyEnter}} {
+		next, _ = m.Update(k)
+		m = next.(shellModel)
+	}
+	listedJunk := 0
+	for line := range strings.SplitSeq(addTab(m), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "✓ ") && strings.HasSuffix(strings.TrimSuffix(strings.ToLower(line), " ignored"), "junk") {
+			listedJunk++
+		}
+	}
+	if listedJunk != 1 {
+		t.Errorf("the renamed folder is listed %d times, want once:\n%s", listedJunk, addTab(m))
+	}
+
+	next, _ = m.Update(tui.FolderRuleMsg{Dirs: []string{now}, Mode: tui.ModeCopyAsIs})
+	m = next.(shellModel)
+	if want := []config.FolderRule{{Source: oldSource, SendTo: "junk"}}; m.a.settingsToSave == nil || !slices.Equal(m.a.settingsToSave.FolderRules, want) {
+		t.Fatalf("copying it as is: handed over %+v, want its one rule changed: %+v", m.a.settingsToSave, want)
+	}
+	m = landSave(t, m)
+	next, _ = m.Update(tui.FolderRuleMsg{Dirs: []string{now}, Mode: tui.ModeAdd, Removed: true})
+	m = next.(shellModel)
+	if m.a.settingsToSave == nil || len(m.a.settingsToSave.FolderRules) != 0 {
+		t.Fatalf("stopping it: handed over %+v, want no rule", m.a.settingsToSave)
+	}
+	if v := addTab(m); !strings.Contains(v, "Stopped copying") {
+		t.Errorf("the receipt should say copying as is stopped:\n%s", v)
+	}
+}
