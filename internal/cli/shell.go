@@ -703,12 +703,38 @@ func (m *shellModel) saveFolderRule(msg tui.FolderRuleMsg) tea.Cmd {
 	m.a.settingsToSave = &before // in flight: shown as it was until the rules are known
 	a, paths, ctx := m.a, path.New(), m.ctx
 	return func() tea.Msg {
+		// each folder once ('a' and 'a/' alike); one core refuses is named,
+		// the rest saved
+		var refused []string
+		seen := map[string]bool{}
+		dirs := msg.Dirs
+		msg.Dirs = nil
+		for _, dir := range dirs {
+			key := path.ToSourcePath(filepath.Clean(dir))
+			if source, err := config.FolderSource(paths, dir); err == nil {
+				key = source
+			}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			probe := before
+			if err := folderRuleEdit(paths, tui.FolderRuleMsg{Dirs: []string{dir}, Mode: msg.Mode})(&probe); err != nil {
+				refused = append(refused, explain.Error(err)+".")
+				continue
+			}
+			msg.Dirs = append(msg.Dirs, dir)
+		}
+		if len(msg.Dirs) == 0 {
+			return ruleCheckedMsg{msg: msg, err: errors.New(strings.Join(refused, " "))}
+		}
 		edit := folderRuleEdit(paths, msg)
 		after := before
 		if err := edit(&after); err != nil {
 			return ruleCheckedMsg{msg: msg, err: err}
 		}
-		checked := ruleCheckedMsg{msg: msg, edit: edit, after: after, receipt: ruleReceipt(paths, before, after, msg)}
+		receipt := strings.Join(append([]string{ruleReceipt(paths, before, after, msg)}, refused...), " ")
+		checked := ruleCheckedMsg{msg: msg, edit: edit, after: after, receipt: receipt}
 		if !msg.Confirmed && !after.Equal(before) {
 			checked.ask, checked.err = a.ReplansOverEdits(ctx, edit)
 		}

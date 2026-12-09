@@ -377,3 +377,19 @@ func TestSettingsRowSavesOnlyItsOwnFields(t *testing.T) {
 		t.Error("the other library took the row's answer")
 	}
 }
+
+// In a drop of several folders, one core refuses is named in the receipt and
+// the rest are saved; one folder named twice ('a' 'a/') is one change.
+func TestAddTabSavesTheFoldersItCan(t *testing.T) {
+	m := rulesShell(t)
+	walls, source := folder(t, "walls")
+	year, _ := folder(t, "2023")
+	m = ruleAsked(m, tui.FolderRuleMsg{Dirs: []string{walls, year, walls + string(filepath.Separator)}, Mode: tui.ModeCopyAsIs})
+	if want := []config.FolderRule{{Source: source, SendTo: "walls"}}; m.a.settingsToSave == nil || !slices.Equal(m.a.settingsToSave.FolderRules, want) {
+		t.Fatalf("handed over %+v, want only %+v", m.a.settingsToSave, want)
+	}
+	v := addTab(m)
+	if strings.Count(v, "Copying") != 1 || !strings.Contains(v, "2023 would sit among the year folders") {
+		t.Errorf("the receipt should name walls once and say why 2023 wasn't saved:\n%s", v)
+	}
+}
