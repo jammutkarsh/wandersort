@@ -55,6 +55,7 @@ Run the binary with `HOME` pointed at a scratch folder: `--output-path` becomes 
 9b.29. `[H]` Settings → open the Home row, go to Add and Ignore a folder, come back and save a home town → the folder is still listed `ignored` (Add) and still skipped by the next add.
 9b.30. `[H]` put the same photo in `<card>/` and `<Junk>/` so the scan plans the `<Junk>` copy, rename a folder in Organise, then Ignore `<Junk>` → Add asks "Start your Organise edits over?"; yes → To copy still counts the photo, and Copy brings in the `<card>` copy.
 9b.31. `[H]` `ctrl+o`, and while the window is open ↑ to select a rule's entry, then pick a folder → the picked folder is listed, nothing stays selected, and unplugging the rule's drive then shift+tab back round to Add draws the tab (no crash).
+9b.32. `[H]` macOS: add a folder holding `Junk/`, rename `Junk` to `junk` in Finder, then Ignore `junk` and Copy → nothing from it lands in the library (To copy may still count it until the next add).
 
 Settings and the plan are written together: a library never holds settings its plan was not built from. Use a library of a few thousand files so a re-plan lasts long enough to act during it; close the app before any `sqlite3` step (the app holds the database exclusively).
 

@@ -382,6 +382,55 @@ func TestRunLeavesOutIgnoredFolders(t *testing.T) {
 	}
 }
 
+// A folder renamed in letter case and then ignored (on a drive that folds
+// case) keeps its files out of a copy, though they were recorded under the
+// old spelling and the rule under the new one.
+func TestRunLeavesOutAFolderIgnoredAfterARenameInCase(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.New(t)
+	out := libraryDir(t)
+	r := wspath.New()
+	base, err := r.RealPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedFile := func(id int64, folder, content string) {
+		dir := filepath.Join(base, folder)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		src := filepath.Join(dir, folder+".jpg")
+		if err := os.WriteFile(src, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		scanned := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+		if err := os.Chtimes(src, scanned, scanned); err != nil {
+			t.Fatal(err)
+		}
+		dbtest.SeedFile(t, d, id, wspath.ToSourcePath(dir), filepath.Base(src), int64(len(content)))
+		dbtest.SeedEntry(t, d, id, wspath.ToSourcePath(src), "2024/"+filepath.Base(src))
+		dbtest.SeedHash(t, d, id, hashOf(content))
+	}
+	seedFile(1, "keep", "kept")
+	seedFile(2, "Junk", "recorded as Junk")
+	if err := os.Rename(filepath.Join(base, "Junk"), filepath.Join(base, "junk")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(base, "Junk")); err != nil {
+		t.Skip("this drive tells letter case apart: the renamed folder is another folder")
+	}
+	settings := config.DefaultSettings()
+	if _, err := settings.IgnoreFolder(r, filepath.Join(base, "junk")); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SaveSettings(ctx, d, settings); err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := Run(ctx, d, logger.NewNoopLogger(), out, Options{}); err != nil || rep.Done != 1 {
+		t.Errorf("Run = %+v, %v; want only the file outside the ignored folder copied", rep, err)
+	}
+}
+
 // A failure records op and kind, and a later success in the same store
 // (markResult) removes the row — errors only ever holds live problems.
 func TestMarkResultRecordsAndClearsError(t *testing.T) {

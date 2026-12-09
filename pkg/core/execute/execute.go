@@ -84,7 +84,7 @@ func (e *NotEnoughSpaceError) Error() string {
 // failures too, and leaves out the folders the library ignores. Review edits
 // never change sizes.
 func Pending(ctx context.Context, database *db.DB) (files int, bytes int64, err error) {
-	ignored, args, err := ignoredFolders(ctx, database)
+	ignored, args, err := ignoredFolders(ctx, database, nil)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -106,7 +106,7 @@ func Pending(ctx context.Context, database *db.DB) (files int, bytes int64, err 
 // part of Pending but not of "how many photos". Like Pending, it leaves out
 // the folders the library ignores.
 func PendingSidecars(ctx context.Context, database *db.DB) (int, error) {
-	ignored, args, err := ignoredFolders(ctx, database)
+	ignored, args, err := ignoredFolders(ctx, database, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -122,11 +122,17 @@ func PendingSidecars(ctx context.Context, database *db.DB) (int, error) {
 
 // ignoredFolders is the SQL condition, with its arguments, matching the files
 // under a folder the library ignores now. The plan keeps them until it is
-// next made, but no copy brings them in.
-func ignoredFolders(ctx context.Context, database *db.DB) (string, []any, error) {
+// next made, but no copy brings them in. With spell, the folders are matched
+// under every spelling (config.Settings.Resolved: files recorded before a
+// rename in letter case); without it, as stored, which looks at no disk: the
+// counts shown on a UI goroutine (Pending) take that.
+func ignoredFolders(ctx context.Context, database *db.DB, spell config.Spell) (string, []any, error) {
 	settings, err := config.LoadSettings(ctx, database)
 	if err != nil {
 		return "", nil, err
+	}
+	if spell != nil {
+		settings = settings.Resolved(ctx, database, spell)
 	}
 	where, args := db.UnderAny("fr.file_dir", settings.IgnoredFolders())
 	return where, args, nil
@@ -203,8 +209,9 @@ func loadPending(ctx context.Context, q sqlx.QueryerContext, ignored string, arg
 // again, space check (a refusal changes nothing else), apply the draft, read
 // the pending rows. A dry run does all of it in a rolled-back transaction.
 func prepare(ctx context.Context, database *db.DB, outputDir string, o Options) ([]pendingRow, error) {
-	// read first: a dry run's transaction holds the one connection
-	ignored, args, err := ignoredFolders(ctx, database)
+	// read first: a dry run's transaction holds the one connection; a copy
+	// runs off any UI goroutine, so it matches every spelling
+	ignored, args, err := ignoredFolders(ctx, database, config.DiskSpelling)
 	if err != nil {
 		return nil, err
 	}
