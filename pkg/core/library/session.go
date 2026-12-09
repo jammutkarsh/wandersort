@@ -342,15 +342,22 @@ func (s *Session) UpdateSettings(ctx context.Context, dir string, edit func(*con
 	// the library can't be switched or closed while this holds it
 	cfg := s.Configuration()
 	cfg.Settings = settings
-	if settings.SamePlan(before) {
+	// looked up bounded, and given up on with the save: a hung share never holds the library
+	resolved := settings.Resolved(ctx, s.DB(), config.DiskSpelling)
+	replan := !settings.SamePlan(before)
+	if !replan {
+		// an ignore alone re-plans when it would strand a duplicate
+		if replan, err = vfs.IgnoringStrandsDuplicates(ctx, s.DB(), resolved.IgnoredFolders()); err != nil {
+			return err
+		}
+	}
+	if !replan {
 		if err := config.SaveSettings(ctx, s.DB(), cfg.Settings); err != nil {
 			return err
 		}
 	} else {
 		s.log.Info("Settings changed — re-proposing the folder structure", logger.UserKey, true)
-		// looked up bounded, and given up on with the save: a hung share never holds the library
-		rules := settings.Resolved(ctx, s.DB(), config.DiskSpelling).FolderRules
-		if _, err := vfs.Propose(ctx, s.DB(), resolver, cfg, rules, s.log); err != nil {
+		if _, err := vfs.Propose(ctx, s.DB(), resolver, cfg, resolved.FolderRules, s.log); err != nil {
 			return fmt.Errorf("re-plan: %w", err)
 		}
 	}
@@ -364,17 +371,28 @@ func (s *Session) UpdateSettings(ctx context.Context, dir string, edit func(*con
 // Organise edits wait, so they would be lost: what a front end asks about
 // before it saves. An edit that fails says why. The edit may look at folders
 // on disk (the rule funcs do): call it off a UI goroutine.
-func (s *Session) ReplansOverEdits(edit func(*config.Settings) error) (bool, error) {
+func (s *Session) ReplansOverEdits(ctx context.Context, edit func(*config.Settings) error) (bool, error) {
 	before := s.Settings()
 	after := copySettings(before)
 	if err := edit(&after); err != nil {
 		return false, err
 	}
-	if after.SamePlan(before) {
+	if n, err := vfs.CountEdits(s.OutputDir()); err == nil && n == 0 {
+		return false, nil // unreadable counts as edits, as State does
+	}
+	if !after.SamePlan(before) {
+		return true, nil
+	}
+	if s.DB() == nil {
 		return false, nil
 	}
-	n, err := vfs.CountEdits(s.OutputDir())
-	return err != nil || n > 0, nil // unreadable counts as edits, as State does
+	// an ignore alone re-plans when it would strand a duplicate (as UpdateSettings decides)
+	done, err := s.Work.StartOnLibrary()
+	if err != nil {
+		return false, err
+	}
+	defer done()
+	return vfs.IgnoringStrandsDuplicates(ctx, s.DB(), after.Resolved(ctx, s.DB(), config.DiskSpelling).IgnoredFolders())
 }
 
 // Switch makes dir the session's library. A library there opens with its own

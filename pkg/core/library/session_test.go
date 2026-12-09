@@ -360,6 +360,61 @@ func TestSaveSettingsRefusesSettingsReadBefore(t *testing.T) {
 	}
 }
 
+// Ignoring a folder whose planned file has a twin elsewhere that the plan
+// never elected re-plans, so the twin is copied: the ignore alone would leave
+// that photo copied by nobody while every count says nothing is left. The
+// question before it is asked too.
+func TestIgnoringAPlannedDuplicateReplans(t *testing.T) {
+	ctx := context.Background()
+	s := testSession(t)
+	if err := s.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r := path.New()
+	base, err := r.RealPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	card, junk := filepath.Join(base, "card"), filepath.Join(base, "Junk")
+	for _, dir := range []string{card, junk} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// both copies of IMG_2 ignored: nothing to bring in, so no re-plan
+	dbtest.SeedFile(t, s.DB(), 3, path.ToSourcePath(junk), "IMG_2.jpg", 5)
+	dbtest.SeedHash(t, s.DB(), 3, "other")
+	dbtest.SeedFile(t, s.DB(), 4, path.ToSourcePath(filepath.Join(junk, "sub")), "IMG_2.jpg", 5)
+	dbtest.SeedHash(t, s.DB(), 4, "other")
+	dbtest.SeedEntry(t, s.DB(), 3, path.ToSourcePath(filepath.Join(junk, "IMG_2.jpg")), "2024/IMG_2.jpg")
+	if stranded, err := vfs.IgnoringStrandsDuplicates(ctx, s.DB(), []string{path.ToSourcePath(junk)}); err != nil || stranded {
+		t.Errorf("both copies ignored: stranded = %v, %v; want false", stranded, err)
+	}
+	dbtest.SeedFile(t, s.DB(), 1, path.ToSourcePath(card), "IMG_1.jpg", 5)
+	dbtest.SeedHash(t, s.DB(), 1, "same")
+	dbtest.SeedFile(t, s.DB(), 2, path.ToSourcePath(junk), "IMG_1.jpg", 5)
+	dbtest.SeedHash(t, s.DB(), 2, "same")
+	dbtest.SeedEntry(t, s.DB(), 2, path.ToSourcePath(filepath.Join(junk, "IMG_1.jpg")), "2024/IMG_1.jpg") // the copy elected
+	seedDraft := filepath.Join(s.OutputDir(), vfs.DraftFileName)
+	if err := os.WriteFile(seedDraft, []byte(`{"seq":1,"op":"drop"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if ask, err := s.ReplansOverEdits(ctx, ignoring(junk)); err != nil || !ask {
+		t.Errorf("ReplansOverEdits = %v, %v; want it to ask: the ignore re-plans over the edits", ask, err)
+	}
+	if err := s.UpdateSettings(ctx, s.OutputDir(), ignoring(junk), noPlaces); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.CopyPlan(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Files != 1 {
+		t.Errorf("CopyPlan after ignoring the copy planned: %d files, want the twin outside it planned instead", p.Files)
+	}
+}
+
 // A front end asks before a save that re-plans while Organise edits wait:
 // never for a change to ignored folders alone, nor with no edits waiting.
 func TestReplansOverEdits(t *testing.T) {
@@ -377,7 +432,7 @@ func TestReplansOverEdits(t *testing.T) {
 	}
 	ask := func(edit func(*config.Settings) error) bool {
 		t.Helper()
-		got, err := s.ReplansOverEdits(edit)
+		got, err := s.ReplansOverEdits(context.Background(), edit)
 		if err != nil {
 			t.Fatal(err)
 		}

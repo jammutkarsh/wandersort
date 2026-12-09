@@ -53,6 +53,7 @@ Run the binary with `HOME` pointed at a scratch folder: `--output-path` becomes 
 9b.27. `[H]` macOS: rename an ignored folder in letter case only (`Junk` → `junk`), put a new photo in it and add its parent again → nothing from it is added; do the same to a copy-as-is folder → its new photo still goes to `<its name>/`.
 9b.28. `[H]` macOS: Ignore `Junk`, rename it `junk` in Finder, shift+tab back round to Add → it is listed once, as `junk`; adding `junk` again in Copy as is changes that entry (no second one), then `ctrl+x` on it says "Stopped copying … as is." and the folder is scanned plainly again.
 9b.29. `[H]` Settings → open the Home row, go to Add and Ignore a folder, come back and save a home town → the folder is still listed `ignored` (Add) and still skipped by the next add.
+9b.30. `[H]` put the same photo in `<card>/` and `<Junk>/` so the scan plans the `<Junk>` copy, rename a folder in Organise, then Ignore `<Junk>` → Add asks "Start your Organise edits over?"; yes → To copy still counts the photo, and Copy brings in the `<card>` copy.
 
 Settings and the plan are written together: a library never holds settings its plan was not built from. Use a library of a few thousand files so a re-plan lasts long enough to act during it; close the app before any `sqlite3` step (the app holds the database exclusively).
 

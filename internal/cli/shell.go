@@ -701,7 +701,7 @@ func (m *shellModel) saveFolderRule(msg tui.FolderRuleMsg) tea.Cmd {
 	}
 	before := m.a.Settings()
 	m.a.settingsToSave = &before // in flight: shown as it was until the rules are known
-	a, paths := m.a, path.New()
+	a, paths, ctx := m.a, path.New(), m.ctx
 	return func() tea.Msg {
 		edit := folderRuleEdit(paths, msg)
 		after := before
@@ -710,7 +710,7 @@ func (m *shellModel) saveFolderRule(msg tui.FolderRuleMsg) tea.Cmd {
 		}
 		checked := ruleCheckedMsg{msg: msg, edit: edit, after: after, receipt: ruleReceipt(paths, before, after, msg)}
 		if !msg.Confirmed && !after.Equal(before) {
-			checked.ask, checked.err = a.ReplansOverEdits(edit)
+			checked.ask, checked.err = a.ReplansOverEdits(ctx, edit)
 		}
 		return checked
 	}
@@ -746,7 +746,7 @@ func (m *shellModel) ruleChecked(c ruleCheckedMsg) tea.Cmd {
 		// listed as saved until the answer: a no leaves the folder as it was
 		return tea.Batch(m.listRules(), m.forward(tabScan, tui.HomeAskMsg{Ask: tui.Ask{
 			Title:  "Start your Organise edits over?",
-			Detail: "Copying a folder as is, or no longer, sorts the files not copied yet again, so the edits made in Organise are lost.",
+			Detail: "This sorts the files not copied yet again (a folder copied as is, or no longer, or a duplicate's other copy to bring in), so the edits made in Organise are lost.",
 			Action: "go ahead",
 			Msg:    confirmed,
 		}}))
@@ -757,7 +757,8 @@ func (m *shellModel) ruleChecked(c ruleCheckedMsg) tea.Cmd {
 	m.screens[tabReview] = nil
 	rules := m.refresh()
 	receipt := c.receipt
-	if m.lib.HasEdits() && !after.SamePlan(before) {
+	// confirmed: it was asked about, so it re-plans, an ignore that strands a duplicate too
+	if m.lib.HasEdits() && (!after.SamePlan(before) || c.msg.Confirmed) {
 		receipt += " Your Organise edits were for the old folders, so they start over."
 	}
 	a, dir, edit := m.a, m.a.saveDir, m.a.saveEdit

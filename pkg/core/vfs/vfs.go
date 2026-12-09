@@ -115,6 +115,31 @@ func (v *VFS) Run(ctx context.Context) (int, error) {
 	return count, nil
 }
 
+// IgnoringStrandsDuplicates reports whether ignoring the folders ignored
+// (source-path form, every spelling) would leave a photo copied by nobody: a
+// planned file under them has a twin outside them, unplaced, that the plan
+// never elected. A copy leaves the ignored file out, so only a new plan, which
+// elects the twin, brings the photo in.
+func IgnoringStrandsDuplicates(ctx context.Context, database *db.DB, ignored []string) (bool, error) {
+	if len(ignored) == 0 {
+		return false, nil
+	}
+	under, args := db.UnderAny("fr.file_dir", ignored)
+	twinUnder, twinArgs := db.UnderAny("fr2.file_dir", ignored)
+	var stranded bool
+	if err := database.SQL.GetContext(ctx, &stranded, `SELECT EXISTS (
+		SELECT 1 FROM virtual_fs_entries ve
+		JOIN file_registry fr ON fr.id = ve.file_id AND fr.placed = 0
+		JOIN file_metadata fm ON fm.file_id = fr.id
+		JOIN file_metadata fm2 ON fm2.file_hash = fm.file_hash AND fm2.file_sha256 = fm.file_sha256 AND fm2.file_id != fr.id
+		JOIN file_registry fr2 ON fr2.id = fm2.file_id AND fr2.placed = 0
+		WHERE `+under+` AND NOT `+twinUnder+`
+		AND fr2.id NOT IN (SELECT file_id FROM virtual_fs_entries))`, append(args, twinArgs...)...); err != nil {
+		return false, fmt.Errorf("look for duplicates an ignore strands: %w", err)
+	}
+	return stranded, nil
+}
+
 // placedPaths is every library-relative path a placed file holds; new names
 // never take one.
 func placedPaths(ctx context.Context, q sqlx.QueryerContext) ([]string, error) {
