@@ -508,14 +508,23 @@ func (m *HomeModel) saveSelected() tea.Cmd {
 	if mode == e.mode {
 		return nil
 	}
-	if mode == ModeAdd {
-		m.entries = slices.Clone(m.entries)
-		m.entries[i].mode, m.entries[i].sendTo, m.entries[i].added = ModeAdd, "", true
-	}
+	m.setEntryMode(i, mode)
 	if mode == ModeCopyAsIs && !slices.Contains(m.copied, e.key) {
 		m.copied = append(slices.Clone(m.copied), e.key)
 	}
 	return func() tea.Msg { return FolderRuleMsg{Dirs: []string{e.dir}, Mode: mode} }
+}
+
+// setEntryMode shows entry i in mode from the moment it is asked for, so
+// nothing (ctrl+x on the input) takes a folder made a rule for one added here;
+// the rules the shell sends back then settle it (a copy-as-is entry names its
+// folder once saved). Add keeps it listed without a rule.
+func (m *HomeModel) setEntryMode(i int, mode FolderMode) {
+	m.entries = slices.Clone(m.entries)
+	m.entries[i].mode, m.entries[i].sendTo = mode, ""
+	if mode == ModeAdd {
+		m.entries[i].added = true
+	}
 }
 
 // walkSteps is the walk's stops: the entries, newest first, then the folders
@@ -702,10 +711,7 @@ func (m *HomeModel) addDropped(text string) (cmd tea.Cmd, added bool) {
 		switch {
 		case i >= 0:
 			was = m.entries[i].mode
-			if m.mode == ModeAdd {
-				m.entries = slices.Clone(m.entries)
-				m.entries[i].mode, m.entries[i].sendTo, m.entries[i].added = ModeAdd, "", true
-			}
+			m.setEntryMode(i, m.mode)
 		case m.mode == ModeAdd:
 			m.entries = append(slices.Clone(m.entries), homeEntry{dir: dir, key: key, added: true})
 		}

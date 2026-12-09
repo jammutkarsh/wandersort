@@ -60,6 +60,7 @@ Run the binary with `HOME` pointed at a scratch folder: `--output-path` becomes 
 9b.34. `[H]` drop `<walls>` and a folder named `2023` together in Copy as is → `<walls>` is saved; the receipt says "Copying …walls as is, into walls/." and why `2023` wasn't.
 9b.35. `[H]` drop the same folder twice in one drop (`'<a>' '<a>/'`) in Ignore → one receipt line for it.
 9b.36. `[H]` Copy as is `<photos>/<walls>`, then Ignore `<photos>` → `<walls>` is listed violet with `ignored`, not `→ walls/`.
+9b.37. `[H]` add a folder in Add mode, select it, `ctrl+t` to Copy as is and enter, then at once `ctrl+x` on the empty input → the folder stays listed (blue); again once its rule is saved → it still stays.
 
 Settings and the plan are written together: a library never holds settings its plan was not built from. Use a library of a few thousand files so a re-plan lasts long enough to act during it; close the app before any `sqlite3` step (the app holds the database exclusively).
 

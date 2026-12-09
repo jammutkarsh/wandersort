@@ -472,3 +472,24 @@ func TestHomePickedFolderEndsTheSelection(t *testing.T) {
 		t.Errorf("ctrl+x after the pick asked for %+v; want nothing", ruleMsgs(msgs))
 	}
 }
+
+// A folder added here, then made a rule, is a rule from the moment it is
+// asked for: ctrl+x on the input leaves it, before its rule comes back from
+// the shell and after.
+func TestHomeCtrlXKeepsAFolderMadeARule(t *testing.T) {
+	m, home := rulesHome(t, HomeConfig{}, "trip")
+	m = typeHome(m, "~/trip")
+	m, _ = press(t, m, up)
+	m, _ = press(t, m, ctrlT) // copy as is
+	m, msgs := press(t, m, enter)
+	if len(ruleMsgs(msgs)) != 1 {
+		t.Fatalf("enter asked for %+v, want the rule", ruleMsgs(msgs))
+	}
+	if m, _ = press(t, m, ctrlX); len(m.entries) != 1 {
+		t.Errorf("ctrl+x before the rule came back removed it: entries %q", entryLines(m))
+	}
+	m = withRules(m, config.FolderRule{Source: source(home, "trip"), SendTo: "trip"})
+	if m, _ = press(t, m, ctrlX); len(m.entries) != 1 {
+		t.Errorf("ctrl+x after the rule came back removed it: entries %q", entryLines(m))
+	}
+}
