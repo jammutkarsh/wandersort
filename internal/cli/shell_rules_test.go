@@ -57,6 +57,19 @@ func landSave(t *testing.T, m shellModel) shellModel {
 	return listed(next.(shellModel))
 }
 
+// ruleAsked is m once it worked out the Add tab's rule change msg off the UI
+// goroutine, as the command it returns does; a change refused runs nothing.
+func ruleAsked(m shellModel, msg tui.FolderRuleMsg) shellModel {
+	idle := m.a.settingsToSave == nil
+	next, cmd := m.Update(msg)
+	m = next.(shellModel)
+	if !idle || cmd == nil {
+		return m
+	}
+	next, _ = m.Update(cmd())
+	return next.(shellModel)
+}
+
 // listed is m once the folders of the rules it shows were looked for, as the
 // listing command the shell returns does.
 func listed(m shellModel) shellModel {
@@ -82,8 +95,7 @@ func TestAddTabSavesFolderRules(t *testing.T) {
 	m := rulesShell(t)
 	dir, source := folder(t, "My walls")
 
-	next, _ := m.Update(tui.FolderRuleMsg{Dirs: []string{dir}, Mode: tui.ModeCopyAsIs})
-	m = listed(next.(shellModel))
+	m = listed(ruleAsked(m, tui.FolderRuleMsg{Dirs: []string{dir}, Mode: tui.ModeCopyAsIs}))
 	want := []config.FolderRule{{Source: source, SendTo: "My-walls"}}
 	if m.a.settingsToSave == nil || !slices.Equal(m.a.settingsToSave.FolderRules, want) {
 		t.Fatalf("handed over %+v, want rules %+v", m.a.settingsToSave, want)
@@ -93,15 +105,13 @@ func TestAddTabSavesFolderRules(t *testing.T) {
 	}
 	m = landSave(t, m)
 
-	next, _ = m.Update(tui.FolderRuleMsg{Dirs: []string{dir}, Mode: tui.ModeIgnore})
-	m = next.(shellModel)
+	m = ruleAsked(m, tui.FolderRuleMsg{Dirs: []string{dir}, Mode: tui.ModeIgnore})
 	if want := []config.FolderRule{{Source: source}}; m.a.settingsToSave == nil || !slices.Equal(m.a.settingsToSave.FolderRules, want) {
 		t.Fatalf("ignoring it after: handed over %+v, want rules %+v", m.a.settingsToSave, want)
 	}
 	m = landSave(t, m)
 
-	next, _ = m.Update(tui.FolderRuleMsg{Dirs: []string{dir}, Mode: tui.ModeAdd})
-	m = next.(shellModel)
+	m = ruleAsked(m, tui.FolderRuleMsg{Dirs: []string{dir}, Mode: tui.ModeAdd})
 	if m.a.settingsToSave == nil || len(m.a.settingsToSave.FolderRules) != 0 {
 		t.Fatalf("removing it: handed over %+v, want no rules", m.a.settingsToSave)
 	}
@@ -121,28 +131,25 @@ func TestAddTabAsksBeforeEditsStartOver(t *testing.T) {
 	}
 	walls, _ := folder(t, "walls")
 
-	next, _ := m.Update(tui.FolderRuleMsg{Dirs: []string{walls}, Mode: tui.ModeCopyAsIs})
-	m = next.(shellModel)
+	m = ruleAsked(m, tui.FolderRuleMsg{Dirs: []string{walls}, Mode: tui.ModeCopyAsIs})
 	if m.a.settingsToSave != nil || !strings.Contains(addTab(m), "Organise edits") {
 		t.Fatalf("handed over %+v; want nothing yet and a question:\n%s", m.a.settingsToSave, addTab(m))
 	}
-	next, _ = m.Update(tui.KeyMsgFor("left")) // yes
+	next, _ := m.Update(tui.KeyMsgFor("left")) // yes
 	m = next.(shellModel)
 	next, cmd := m.Update(tui.KeyMsgFor("enter"))
 	m = next.(shellModel)
 	if cmd == nil {
 		t.Fatal("yes sent nothing")
 	}
-	next, _ = m.Update(cmd())
-	m = next.(shellModel)
+	m = ruleAsked(m, cmd().(tui.FolderRuleMsg))
 	if m.a.settingsToSave == nil || !strings.Contains(addTab(m), "start over") {
 		t.Fatalf("confirmed: handed over %+v; want it saved and the receipt saying the edits start over:\n%s", m.a.settingsToSave, addTab(m))
 	}
 	m.a.settingsToSave = nil
 
 	skip, _ := folder(t, "skip")
-	next, _ = m.Update(tui.FolderRuleMsg{Dirs: []string{skip}, Mode: tui.ModeIgnore})
-	m = next.(shellModel)
+	m = ruleAsked(m, tui.FolderRuleMsg{Dirs: []string{skip}, Mode: tui.ModeIgnore})
 	if m.a.settingsToSave == nil || strings.Contains(addTab(m), "start over") {
 		t.Errorf("ignoring: handed over %+v; want it saved without a question:\n%s", m.a.settingsToSave, addTab(m))
 	}
@@ -154,8 +161,7 @@ func TestAddTabSavesFoldersDroppedTogether(t *testing.T) {
 	m := rulesShell(t)
 	first, firstSource := folder(t, "first")
 	second, secondSource := folder(t, "second")
-	next, _ := m.Update(tui.FolderRuleMsg{Dirs: []string{first, second}, Mode: tui.ModeIgnore})
-	m = next.(shellModel)
+	m = ruleAsked(m, tui.FolderRuleMsg{Dirs: []string{first, second}, Mode: tui.ModeIgnore})
 	want := []config.FolderRule{{Source: firstSource}, {Source: secondSource}}
 	if m.a.settingsToSave == nil || !slices.Equal(m.a.settingsToSave.FolderRules, want) {
 		t.Fatalf("handed over %+v, want rules %+v", m.a.settingsToSave, want)
@@ -164,8 +170,7 @@ func TestAddTabSavesFoldersDroppedTogether(t *testing.T) {
 		t.Errorf("the receipt should name both folders:\n%s", v)
 	}
 	// a second change while the first saves is refused, and says why
-	next, _ = m.Update(tui.FolderRuleMsg{Dirs: []string{first}, Mode: tui.ModeAdd})
-	if v := addTab(next.(shellModel)); !strings.Contains(v, "still saving the new settings") {
+	if v := addTab(ruleAsked(m, tui.FolderRuleMsg{Dirs: []string{first}, Mode: tui.ModeAdd})); !strings.Contains(v, "still saving the new settings") {
 		t.Errorf("a change while one saves should say the settings are still saving:\n%s", v)
 	}
 }
@@ -229,10 +234,9 @@ func TestAddTabShowsAFolderInsideACopyAsIsOne(t *testing.T) {
 	if err := os.Mkdir(phone, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	next, _ := m.Update(tui.FolderRuleMsg{Dirs: []string{walls}, Mode: tui.ModeCopyAsIs})
-	m = landSave(t, next.(shellModel))
+	m = landSave(t, ruleAsked(m, tui.FolderRuleMsg{Dirs: []string{walls}, Mode: tui.ModeCopyAsIs}))
 	for _, k := range []tea.KeyMsg{{Type: tea.KeyRunes, Runes: []rune(phone)}, {Type: tea.KeyEnter}} {
-		next, _ = m.Update(k)
+		next, _ := m.Update(k)
 		m = next.(shellModel)
 	}
 	if v := addTab(m); !strings.Contains(v, "My phone → walls/My-phone/") {
@@ -262,10 +266,8 @@ func TestAddTabEscLeavesASelectionFirst(t *testing.T) {
 func TestAddTabSaysWhatStopped(t *testing.T) {
 	m := rulesShell(t)
 	dir, _ := folder(t, "skip")
-	next, _ := m.Update(tui.FolderRuleMsg{Dirs: []string{dir}, Mode: tui.ModeIgnore})
-	m = landSave(t, next.(shellModel))
-	next, _ = m.Update(tui.FolderRuleMsg{Dirs: []string{dir}, Mode: tui.ModeAdd, Removed: true})
-	m = next.(shellModel)
+	m = landSave(t, ruleAsked(m, tui.FolderRuleMsg{Dirs: []string{dir}, Mode: tui.ModeIgnore}))
+	m = ruleAsked(m, tui.FolderRuleMsg{Dirs: []string{dir}, Mode: tui.ModeAdd, Removed: true})
 	if v := addTab(m); !strings.Contains(v, "Stopped ignoring") {
 		t.Errorf("the receipt should say ignoring stopped:\n%s", v)
 	}
@@ -278,8 +280,7 @@ func TestAddTabRuleFollowsAFolderRenamedInCase(t *testing.T) {
 	m := rulesShell(t)
 	old, oldSource := folder(t, "Junk")
 	now := filepath.Join(filepath.Dir(old), "junk")
-	next, _ := m.Update(tui.FolderRuleMsg{Dirs: []string{old}, Mode: tui.ModeIgnore})
-	m = landSave(t, next.(shellModel))
+	m = landSave(t, ruleAsked(m, tui.FolderRuleMsg{Dirs: []string{old}, Mode: tui.ModeIgnore}))
 	if err := os.Rename(old, now); err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +289,7 @@ func TestAddTabRuleFollowsAFolderRenamedInCase(t *testing.T) {
 	}
 	m = listed(m)
 	for _, k := range []tea.KeyMsg{{Type: tea.KeyRunes, Runes: []rune(now)}, {Type: tea.KeyEnter}} {
-		next, _ = m.Update(k)
+		next, _ := m.Update(k)
 		m = next.(shellModel)
 	}
 	listedJunk := 0
@@ -302,18 +303,39 @@ func TestAddTabRuleFollowsAFolderRenamedInCase(t *testing.T) {
 		t.Errorf("the renamed folder is listed %d times, want once:\n%s", listedJunk, addTab(m))
 	}
 
-	next, _ = m.Update(tui.FolderRuleMsg{Dirs: []string{now}, Mode: tui.ModeCopyAsIs})
-	m = next.(shellModel)
+	m = ruleAsked(m, tui.FolderRuleMsg{Dirs: []string{now}, Mode: tui.ModeCopyAsIs})
 	if want := []config.FolderRule{{Source: oldSource, SendTo: "junk"}}; m.a.settingsToSave == nil || !slices.Equal(m.a.settingsToSave.FolderRules, want) {
 		t.Fatalf("copying it as is: handed over %+v, want its one rule changed: %+v", m.a.settingsToSave, want)
 	}
 	m = landSave(t, m)
-	next, _ = m.Update(tui.FolderRuleMsg{Dirs: []string{now}, Mode: tui.ModeAdd, Removed: true})
-	m = next.(shellModel)
+	m = ruleAsked(m, tui.FolderRuleMsg{Dirs: []string{now}, Mode: tui.ModeAdd, Removed: true})
 	if m.a.settingsToSave == nil || len(m.a.settingsToSave.FolderRules) != 0 {
 		t.Fatalf("stopping it: handed over %+v, want no rule", m.a.settingsToSave)
 	}
 	if v := addTab(m); !strings.Contains(v, "Stopped copying") {
 		t.Errorf("the receipt should say copying as is stopped:\n%s", v)
+	}
+}
+
+// A rule change is worked out off the UI goroutine (the rule funcs look at
+// folders on disk, which a network share can hang): the message itself only
+// marks a save in flight, so another change is refused at once, and the rule
+// is handed over when the worked-out change comes back.
+func TestAddTabWorksRulesOutOffTheUIGoroutine(t *testing.T) {
+	m := rulesShell(t)
+	walls, source := folder(t, "walls")
+	next, check := m.Update(tui.FolderRuleMsg{Dirs: []string{walls}, Mode: tui.ModeIgnore})
+	m = next.(shellModel)
+	if m.a.settingsToSave == nil || len(m.a.settingsToSave.FolderRules) != 0 {
+		t.Fatalf("handed over %+v at once; want a save in flight with the settings as they were", m.a.settingsToSave)
+	}
+	other, _ := folder(t, "other")
+	if v := addTab(ruleAsked(m, tui.FolderRuleMsg{Dirs: []string{other}, Mode: tui.ModeIgnore})); !strings.Contains(v, "still saving") {
+		t.Errorf("a second change while the first is worked out should be refused:\n%s", v)
+	}
+	next, _ = m.Update(check())
+	m = next.(shellModel)
+	if want := []config.FolderRule{{Source: source}}; m.a.settingsToSave == nil || !slices.Equal(m.a.settingsToSave.FolderRules, want) {
+		t.Errorf("worked out: handed over %+v, want %+v", m.a.settingsToSave, want)
 	}
 }

@@ -351,7 +351,8 @@ func (s *Session) UpdateSettings(ctx context.Context, dir string, edit func(*con
 
 // ReplansOverEdits reports whether saving edit now would re-plan while
 // Organise edits wait, so they would be lost: what a front end asks about
-// before it saves. An edit that fails says why.
+// before it saves. An edit that fails says why. The edit may look at folders
+// on disk (the rule funcs do): call it off a UI goroutine.
 func (s *Session) ReplansOverEdits(edit func(*config.Settings) error) (bool, error) {
 	before := s.Settings()
 	after := copySettings(before)
