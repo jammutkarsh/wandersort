@@ -1064,9 +1064,6 @@ func (m shellModel) scanRunning() bool {
 	return s != nil && s.Busy()
 }
 
-// planChanging reports whether a scan or a settings re-plan is rewriting the plan.
-func (m shellModel) planChanging() bool { return m.scanRunning() || m.replanning() }
-
 // replanning reports a settings save handed over or running: the plan is about
 // to be replaced. Set on the UI goroutine, so the very next message finds it.
 func (m shellModel) replanning() bool { return m.a.settingsToSave != nil || m.a.Work.Rewriting() }
