@@ -453,8 +453,8 @@ func (m shellModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmd, rules, m.forward(tabScan, tui.HomeNoteMsg{Text: msg.note}))
 
 	case replanDoneMsg:
-		m.a.settingsToSave = nil // landed or not, the library's own settings are the ones to show
-		rules := m.refresh()     // the plan was just rewritten
+		m.a.settingsToSave, m.a.saveEdit = nil, nil // landed or not, the library's own settings are the ones to show
+		rules := m.refresh()                        // the plan was just rewritten
 		if msg.err == nil {
 			return m, rules
 		}
@@ -687,7 +687,8 @@ func (m *shellModel) settingsSaved(receipt string) tea.Cmd {
 	if m.lib.HasEdits() && !s.SamePlan(m.a.Settings()) {
 		cmd = m.forward(tabScan, tui.HomeNoteMsg{Text: receipt + " Your Organise edits were for the old folders, so they start over."})
 	}
-	return tea.Batch(cmd, rules, m.saveSettings(*s))
+	a, dir, edit := m.a, m.a.saveDir, m.a.saveEdit
+	return tea.Batch(cmd, rules, m.save(func(ctx context.Context) error { return a.UpdateSettings(ctx, dir, edit) }))
 }
 
 // saveFolderRule works out the folder rules the Add tab asked for off the UI
@@ -752,14 +753,14 @@ func (m *shellModel) ruleChecked(c ruleCheckedMsg) tea.Cmd {
 	}
 	// handed over: shown and saved from now, and nothing else saves meanwhile
 	after := c.after
-	m.a.settingsToSave = &after
+	m.a.settingsToSave, m.a.saveEdit, m.a.saveDir = &after, c.edit, m.a.OutputDir()
 	m.screens[tabReview] = nil
 	rules := m.refresh()
 	receipt := c.receipt
 	if m.lib.HasEdits() && !after.SamePlan(before) {
 		receipt += " Your Organise edits were for the old folders, so they start over."
 	}
-	a, dir, edit := m.a, m.a.OutputDir(), c.edit
+	a, dir, edit := m.a, m.a.saveDir, m.a.saveEdit
 	return tea.Batch(rules, m.forward(tabScan, tui.HomeNoteMsg{Text: receipt}),
 		m.save(func(ctx context.Context) error { return a.UpdateSettings(ctx, dir, edit) }))
 }
@@ -820,13 +821,6 @@ type libraryEmptiedMsg struct {
 
 // replanDoneMsg reports a settings save ending; only a failure says anything.
 type replanDoneMsg struct{ err error }
-
-// saveSettings saves s into the library with the plan rebuilt from it, off the
-// UI goroutine.
-func (m *shellModel) saveSettings(s config.Settings) tea.Cmd {
-	a := m.a
-	return m.save(func(ctx context.Context) error { return a.SaveSettings(ctx, s) })
-}
 
 // save runs a settings save off the UI goroutine and reports how it ended.
 func (m *shellModel) save(run func(context.Context) error) tea.Cmd {

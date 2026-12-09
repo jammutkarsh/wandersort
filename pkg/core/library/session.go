@@ -228,6 +228,10 @@ var ErrReplanning = errors.New("still saving the new settings; try again in a mo
 // while the save waited: the settings were chosen for the other one.
 var ErrLibraryChanged = errors.New("the library changed before these settings were saved; nothing was saved")
 
+// ErrSettingsChanged refuses a settings save made from settings the library
+// no longer holds: saving it would undo the change made since.
+var ErrSettingsChanged = errors.New("the settings changed since they were shown; nothing was saved, look again and save")
+
 // ErrClosing refuses work once the session is shutting down.
 var ErrClosing = errors.New("shutting down")
 
@@ -259,7 +263,10 @@ func (e *BusyError) Error() string { return fmt.Sprintf("%s (a %s is running)", 
 func (e *BusyError) Unwrap() error { return ErrBusy }
 
 // SaveSettings makes settings the library's, opening it first if none is
-// open. A change rebuilds the plan from them and writes both in one
+// open, provided the library is still dir and its settings still base, the
+// ones settings were made from: otherwise it refuses (ErrLibraryChanged,
+// ErrSettingsChanged) rather than undo a change made since, such as a folder
+// rule. A change rebuilds the plan from them and writes both in one
 // transaction, so the library never holds settings its plan was not built
 // from: a save that fails or is cancelled leaves the library and Settings as
 // they were. A change to ignored folders alone shapes the next scan, not the
@@ -268,9 +275,13 @@ func (e *BusyError) Unwrap() error { return ErrBusy }
 // and meanwhile refuses other saves and switches (ErrReplanning). A scan or
 // copy running refuses it (ErrBusy). places opens the location database the
 // plan names places from; it is waited for before the library is held, so a
-// download never keeps other work off the library.
-func (s *Session) SaveSettings(ctx context.Context, settings config.Settings, places func(context.Context) (*location.Resolver, error)) error {
-	return s.UpdateSettings(ctx, s.OutputDir(), func(current *config.Settings) error {
+// download never keeps other work off the library. A change to some fields
+// only is UpdateSettings.
+func (s *Session) SaveSettings(ctx context.Context, dir string, base, settings config.Settings, places func(context.Context) (*location.Resolver, error)) error {
+	return s.UpdateSettings(ctx, dir, func(current *config.Settings) error {
+		if !current.Equal(base) {
+			return ErrSettingsChanged
+		}
 		*current = copySettings(settings)
 		return nil
 	}, places)

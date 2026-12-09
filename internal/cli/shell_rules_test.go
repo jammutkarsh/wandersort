@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/jammutkarsh/wandersort/pkg/config"
+	"github.com/jammutkarsh/wandersort/pkg/core/library"
 	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
 	"github.com/jammutkarsh/wandersort/pkg/location"
 	"github.com/jammutkarsh/wandersort/pkg/path"
@@ -45,12 +47,12 @@ func folder(t *testing.T, name string) (dir, source string) {
 	return dir, path.ToSourcePath(real)
 }
 
-// landSave saves what was handed over, as the shell's save would, and tells
+// landSave saves what was handed over, as the shell's save does, and tells
 // the shell, then lists the rules as the command it returns would.
 func landSave(t *testing.T, m shellModel) shellModel {
 	t.Helper()
 	noPlaces := func(context.Context) (*location.Resolver, error) { return nil, nil }
-	if err := m.a.Session.SaveSettings(context.Background(), *m.a.settingsToSave, noPlaces); err != nil {
+	if err := m.a.Session.UpdateSettings(context.Background(), m.a.saveDir, m.a.saveEdit, noPlaces); err != nil {
 		t.Fatal(err)
 	}
 	next, _ := m.Update(replanDoneMsg{})
@@ -185,7 +187,7 @@ func TestAddTabListsTheLibrarysRulesOnceOpen(t *testing.T) {
 	saved := config.DefaultSettings()
 	saved.FolderRules = []config.FolderRule{{Source: source, SendTo: "walls"}}
 	noPlaces := func(context.Context) (*location.Resolver, error) { return nil, nil }
-	if err := m.a.Session.SaveSettings(context.Background(), saved, noPlaces); err != nil {
+	if err := m.a.Session.SaveSettings(context.Background(), m.a.OutputDir(), m.a.Settings(), saved, noPlaces); err != nil {
 		t.Fatal(err)
 	}
 	next, _ := m.Update(m.refresh()())
@@ -205,7 +207,7 @@ func TestAddTabListsRulesOffTheUIGoroutine(t *testing.T) {
 	_, source := folder(t, "walls")
 	saved := m.a.Settings()
 	saved.FolderRules = []config.FolderRule{{Source: source, SendTo: "walls"}}
-	if err := m.a.Session.SaveSettings(ctx, saved, noPlaces); err != nil {
+	if err := m.a.Session.SaveSettings(ctx, m.a.OutputDir(), m.a.Settings(), saved, noPlaces); err != nil {
 		t.Fatal(err)
 	}
 
@@ -337,5 +339,41 @@ func TestAddTabWorksRulesOutOffTheUIGoroutine(t *testing.T) {
 	m = next.(shellModel)
 	if want := []config.FolderRule{{Source: source}}; m.a.settingsToSave == nil || !slices.Equal(m.a.settingsToSave.FolderRules, want) {
 		t.Errorf("worked out: handed over %+v, want %+v", m.a.settingsToSave, want)
+	}
+}
+
+// A settings row saves only what it asks about, on the library it was opened
+// on: a folder rule made while the row was open stays, and a row opened on
+// one library never writes into another switched to meanwhile.
+func TestSettingsRowSavesOnlyItsOwnFields(t *testing.T) {
+	m := rulesShell(t)
+	noTowns := func() (*location.Resolver, error) { return nil, nil }
+	form := m.a.newSettingsForm(m.ctx, noTowns)
+	junk, source := folder(t, "junk")
+	m = landSave(t, ruleAsked(m, tui.FolderRuleMsg{Dirs: []string{junk}, Mode: tui.ModeIgnore}))
+	form.mergeDays = false
+	if err := form.save(); err != nil {
+		t.Fatal(err)
+	}
+	m = landSave(t, m)
+	if got := m.a.Settings(); got.MergeSameLocationDays || !slices.Equal(got.FolderRules, []config.FolderRule{{Source: source}}) {
+		t.Errorf("after the row saved: settings %+v, want its answer saved and the rule made meanwhile kept", got)
+	}
+
+	form = m.a.newSettingsForm(m.ctx, noTowns)
+	before := m.a.OutputDir()
+	if err := m.a.Switch(m.ctx, filepath.Join(t.TempDir(), "other")); err != nil {
+		t.Fatal(err)
+	}
+	form.collapse = false
+	if err := form.save(); err != nil {
+		t.Fatal(err)
+	}
+	noPlaces := func(context.Context) (*location.Resolver, error) { return nil, nil }
+	if err := m.a.Session.UpdateSettings(m.ctx, m.a.saveDir, m.a.saveEdit, noPlaces); !errors.Is(err, library.ErrLibraryChanged) {
+		t.Errorf("a row opened on %s saved into %s: %v, want ErrLibraryChanged", before, m.a.OutputDir(), err)
+	}
+	if !m.a.Settings().CollapseLevels {
+		t.Error("the other library took the row's answer")
 	}
 }

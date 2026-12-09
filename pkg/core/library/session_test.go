@@ -134,7 +134,7 @@ func TestSaveSettings(t *testing.T) {
 			changed.Rules = []string{"device"}
 			// saved off the goroutine that keeps reading, as a UI would
 			result := make(chan error, 1)
-			go func() { result <- s.SaveSettings(ctx, changed, noPlaces) }()
+			go func() { result <- s.SaveSettings(ctx, s.OutputDir(), s.Settings(), changed, noPlaces) }()
 			var err error
 		reading:
 			for {
@@ -191,7 +191,7 @@ func TestSaveSettingsReplansOnlyForThePlan(t *testing.T) {
 			}
 			changed := s.Settings()
 			tc.change(t, &changed)
-			if err := s.SaveSettings(ctx, changed, noPlaces); err != nil {
+			if err := s.SaveSettings(ctx, s.OutputDir(), s.Settings(), changed, noPlaces); err != nil {
 				t.Fatal(err)
 			}
 			onDisk, err := config.LoadSettings(ctx, s.DB())
@@ -226,7 +226,7 @@ func TestSaveSettingsRefusesARuleWithoutAFullPath(t *testing.T) {
 		}
 		changed := s.Settings()
 		changed.FolderRules = []config.FolderRule{rule}
-		err := s.SaveSettings(ctx, changed, noPlaces)
+		err := s.SaveSettings(ctx, s.OutputDir(), s.Settings(), changed, noPlaces)
 		if refusal := (*config.FolderRuleError)(nil); !errors.As(err, &refusal) {
 			t.Errorf("rule %+v: SaveSettings = %v, want a FolderRuleError", rule, err)
 		}
@@ -326,6 +326,40 @@ func TestUpdateSettingsKeepsAChangeMadeMeanwhile(t *testing.T) {
 	}
 }
 
+// A whole-settings save is made from settings read earlier: it never undoes
+// a change made since (a folder rule saved meanwhile) nor lands in a library
+// switched to meanwhile; it refuses, and changes nothing.
+func TestSaveSettingsRefusesSettingsReadBefore(t *testing.T) {
+	ctx := context.Background()
+	s := testSession(t)
+	if err := s.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	dir, base := s.OutputDir(), s.Settings()
+	changed := base
+	changed.CollapseLevels = false
+	if err := s.UpdateSettings(ctx, dir, ignoring(t.TempDir()), noPlaces); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveSettings(ctx, dir, base, changed, noPlaces); !errors.Is(err, ErrSettingsChanged) {
+		t.Errorf("a save read before a rule was saved = %v, want ErrSettingsChanged", err)
+	}
+	if got := s.Settings(); !got.CollapseLevels || len(got.FolderRules) != 1 {
+		t.Errorf("after the refused save: %+v, want the rule kept and nothing else changed", got)
+	}
+
+	base = s.Settings()
+	if err := s.Switch(ctx, filepath.Join(t.TempDir(), "other")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveSettings(ctx, dir, base, changed, noPlaces); !errors.Is(err, ErrLibraryChanged) {
+		t.Errorf("a save for the library switched away from = %v, want ErrLibraryChanged", err)
+	}
+	if !s.Settings().CollapseLevels {
+		t.Error("the library switched to took the save")
+	}
+}
+
 // A front end asks before a save that re-plans while Organise edits wait:
 // never for a change to ignored folders alone, nor with no edits waiting.
 func TestReplansOverEdits(t *testing.T) {
@@ -374,7 +408,7 @@ func TestSwitch(t *testing.T) {
 	first := s.OutputDir()
 	settings := s.Settings()
 	settings.Rules = []string{"date"}
-	if err := s.SaveSettings(ctx, settings, noPlaces); err != nil {
+	if err := s.SaveSettings(ctx, s.OutputDir(), s.Settings(), settings, noPlaces); err != nil {
 		t.Fatal(err)
 	}
 	dbtest.SeedFile(t, s.DB(), 1, "/src", "a.jpg", 1)
@@ -393,7 +427,7 @@ func TestSwitch(t *testing.T) {
 
 	settings = s.Settings()
 	settings.Rules = []string{"location"}
-	if err := s.SaveSettings(ctx, settings, noPlaces); err != nil {
+	if err := s.SaveSettings(ctx, s.OutputDir(), s.Settings(), settings, noPlaces); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Switch(ctx, first); err != nil {
@@ -436,7 +470,7 @@ func TestSwitchCarriesSettingsOnlyIntoAnUnusedLibrary(t *testing.T) {
 			}
 			settings := s.Settings()
 			settings.Rules = carried
-			if err := s.SaveSettings(ctx, settings, noPlaces); err != nil {
+			if err := s.SaveSettings(ctx, s.OutputDir(), s.Settings(), settings, noPlaces); err != nil {
 				t.Fatal(err)
 			}
 			dir := filepath.Join(t.TempDir(), "library")
@@ -769,7 +803,7 @@ func TestRewriteRefusesSettingsAndSwitch(t *testing.T) {
 	settings := s.Settings()
 	settings.Rules = []string{"date"}
 	enter, _ := s.Work.StartRewrite()
-	if err := s.SaveSettings(ctx, settings, noPlaces); !errors.Is(err, ErrReplanning) {
+	if err := s.SaveSettings(ctx, s.OutputDir(), s.Settings(), settings, noPlaces); !errors.Is(err, ErrReplanning) {
 		t.Errorf("SaveSettings mid rewrite = %v, want ErrReplanning", err)
 	}
 	if err := s.Switch(ctx, filepath.Join(t.TempDir(), "other")); !errors.Is(err, ErrReplanning) {
@@ -777,7 +811,7 @@ func TestRewriteRefusesSettingsAndSwitch(t *testing.T) {
 	}
 	done, _ := enter()
 	done()
-	if err := s.SaveSettings(ctx, settings, noPlaces); err != nil {
+	if err := s.SaveSettings(ctx, s.OutputDir(), s.Settings(), settings, noPlaces); err != nil {
 		t.Errorf("SaveSettings once the rewrite ended: %v", err)
 	}
 }
@@ -799,7 +833,7 @@ func TestSaveSettingsRefusedWhileTheLibraryIsHeld(t *testing.T) {
 	settings := s.Settings()
 	settings.Rules = []string{"date"}
 	saved := make(chan error, 1)
-	go func() { saved <- s.SaveSettings(ctx, settings, noPlaces) }()
+	go func() { saved <- s.SaveSettings(ctx, s.OutputDir(), s.Settings(), settings, noPlaces) }()
 	select {
 	case err = <-saved:
 		release()
@@ -1042,7 +1076,7 @@ func TestSessionConcurrentUse(t *testing.T) {
 		}
 		settings := s.Settings()
 		settings.CollapseLevels = i%2 == 0
-		if err := s.SaveSettings(ctx, settings, noPlaces); err != nil {
+		if err := s.SaveSettings(ctx, s.OutputDir(), s.Settings(), settings, noPlaces); err != nil {
 			t.Fatal(err)
 		}
 	}

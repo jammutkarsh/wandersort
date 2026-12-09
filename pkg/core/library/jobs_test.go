@@ -95,7 +95,7 @@ func TestStoppedScanKeepsEditsAfterAnIgnore(t *testing.T) {
 	if _, err := settings.IgnoreFolder(r, filepath.Join(base, "Screenshots")); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SaveSettings(ctx, settings, noPlaces); err != nil {
+	if err := s.SaveSettings(ctx, s.OutputDir(), s.Settings(), settings, noPlaces); err != nil {
 		t.Fatal(err)
 	}
 
@@ -137,7 +137,7 @@ func TestShutdownNeverWaitsOnAHungRuleFolder(t *testing.T) {
 	if _, err := settings.IgnoreFolder(path.New(), share); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SaveSettings(ctx, settings, noPlaces); err != nil {
+	if err := s.SaveSettings(ctx, s.OutputDir(), s.Settings(), settings, noPlaces); err != nil {
 		t.Fatal(err)
 	}
 	hung := make(chan struct{})

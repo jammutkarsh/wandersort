@@ -31,9 +31,14 @@ type app struct {
 	// the root command's PreRun builds it.
 	*library.Session
 	Deps *install.Coordinator
-	// settingsToSave is a settings form's answer on its way to the library:
-	// the form hands it over, the shell saves it off the UI goroutine
+	// settingsToSave is a settings change on its way to the library, as the
+	// screens show it meanwhile: the form or the Add tab hands it over, and the
+	// shell saves it off the UI goroutine by running saveEdit on the settings
+	// of the library in saveDir as they are then (Session.UpdateSettings), so
+	// a change made since, or another library, is never written over
 	settingsToSave *config.Settings
+	saveEdit       func(*config.Settings) error
+	saveDir        string
 	// rulesHere is the folder rules last found here (the shell's listRules),
 	// listed by a new Add tab at once
 	rulesHere []config.FolderRule
@@ -144,7 +149,7 @@ func (a *app) workflowDeps() workflow.Deps {
 	}
 }
 
-// Open, SaveSettings, UpdateSettings and Restore are the Session's, with a library held
+// Open, UpdateSettings and Restore are the Session's, with a library held
 // elsewhere explained for the terminal; shadowing them leaves no unexplained
 // way in. Switch is not shadowed: only the Settings tab calls it, and the
 // tab words its failures with explain.Error.
@@ -154,11 +159,6 @@ func (a *app) Open(ctx context.Context) error {
 
 func (a *app) Restore(ctx context.Context) error {
 	return explainBusy(a.Session.Restore(ctx))
-}
-
-func (a *app) SaveSettings(ctx context.Context, settings config.Settings) error {
-	places := func(ctx context.Context) (*location.Resolver, error) { return a.Deps.Location(ctx) }
-	return explainBusy(a.Session.SaveSettings(ctx, settings, places))
 }
 
 func (a *app) UpdateSettings(ctx context.Context, dir string, edit func(*config.Settings) error) error {

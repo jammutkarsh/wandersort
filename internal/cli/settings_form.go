@@ -48,9 +48,11 @@ type settingsForm struct {
 	geonames func() (*location.Resolver, error)
 	paths    *path.Resolver
 
-	// base is the settings this edit started from; a save changes only what
-	// the form asks about, so folders sent elsewhere stay as they are
+	// base is the settings this edit started from, shown with its answers
+	// while they save; the save changes only what the form asks about, in
+	// the library dir it was opened on
 	base config.Settings
+	dir  string
 
 	rulesField *tui.Field
 	ex         *settingsExamples
@@ -65,7 +67,7 @@ func (a *app) newSettingsForm(ctx context.Context, geonames func() (*location.Re
 	s := a.shownSettings()
 	paths := path.New()
 	f := &settingsForm{
-		a: a, ctx: ctx, geonames: geonames, paths: paths, base: s,
+		a: a, ctx: ctx, geonames: geonames, paths: paths, base: s, dir: a.OutputDir(),
 		// prefilled with the last library, or the default one
 		out:      paths.RelativeToHome(a.OutputDir()),
 		layout:   layoutChoice(s.Rules),
@@ -215,18 +217,24 @@ func (f *settingsForm) validateTown(s string) error {
 	return install.CheckTown(f.ctx, s, f.geonames)
 }
 
-// save hands the answers to the shell, which saves them into the library.
+// save hands the answers to the shell, which sets them, and nothing else,
+// on the settings of the library the form was opened on.
 func (f *settingsForm) save() error {
 	resolver, _ := f.geonames() // none: the typed town is kept as typed
-	s := f.base
-	s.Rules = f.rules()
-	s.CollapseLevels, s.SavedPlacesDateOnly, s.MergeSameLocationDays = f.collapse, f.dateOnly, f.mergeDays
 	home, err := resolver.TownName(f.ctx, f.home)
 	if err != nil {
 		return err
 	}
-	s.SetHome(home)
-	f.a.settingsToSave = &s
+	rules, collapse, dateOnly, mergeDays := f.rules(), f.collapse, f.dateOnly, f.mergeDays
+	edit := func(s *config.Settings) error {
+		s.Rules = slices.Clone(rules)
+		s.CollapseLevels, s.SavedPlacesDateOnly, s.MergeSameLocationDays = collapse, dateOnly, mergeDays
+		s.SetHome(home)
+		return nil
+	}
+	shown := f.base
+	_ = edit(&shown)
+	f.a.settingsToSave, f.a.saveEdit, f.a.saveDir = &shown, edit, f.dir
 	return nil
 }
 
