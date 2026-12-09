@@ -411,3 +411,21 @@ func TestAddTabShowsACopyAsIsFolderInsideAnIgnoredOne(t *testing.T) {
 		}
 	}
 }
+
+// Two looks at the same rules answered out of order: the later look wins,
+// so a folder unplugged between them stays off the list.
+func TestAddTabKeepsTheLatestLookAtTheRules(t *testing.T) {
+	m := rulesShell(t)
+	walls, _ := folder(t, "walls")
+	m = landSave(t, ruleAsked(m, tui.FolderRuleMsg{Dirs: []string{walls}, Mode: tui.ModeCopyAsIs}))
+	earlier := m.listRules()()
+	if err := os.Remove(walls); err != nil { // its drive unplugged
+		t.Fatal(err)
+	}
+	later := m.listRules()()
+	next, _ := m.Update(later)
+	next, _ = next.(shellModel).Update(earlier)
+	if v := addTab(next.(shellModel)); strings.Contains(v, "→ walls/") {
+		t.Errorf("an earlier look, answered last, listed the unplugged folder again:\n%s", v)
+	}
+}

@@ -371,10 +371,10 @@ func (m shellModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.ruleChecked(msg)
 
 	case rulesHereMsg:
-		if !slices.Equal(msg.all, m.a.shownSettings().FolderRules) {
-			return m, nil // read for rules since changed; a newer read follows
+		if !slices.Equal(msg.all, m.a.shownSettings().FolderRules) || msg.seq < m.a.rulesShown {
+			return m, nil // read for rules since changed, or before a look already shown
 		}
-		m.a.rulesHere = msg.here
+		m.a.rulesHere, m.a.rulesShown = msg.here, msg.seq
 		return m, m.forward(tabScan, tui.HomeRulesMsg{Rules: msg.here})
 
 	case tui.SettingsSavedMsg:
@@ -967,15 +967,20 @@ func (m *shellModel) refresh() tea.Cmd {
 }
 
 // rulesHereMsg is the folder rules all, and those of them whose folders were
-// found here.
-type rulesHereMsg struct{ all, here []config.FolderRule }
+// found here, by the look numbered seq.
+type rulesHereMsg struct {
+	all, here []config.FolderRule
+	seq       int
+}
 
 // listRules looks for the folders of the rules shown on disk off the UI
 // goroutine, so a rule on a hung network drive never freezes the terminal;
 // the Add tab lists what it finds (rulesHereMsg).
 func (m *shellModel) listRules() tea.Cmd {
 	s := m.a.shownSettings()
-	return func() tea.Msg { return rulesHereMsg{all: s.FolderRules, here: s.FolderRulesHere()} }
+	m.a.rulesLooks++
+	seq := m.a.rulesLooks
+	return func() tea.Msg { return rulesHereMsg{all: s.FolderRules, here: s.FolderRulesHere(), seq: seq} }
 }
 
 // homeMsg is the library state as the Add tab shows it.

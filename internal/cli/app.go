@@ -42,6 +42,9 @@ type app struct {
 	// rulesHere is the folder rules last found here (the shell's listRules),
 	// listed by a new Add tab at once
 	rulesHere []config.FolderRule
+	// rulesLooks numbers each look at the rules' folders, rulesShown the one
+	// listed: a slow look never replaces a newer one
+	rulesLooks, rulesShown int
 	// Version is the build main.go stamps via -ldflags; `wandersort --version` prints it
 	Version string
 
