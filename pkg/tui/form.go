@@ -226,8 +226,11 @@ func (m *FormModel) fitInput() {
 func (m *FormModel) fillSuggestion(i int) {
 	m.ti.SetValue(m.sugg[i])
 	m.ti.CursorEnd()
-	if f := m.active(); f != nil && f.Value != nil {
-		*f.Value = m.ti.Value()
+	if f := m.active(); f != nil {
+		f.Error = "" // the old ✗ was about text that is gone
+		if f.Value != nil {
+			*f.Value = m.ti.Value()
+		}
 	}
 	m.suggGen++ // invalidate any debounce/query still chasing the pre-fill text
 	m.refreshSuggestions()
@@ -408,7 +411,11 @@ func (m FormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// Update the active input (a plain field or a group's focused sub-input).
 	if f := m.active(); f != nil && f.Kind == FieldInput {
 		var cmd tea.Cmd
+		before := m.ti.Value()
 		m.ti, cmd = m.ti.Update(msg)
+		if m.ti.Value() != before {
+			f.Error = "" // checked again on enter
+		}
 		if f.Value != nil {
 			*f.Value = m.ti.Value()
 		}

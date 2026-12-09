@@ -120,9 +120,11 @@ func (a *app) runAdd(cmd *cobra.Command, paths []string, force bool) error {
 // addResult is add's --json result.
 type addResult struct {
 	jsonOutcome
-	Found      int `json:"found"`
-	Read       int `json:"read"`
-	Planned    int `json:"planned"`
+	Found   int `json:"found"`
+	Read    int `json:"read"`
+	Planned int `json:"planned"`
+	// Sidecars is how many of Planned are edit files (.AAE) travelling with a photo.
+	Sidecars   int `json:"sidecars"`
 	Unreadable int `json:"unreadable"`
 	// Unopened is how many folders and files the walk could not look into.
 	Unopened int `json:"unopened"`
@@ -178,6 +180,9 @@ func (a *app) addPlain(paths []string, force bool, res *addResult) error {
 	res.Unreadable = len(left)
 	pending, _, err := execute.Pending(ctx, a.DB())
 	if err != nil {
+		return err
+	}
+	if res.Sidecars, err = execute.PendingSidecars(ctx, a.DB()); err != nil {
 		return err
 	}
 	if pending == 0 {

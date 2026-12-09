@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -642,5 +643,34 @@ func TestFormEnterDoesNotDrillIntoAFinishedPath(t *testing.T) {
 	model, _ = model.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if got := model.(FormModel); got.Current != 0 || got.ti.Value() != "~/lib" {
 		t.Errorf("enter on a prefix: Current=%d value=%q, want the lone completion taken", got.Current, got.ti.Value())
+	}
+}
+
+// A ✗ from a failed check goes as soon as the text changes, by typing or by completing.
+func TestFormClearsFieldErrorWhenTheTextChanges(t *testing.T) {
+	for name, tc := range map[string]struct {
+		suggest func(string) []string
+		change  string
+	}{
+		"typing":     {nil, "y"},
+		"completing": {func(string) []string { return []string{"~/Pictures", "~/Movies"} }, "tab"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := ""
+			f := &Field{
+				Kind: FieldInput, Title: "Library", Value: &dir, Suggest: tc.suggest,
+				Validator: func(string) error { return errors.New("no such folder") },
+			}
+			m := NewFormModel([]*Field{f}, nil)
+			m.w, m.h = 100, 30
+			m = sendKey(sendKey(m, KeyMsgFor("x")), KeyMsgFor("enter"))
+			if f.Error == "" {
+				t.Fatal("setup: the validator should have set an error")
+			}
+			sendKey(m, KeyMsgFor(tc.change))
+			if f.Error != "" {
+				t.Errorf("error %q stayed after the text changed", f.Error)
+			}
+		})
 	}
 }

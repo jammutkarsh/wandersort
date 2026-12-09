@@ -187,10 +187,12 @@ func (s *Session) Check(ctx context.Context, o verify.Options) (verify.Report, e
 // CopyPlan is what a copy would do now: the files and bytes still to copy,
 // the review edits it applies first, and the room for them.
 type CopyPlan struct {
-	Files int
-	Bytes int64
-	Edits int
-	Space execute.Space
+	Files int // every file, Sidecars included
+	// Sidecars is how many of Files are edit files travelling with a photo.
+	Sidecars int
+	Bytes    int64
+	Edits    int
+	Space    execute.Space
 }
 
 // CopyPlan reads what a copy of the library would do, opening it first, while
@@ -209,6 +211,9 @@ func (s *Session) CopyPlan(ctx context.Context) (CopyPlan, error) {
 	d, outputDir := s.DB(), s.OutputDir()
 	var p CopyPlan
 	if p.Files, p.Bytes, err = execute.Pending(ctx, d); err != nil {
+		return CopyPlan{}, err
+	}
+	if p.Sidecars, err = execute.PendingSidecars(ctx, d); err != nil {
 		return CopyPlan{}, err
 	}
 	if p.Space, err = execute.SpaceFor(ctx, d, outputDir); err != nil {
