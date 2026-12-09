@@ -1017,6 +1017,24 @@ func TestLeftBehindNamesNeverReadFiles(t *testing.T) {
 	}
 }
 
+// A file under an ignored folder isn't left behind: no copy is meant to
+// bring it in, read or not.
+func TestLeftBehindLeavesOutIgnoredFolders(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.New(t)
+	dbtest.SeedFile(t, d, 1, "/card/DCIM", "unread.jpg", 1)
+	dbtest.SeedFile(t, d, 2, "/card/Junk", "unread.jpg", 1)
+	settings := config.DefaultSettings()
+	settings.FolderRules = []config.FolderRule{{Source: "/card/Junk"}}
+	if err := config.SaveSettings(ctx, d, settings); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LeftBehind(ctx, d)
+	if want := []string{filepath.Join("/card/DCIM", "unread.jpg")}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("LeftBehind = %v, %v; want %v", got, err, want)
+	}
+}
+
 // seedPlanWithRename plans one file under 2024/06_June/03 and leaves a review
 // draft in out renaming the day to Goa-Trip. Returns the entry's id.
 func seedPlanWithRename(t *testing.T, d *db.DB, out string) int64 {

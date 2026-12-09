@@ -139,18 +139,24 @@ func ignoredFolders(ctx context.Context, database *db.DB, spell config.Spell) (s
 }
 
 // LeftBehind lists, as source paths, every scanned file no transfer will bring
-// in because it was never read. The next add retries them; anyone about to
-// treat a source as done needs them named.
+// in because it was never read, but those under ignored folders. The next add
+// retries them; anyone about to treat a source as done needs them named. It
+// looks at the ignored folders on disk: call it off a UI goroutine.
 func LeftBehind(ctx context.Context, database *db.DB) ([]string, error) {
+	// none under an ignored folder: no copy is meant to bring those in
+	ignored, args, err := ignoredFolders(ctx, database, config.DiskSpelling)
+	if err != nil {
+		return nil, err
+	}
 	var rows []struct {
 		Dir  string `db:"file_dir"`
 		Name string `db:"file_name"`
 	}
 	if err := database.SQL.SelectContext(ctx, &rows, `
-		SELECT f.file_dir, f.file_name FROM file_registry f
-		WHERE f.placed = 0
-		  AND NOT EXISTS (SELECT 1 FROM file_metadata m WHERE m.file_id = f.id)
-		ORDER BY f.file_dir, f.file_name`); err != nil {
+		SELECT fr.file_dir, fr.file_name FROM file_registry fr
+		WHERE fr.placed = 0 AND NOT `+ignored+`
+		  AND NOT EXISTS (SELECT 1 FROM file_metadata m WHERE m.file_id = fr.id)
+		ORDER BY fr.file_dir, fr.file_name`, args...); err != nil {
 		return nil, fmt.Errorf("list files left behind: %w", err)
 	}
 	paths := make([]string, len(rows))
