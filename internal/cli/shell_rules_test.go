@@ -393,3 +393,21 @@ func TestAddTabSavesTheFoldersItCan(t *testing.T) {
 		t.Errorf("the receipt should name walls once and say why 2023 wasn't saved:\n%s", v)
 	}
 }
+
+// A copy-as-is folder inside a folder ignored later is never scanned, so the
+// Add tab lists it as ignored, not as copied into its library folder.
+func TestAddTabShowsACopyAsIsFolderInsideAnIgnoredOne(t *testing.T) {
+	m := rulesShell(t)
+	parent, _ := folder(t, "photos")
+	walls := filepath.Join(parent, "walls")
+	if err := os.Mkdir(walls, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m = landSave(t, ruleAsked(m, tui.FolderRuleMsg{Dirs: []string{walls}, Mode: tui.ModeCopyAsIs}))
+	m = landSave(t, ruleAsked(m, tui.FolderRuleMsg{Dirs: []string{parent}, Mode: tui.ModeIgnore}))
+	for line := range strings.SplitSeq(addTab(m), "\n") {
+		if strings.Contains(line, "✓") && strings.Contains(line, "walls") && (strings.Contains(line, "→") || !strings.Contains(line, "ignored")) {
+			t.Errorf("a copy-as-is folder inside an ignored one is listed %q, want it ignored", strings.TrimSpace(line))
+		}
+	}
+}

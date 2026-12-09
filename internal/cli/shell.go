@@ -1176,6 +1176,12 @@ func (a *app) homeConfig(ctx context.Context, lastScan []string) tui.HomeConfig 
 			return nil
 		},
 		Rules: a.rulesHere, // as last found; listRules brings them up to date
+		Ignored: func(key string) bool {
+			rules := a.shownSettings()
+			rules.FolderRules = append(slices.Clone(rules.FolderRules), a.rulesHere...)
+			_, ignored := rules.IgnoredFolder(path.FromSourcePath(key))
+			return ignored
+		},
 		CopiedTo: func(key string) string {
 			return vfs.CopiedAsIsTo(append(slices.Clone(a.shownSettings().FolderRules), a.rulesHere...), key)
 		},

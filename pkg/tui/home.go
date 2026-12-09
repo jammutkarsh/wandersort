@@ -130,6 +130,9 @@ type HomeConfig struct {
 	// CopiedTo is the library folder a copy-as-is rule sends the files of a
 	// folder (its key) to, "" for none; nil for none at all.
 	CopiedTo func(key string) string
+	// Ignored reports whether a folder (its key) sits inside a folder the
+	// library ignores, so nothing in it is scanned; nil for none.
+	Ignored func(key string) bool
 }
 
 // folderPickedMsg is the folder dialog's answer.
@@ -799,6 +802,9 @@ func (m HomeModel) entryLine(e homeEntry) string {
 	}
 	folder, cue := m.paths.RelativeToHome(e.dir), ""
 	switch {
+	case mode == e.mode && mode != ModeIgnore && m.cfg.Ignored != nil && m.cfg.Ignored(e.key):
+		// inside an ignored folder: whatever its own mode, never scanned
+		mode, cue = ModeIgnore, " ignored"
 	case mode == ModeCopyAsIs && e.mode == ModeCopyAsIs && e.sendTo != "":
 		cue = " → " + e.sendTo + "/"
 	case mode == ModeIgnore:
