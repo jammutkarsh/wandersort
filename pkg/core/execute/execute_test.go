@@ -307,6 +307,27 @@ func TestPendingCountsWhatRunWouldTransfer(t *testing.T) {
 	}
 }
 
+// PendingSidecars counts only the unplaced sidecars; they stay in Pending's total.
+func TestPendingSidecarsAreCountedApartFromPhotos(t *testing.T) {
+	d := dbtest.New(t)
+	ctx := context.Background()
+	seedApproved(t, d, 1, "a.heic", "abc")
+	seedApproved(t, d, 2, "a.aae", "x")
+	seedApproved(t, d, 3, "placed.aae", "y")
+	dbtest.SeedPlaced(t, d, 3)
+	for _, id := range []int{2, 3} {
+		if _, err := d.SQL.Exec(`UPDATE file_registry SET media_type = 'SIDECAR' WHERE id = ?`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := PendingSidecars(ctx, d); err != nil || n != 1 {
+		t.Fatalf("PendingSidecars = %d, %v; want 1 (the placed one is not pending)", n, err)
+	}
+	if files, _, _ := Pending(ctx, d); files != 2 {
+		t.Errorf("Pending = %d, want 2: the sidecar still copies", files)
+	}
+}
+
 // A failure records op and kind, and a later success in the same store
 // (markResult) removes the row — errors only ever holds live problems.
 func TestMarkResultRecordsAndClearsError(t *testing.T) {

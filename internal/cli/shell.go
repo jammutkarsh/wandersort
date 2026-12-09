@@ -802,7 +802,7 @@ func (m *shellModel) refresh() {
 
 // homeMsg is the library state as the Add tab shows it.
 func homeMsg(s library.State) tui.HomeLibraryMsg {
-	return tui.HomeLibraryMsg{Planned: s.Planned, Placed: s.Placed, Edits: s.Edits}
+	return tui.HomeLibraryMsg{Planned: s.Planned, Sidecars: s.Sidecars, Placed: s.Placed, Edits: s.Edits}
 }
 
 // openSettings places the settings wizard, seeded from the library's own

@@ -19,6 +19,7 @@ import (
 
 	"github.com/jmoiron/sqlx"
 
+	"github.com/jammutkarsh/wandersort/pkg/classifier"
 	"github.com/jammutkarsh/wandersort/pkg/config"
 	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
 	"github.com/jammutkarsh/wandersort/pkg/db"
@@ -93,6 +94,19 @@ func Pending(ctx context.Context, database *db.DB) (files int, bytes int64, err 
 		return 0, 0, fmt.Errorf("count pending files: %w", err)
 	}
 	return n.Files, n.Bytes, nil
+}
+
+// PendingSidecars counts the planned, not yet placed files that are edit
+// sidecars (Photos' .AAE and the like): they travel with a photo, so they are
+// part of Pending but not of "how many photos".
+func PendingSidecars(ctx context.Context, database *db.DB) (int, error) {
+	var n int
+	if err := database.SQL.GetContext(ctx, &n,
+		`SELECT count(*) FROM virtual_fs_entries ve JOIN file_registry fr ON fr.id = ve.file_id
+		WHERE fr.placed = 0 AND fr.media_type = ?`, classifier.MediaTypeSidecar); err != nil {
+		return 0, fmt.Errorf("count pending sidecars: %w", err)
+	}
+	return n, nil
 }
 
 // LeftBehind lists, as source paths, every scanned file no transfer will bring

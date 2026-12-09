@@ -471,8 +471,10 @@ type State struct {
 	// unreadable draft counts as one, so the user still hears about it.
 	Edits int
 
-	// Planned is how many files are proposed and not yet placed.
+	// Planned is how many files are proposed and not yet placed, Sidecars included.
 	Planned int
+	// Sidecars is how many of Planned are edit files travelling with a photo; Planned-Sidecars is the photo count.
+	Sidecars int
 	// Placed is how many files are in the library.
 	Placed int
 	// Exists is "the output folder already holds a library". Known from a
@@ -561,6 +563,9 @@ func (s *Session) State(ctx context.Context) State {
 		// reachable and the screen behind it reports the real error.
 		s.log.Warn("could not count the planned files", "error", err)
 		st.Planned = 1
+	} else if st.Sidecars, err = execute.PendingSidecars(ctx, d); err != nil {
+		s.log.Warn("could not count the planned sidecars", "error", err)
+		st.Sidecars = 0
 	}
 	if st.Placed, err = d.PlacedCount(ctx); err != nil {
 		s.log.Warn("could not count the placed files", "error", err)

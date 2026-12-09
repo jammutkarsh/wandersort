@@ -100,7 +100,7 @@ func (m HomeModel) pickFolder() tea.Cmd {
 // HomeLibraryMsg is where the open library's files stand, for the status above
 // the input: Planned wait to be copied (ctrl+r discards them), Placed are in
 // the library, Edits wait in Organise's draft.
-type HomeLibraryMsg struct{ Planned, Placed, Edits int }
+type HomeLibraryMsg struct{ Planned, Sidecars, Placed, Edits int } // Planned counts Sidecars (edit files that travel with a photo)
 
 // messageFor is how long a warning or note stays above the footer.
 const messageFor = 5 * time.Second
@@ -346,7 +346,7 @@ func (m *HomeModel) walkHistory(step int) {
 // Add lists folders as if typed, for a run to fix and plan again.
 func (m *HomeModel) Add(dirs ...string) {
 	for _, d := range dirs {
-		if d = filepath.Clean(d); !slices.Contains(m.added, d) {
+		if d = filepath.Clean(d); !slices.ContainsFunc(m.added, func(have string) bool { return m.sameFolder(have, d) }) {
 			m.added = append(m.added, d)
 		}
 	}
@@ -398,13 +398,21 @@ func (m *HomeModel) addDropped(text string) (cmd tea.Cmd, added bool) {
 			}
 		}
 		m.err = nil
-		if !slices.Contains(m.added, dir) {
+		// listed once however it was written: ~/x, /Users/me/x/, a symlink to it
+		if !slices.ContainsFunc(m.added, func(have string) bool { return m.sameFolder(have, dir) }) {
 			m.added = append(m.added, dir)
 		}
 		m.ti.SetValue("")
 		m.refresh()
 	}
 	return nil, len(dirs) > 0
+}
+
+// sameFolder reports whether a and b are one folder on disk.
+func (m *HomeModel) sameFolder(a, b string) bool {
+	ra, errA := m.paths.RealPath(a)
+	rb, errB := m.paths.RealPath(b)
+	return errA == nil && errB == nil && ra == rb
 }
 
 // show puts up a warning or a note (one replaces the other) for messageFor; one
@@ -506,7 +514,10 @@ func (m HomeModel) libraryLines() []string {
 	}
 	planned := "nothing"
 	if m.lib.Planned > 0 {
-		planned = human.Plural(m.lib.Planned, "file", "files")
+		planned = human.Plural(m.lib.Planned-m.lib.Sidecars, "file", "files")
+		if m.lib.Sidecars > 0 {
+			planned += ", +" + human.Plural(m.lib.Sidecars, "edit file", "edit files")
+		}
 		if m.lib.Edits > 0 {
 			planned += ", " + human.Plural(m.lib.Edits, "edit", "edits") + " from Organise"
 		}

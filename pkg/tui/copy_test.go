@@ -128,3 +128,12 @@ func TestCopyEscStopsARunningCopy(t *testing.T) {
 		t.Errorf("a second esc must not quit or cancel again: cmd=%v cancelled=%d", cmd, cancelled)
 	}
 }
+
+func TestCopyPlanCountsEditFilesApart(t *testing.T) {
+	if got := (CopyPlan{Files: 15, Sidecars: 5}).countText(); got != "10 files, +5 edit files" {
+		t.Errorf("countText = %q", got)
+	}
+	if got := (CopyPlan{Files: 3}).countText(); got != "3 files" {
+		t.Errorf("countText = %q", got)
+	}
+}

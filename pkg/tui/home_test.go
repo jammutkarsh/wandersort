@@ -342,3 +342,27 @@ func TestHomeFolderPickerOpensOneWindowAtATime(t *testing.T) {
 		t.Error("ctrl+o should work again once the window has closed")
 	}
 }
+
+// The same folder written three ways is listed once.
+func TestHomeListsAFolderOnceHoweverItIsWritten(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	m := NewHomeModel(HomeConfig{})
+	for _, written := range []string{dir, dir + "/", link} {
+		m = typeHome(m, written)
+	}
+	if got := m.Folders(); len(got) != 1 {
+		t.Errorf("folders = %v, want one", got)
+	}
+}
+
+func TestHomeShowsSidecarsApartFromFiles(t *testing.T) {
+	m := NewHomeModel(HomeConfig{})
+	next, _ := m.Update(HomeLibraryMsg{Planned: 15, Sidecars: 5})
+	if got := viewText(next.(HomeModel).View()); !strings.Contains(got, "10 files, +5 edit files") {
+		t.Errorf("view = %q, want the 10 photos and +5 edit files", got)
+	}
+}
