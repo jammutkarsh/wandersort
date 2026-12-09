@@ -16,12 +16,22 @@ import (
 
 // CopyPlan is what a copy would do, read before it starts.
 type CopyPlan struct {
-	Files     int
+	Files     int // every file, Sidecars included
+	Sidecars  int // edit files (.AAE) travelling with a photo
 	Bytes     int64
 	Free      int64
 	FreeKnown bool
 	Fits      bool
 	Edits     int // review edits applied first
+}
+
+// countText is "10 files, +5 edit files": the photos, then the edit files beside them.
+func (p CopyPlan) countText() string {
+	s := human.Plural(p.Files-p.Sidecars, "file", "files")
+	if p.Sidecars > 0 {
+		s += ", +" + human.Plural(p.Sidecars, "edit file", "edit files")
+	}
+	return s
 }
 
 // CopyProblem is every file left out for one reason.
@@ -323,7 +333,7 @@ func (m CopyModel) askView() string {
 		b.WriteString(row(DimText.Render("Every planned file is already in the library. Add folders to plan more."), "", m.w) + "\n")
 		return b.String()
 	}
-	b.WriteString(row(Text.Bold(true).Render("Copy "+human.Plural(plan.Files, "file", "files")+" into your library"), "", m.w) + "\n\n")
+	b.WriteString(row(Text.Bold(true).Render("Copy "+plan.countText()+" into your library"), "", m.w) + "\n\n")
 	b.WriteString(row("Size", volume.HumanBytes(uint64(plan.Bytes)), m.w) + "\n")
 	switch {
 	case !plan.FreeKnown:
@@ -356,7 +366,7 @@ func (m CopyModel) heading() string {
 	case m.state == copyStopping:
 		return Attn.Render("Stopping after this file…")
 	}
-	return Text.Bold(true).Render("Copying " + human.Plural(m.cfg.Plan.Files, "file", "files"))
+	return Text.Bold(true).Render("Copying " + m.cfg.Plan.countText())
 }
 
 func (m CopyModel) belowStages() string {

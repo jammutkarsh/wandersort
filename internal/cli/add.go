@@ -123,7 +123,7 @@ type addResult struct {
 	Found   int `json:"found"`
 	Read    int `json:"read"`
 	Planned int `json:"planned"`
-	// Sidecars is how many of Planned are edit files (.AAE) travelling with a photo.
+	// Sidecars is the edit files (.AAE) not yet copied anywhere in the library, travelling with a photo; Planned counts them too.
 	Sidecars   int `json:"sidecars"`
 	Unreadable int `json:"unreadable"`
 	// Unopened is how many folders and files the walk could not look into.

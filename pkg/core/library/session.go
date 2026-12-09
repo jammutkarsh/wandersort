@@ -563,9 +563,9 @@ func (s *Session) State(ctx context.Context) State {
 		// reachable and the screen behind it reports the real error.
 		s.log.Warn("could not count the planned files", "error", err)
 		st.Planned = 1
-	}
-	if st.Sidecars, err = execute.PendingSidecars(ctx, d); err != nil {
+	} else if st.Sidecars, err = execute.PendingSidecars(ctx, d); err != nil {
 		s.log.Warn("could not count the planned sidecars", "error", err)
+		st.Sidecars = 0
 	}
 	if st.Placed, err = d.PlacedCount(ctx); err != nil {
 		s.log.Warn("could not count the placed files", "error", err)

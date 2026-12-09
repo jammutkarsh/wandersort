@@ -128,7 +128,7 @@ func (a *app) newCopyScreen(session context.Context) (screen tui.Tab, stop conte
 		return nil, nil, err
 	}
 	plan := tui.CopyPlan{
-		Files: p.Files, Bytes: p.Bytes, Edits: p.Edits,
+		Files: p.Files, Sidecars: p.Sidecars, Bytes: p.Bytes, Edits: p.Edits,
 		Free: int64(p.Space.Free), FreeKnown: p.Space.Known, Fits: p.Space.Fits(),
 	}
 
