@@ -453,3 +453,22 @@ func TestHomeSelectionFollowsItsFolder(t *testing.T) {
 		t.Errorf("enter after the selected entry went saved %+v; want nothing", ruleMsgs(msgs))
 	}
 }
+
+// A folder picked in the system window while an entry is selected goes to
+// the list, and the selection ends: rules sent after without that entry
+// leave nothing selected to act on, and the tab draws.
+func TestHomePickedFolderEndsTheSelection(t *testing.T) {
+	m, home := rulesHome(t, HomeConfig{PickFolder: func() (string, error) { return "", nil }}, "skip", "trip")
+	m = withRules(m, config.FolderRule{Source: source(home, "skip")})
+	m, _ = press(t, m, tea.KeyMsg{Type: tea.KeyCtrlO})
+	m, _ = press(t, m, up) // ~/skip, while the window is open
+	next, _ := m.Update(folderPickedMsg{dir: filepath.Join(home, "trip")})
+	m = withRules(next.(HomeModel)) // ~/skip's rule gone
+	if m.Nested() {
+		t.Errorf("still selected (%q) after a folder was picked", m.sel)
+	}
+	_ = m.View()
+	if _, msgs := press(t, m, ctrlX); len(ruleMsgs(msgs)) != 0 {
+		t.Errorf("ctrl+x after the pick asked for %+v; want nothing", ruleMsgs(msgs))
+	}
+}

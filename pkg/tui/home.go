@@ -314,6 +314,7 @@ func (m HomeModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case folderPickedMsg:
 		m.picking = false
+		m.unselect() // the folder picked goes to the input's list
 		switch {
 		case msg.err != nil:
 			return m, m.show(msg.err, "")
@@ -558,8 +559,11 @@ func (m *HomeModel) setRules(rules []config.FolderRule) {
 		}
 	}
 	m.entries = entries
-	// a walk keeps its place by folder; one whose stop left the list ends,
-	// a selection and its preview with it
+	// a selection whose entry left the list ends, its preview with it
+	if m.sel != "" && m.index(m.sel) < 0 {
+		m.unselect()
+	}
+	// a walk keeps its place by folder; one whose stop left the list ends
 	if m.histIdx >= 0 {
 		at := m.walk[m.histIdx]
 		m.walk = m.walkSteps()
