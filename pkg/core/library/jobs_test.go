@@ -8,10 +8,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jammutkarsh/wandersort/pkg/config"
 	"github.com/jammutkarsh/wandersort/pkg/core/execute"
 	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
 	"github.com/jammutkarsh/wandersort/pkg/core/workflow"
 	"github.com/jammutkarsh/wandersort/pkg/install/installtest"
+	"github.com/jammutkarsh/wandersort/pkg/logger"
 	"github.com/jammutkarsh/wandersort/pkg/path"
 )
 
@@ -110,5 +112,56 @@ func TestStoppedScanKeepsEditsAfterAnIgnore(t *testing.T) {
 	}
 	if got := libraryFiles(t, s); len(got) != 1 || filepath.Base(filepath.Dir(got[0])) != "Trip" {
 		t.Errorf("library holds %v; want only a.jpg, in the folder renamed Trip", got)
+	}
+}
+
+// A rule's folder on a network share that never answers holds neither the
+// scan nor a quit: the scan stops looking once the session shuts down, and
+// Shutdown returns.
+func TestShutdownNeverWaitsOnAHungRuleFolder(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	cfg, err := config.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// no t.Cleanup(Close): if the break hangs, a cleanup would hang with it
+	s := New(cfg, logger.NewNoopLogger(), nil)
+	if err := s.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	share, photos := t.TempDir(), t.TempDir()
+	settings := s.Settings()
+	if _, err := settings.IgnoreFolder(path.New(), share); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveSettings(ctx, settings, noPlaces); err != nil {
+		t.Fatal(err)
+	}
+	hung := make(chan struct{})
+	defer close(hung)
+	asked := make(chan struct{}, 1)
+	deps := workflow.Deps{
+		Spell: func(string) (string, error) {
+			select {
+			case asked <- struct{}{}:
+			default:
+			}
+			<-hung
+			return "", errors.New("the share went away")
+		},
+		Exiftool: func(context.Context) (string, error) { return "", errors.New("not needed") },
+		Location: noPlaces,
+	}
+	go func() { _, _ = s.Scan(ctx, []string{photos}, false, deps) }()
+	<-asked
+	shut := make(chan struct{})
+	go func() { s.Shutdown(); close(shut) }()
+	select {
+	case <-shut:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Shutdown waited on a rule folder that never answers")
 	}
 }

@@ -31,6 +31,9 @@ type Deps struct {
 	// OnProgress, when set, hears each file walked and read, and the plan
 	// step starting; called from the scan's own goroutines, so it must not block.
 	OnProgress func(Progress)
+	// Spell looks a rule's folder up on disk (config.Settings.Resolved); nil
+	// is config.DiskSpelling. A test's stub may hang as a network share does.
+	Spell config.Spell
 }
 
 // Phase names a step of a scan.
@@ -70,6 +73,8 @@ type Workflow struct {
 
 	scanner   *scanner.Scanner
 	outputDir string
+	// rules is the library's folder rules as RunScan resolved them
+	rules config.Settings
 
 	workers int
 }
@@ -152,7 +157,13 @@ func (wf *Workflow) RunScan(ctx context.Context, paths []string, force bool) (Re
 	if err != nil {
 		return Result{}, err
 	}
-	roots, err := CheckRoots(wf.path, wf.outputDir, settings.OnDisk(wf.path), paths)
+	// looked up on disk once for the whole scan: the walk and the plan match by it
+	spell := wf.deps.Spell
+	if spell == nil {
+		spell = config.DiskSpelling
+	}
+	wf.rules = settings.Resolved(ctx, wf.db, spell)
+	roots, err := CheckRoots(wf.path, wf.outputDir, wf.rules, paths)
 	if err != nil {
 		wf.log.Warn("Invalid scan roots", "error", err)
 		return Result{}, err
@@ -248,7 +259,7 @@ func (wf *Workflow) workflowPhases(res *Result, force bool) []workflowPhase {
 					defer mu.Unlock()
 					res.Unseen = append(res.Unseen, p)
 				}
-				n, err := wf.scanner.Run(ctx, paths, force)
+				n, err := wf.scanner.Run(ctx, paths, force, wf.rules)
 				if len(res.Unseen) > 0 {
 					slices.Sort(res.Unseen)
 					more := ""
@@ -302,7 +313,7 @@ func (wf *Workflow) workflowPhases(res *Result, force bool) []workflowPhase {
 				if on := wf.deps.OnProgress; on != nil {
 					on(Progress{Phase: PhasePlan})
 				}
-				return vfs.Propose(ctx, wf.db, resolver, &cfg, wf.log)
+				return vfs.Propose(ctx, wf.db, resolver, &cfg, wf.rules.FolderRules, wf.log)
 			},
 			summary: func(count int) string {
 				s := "Sorted " + human.Plural(count, "file", "files") + " into folders"

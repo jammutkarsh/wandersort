@@ -203,7 +203,7 @@ func TestScanner(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if _, err := sc.Run(ctx, []string{root}, false); err != nil {
+			if _, err := sc.Run(ctx, []string{root}, false, stored(t, sc)); err != nil {
 				t.Fatalf("first scan: %v", err)
 			}
 			rows := registryByName(t, d)
@@ -215,7 +215,7 @@ func TestScanner(t *testing.T) {
 				BEGIN SELECT RAISE(ABORT, 'disk full'); END`); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := sc.Run(ctx, []string{root}, false); err == nil {
+			if _, err := sc.Run(ctx, []string{root}, false, stored(t, sc)); err == nil {
 				t.Fatal("re-scan with a lost upsert returned nil, want an error")
 			}
 			if got, ok := registryByName(t, d)["lost.jpg"]; !ok || !got.Read {
@@ -237,7 +237,7 @@ func TestScanner(t *testing.T) {
 				}
 			}
 
-			if _, err := sc.Run(ctx, []string{root}, false); err != nil {
+			if _, err := sc.Run(ctx, []string{root}, false, stored(t, sc)); err != nil {
 				t.Fatalf("first scan: %v", err)
 			}
 			d.Writer.Flush()
@@ -271,7 +271,7 @@ func TestScanner(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if _, err := sc.Run(ctx, []string{root}, false); err != nil {
+			if _, err := sc.Run(ctx, []string{root}, false, stored(t, sc)); err != nil {
 				t.Fatalf("re-scan: %v", err)
 			}
 			d.Writer.Flush()
@@ -306,7 +306,7 @@ func TestScanner(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(root, "delete.jpg"), []byte("doomed bytes"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := sc.Run(ctx, []string{root}, false); err != nil {
+			if _, err := sc.Run(ctx, []string{root}, false, stored(t, sc)); err != nil {
 				t.Fatalf("resurrect scan: %v", err)
 			}
 			d.Writer.Flush()
@@ -326,7 +326,7 @@ func TestScanner(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(root, "keep.jpg"), []byte("unchanged bytes"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := sc.Run(ctx, []string{root}, false); err != nil {
+			if _, err := sc.Run(ctx, []string{root}, false, stored(t, sc)); err != nil {
 				t.Fatalf("first scan: %v", err)
 			}
 			d.Writer.Flush()
@@ -335,7 +335,7 @@ func TestScanner(t *testing.T) {
 			dbtest.SeedHash(t, d, rows["keep.jpg"].ID, "hash-keep")
 
 			// Nothing on disk changes between scans
-			if _, err := sc.Run(ctx, []string{root}, true); err != nil {
+			if _, err := sc.Run(ctx, []string{root}, true, stored(t, sc)); err != nil {
 				t.Fatalf("forced re-scan: %v", err)
 			}
 			d.Writer.Flush()
@@ -361,11 +361,11 @@ func TestScanner(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(root, nfdName), []byte("bytes"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := sc.Run(ctx, []string{root}, false); err != nil {
+			if _, err := sc.Run(ctx, []string{root}, false, stored(t, sc)); err != nil {
 				t.Fatalf("first scan: %v", err)
 			}
 			d.Writer.Flush()
-			if _, err := sc.Run(ctx, []string{root}, false); err != nil {
+			if _, err := sc.Run(ctx, []string{root}, false, stored(t, sc)); err != nil {
 				t.Fatalf("second scan: %v", err)
 			}
 			d.Writer.Flush()
@@ -413,7 +413,7 @@ func TestScanner(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(root, "photo.jpg"), []byte("bytes"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := sc.Run(ctx, []string{root}, false); err != nil {
+			if _, err := sc.Run(ctx, []string{root}, false, stored(t, sc)); err != nil {
 				t.Fatalf("first scan: %v", err)
 			}
 			d.Writer.Flush()
@@ -424,7 +424,7 @@ func TestScanner(t *testing.T) {
 			if err := os.RemoveAll(root); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := sc.Run(ctx, []string{root}, false); err == nil {
+			if _, err := sc.Run(ctx, []string{root}, false, stored(t, sc)); err == nil {
 				t.Fatal("scan of a missing root should fail")
 			}
 			d.Writer.Flush()
@@ -457,7 +457,7 @@ func TestScanner(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if _, err := sc.Run(ctx, []string{rootA, rootB}, false); err != nil {
+			if _, err := sc.Run(ctx, []string{rootA, rootB}, false, stored(t, sc)); err != nil {
 				t.Fatalf("first scan: %v", err)
 			}
 			d.Writer.Flush()
@@ -469,7 +469,7 @@ func TestScanner(t *testing.T) {
 			if err := os.RemoveAll(rootB); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := sc.Run(ctx, []string{rootA, rootB}, false); err == nil {
+			if _, err := sc.Run(ctx, []string{rootA, rootB}, false, stored(t, sc)); err == nil {
 				t.Fatal("scan with a missing root should fail")
 			}
 			d.Writer.Flush()
@@ -551,7 +551,7 @@ func TestScanner(t *testing.T) {
 			}
 			var stamps []int64
 			for range 2 {
-				if _, err := sc.Run(ctx, []string{root}, false); err != nil {
+				if _, err := sc.Run(ctx, []string{root}, false, stored(t, sc)); err != nil {
 					t.Fatal(err)
 				}
 				d.Writer.Flush()
@@ -613,7 +613,7 @@ func TestScanner(t *testing.T) {
 			}
 			scan := func() {
 				t.Helper()
-				if _, err := sc.Run(ctx, []string{root}, false); err != nil {
+				if _, err := sc.Run(ctx, []string{root}, false, stored(t, sc)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -710,7 +710,7 @@ func TestScanner(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(root, "IMG_0001.JPG"), []byte(content), 0o644); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := sc.Run(ctx, []string{root}, false); err != nil {
+				if _, err := sc.Run(ctx, []string{root}, false, stored(t, sc)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -828,7 +828,7 @@ func TestRunProgressCountsEachRunFromZero(t *testing.T) {
 	var last atomic.Int64
 	sc.Progress = func(found int) { last.Store(int64(found)) }
 	for run := 1; run <= 2; run++ {
-		if _, err := sc.Run(context.Background(), []string{root}, false); err != nil {
+		if _, err := sc.Run(context.Background(), []string{root}, false, stored(t, sc)); err != nil {
 			t.Fatal(err)
 		}
 		if got := last.Load(); got != 2 {
@@ -914,20 +914,30 @@ func TestRunSkipsIgnoredFolders(t *testing.T) {
 	sc, d := newDBScanner(t)
 	ignoreFolders(t, d, filepath.Join(root, "wallpapers"))
 
-	if _, err := sc.Run(ctx, []string{root}, false); err != nil {
+	if _, err := sc.Run(ctx, []string{root}, false, stored(t, sc)); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := recordedNames(t, d), []string{"a.jpg", "d.jpg"}; !slices.Equal(got, want) {
 		t.Errorf("recorded %v, want %v", got, want)
 	}
 
-	found, err := sc.Run(ctx, []string{filepath.Join(root, "wallpapers", "sub")}, false)
+	found, err := sc.Run(ctx, []string{filepath.Join(root, "wallpapers", "sub")}, false, stored(t, sc))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got, want := recordedNames(t, d), []string{"a.jpg", "d.jpg"}; found != 0 || !slices.Equal(got, want) {
 		t.Errorf("a root inside an ignored folder found %d files and left %v, want 0 and %v", found, got, want)
 	}
+}
+
+// stored is the library's settings as saved, for a run that resolves no spelling.
+func stored(t *testing.T, sc *Scanner) config.Settings {
+	t.Helper()
+	s, err := config.LoadSettings(context.Background(), sc.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
 }
 
 // warnLog is a Logger keeping the warnings a run gives.
@@ -967,7 +977,7 @@ func TestRunLeavesIgnoredFilesToThePlan(t *testing.T) {
 			root := t.TempDir()
 			writeFiles(t, root, tt.files...)
 			sc, d := newDBScanner(t)
-			if _, err := sc.Run(ctx, []string{root}, false); err != nil {
+			if _, err := sc.Run(ctx, []string{root}, false, stored(t, sc)); err != nil {
 				t.Fatal(err)
 			}
 			for name, row := range registryByName(t, d) {
@@ -977,7 +987,7 @@ func TestRunLeavesIgnoredFilesToThePlan(t *testing.T) {
 			ignoreFolders(t, d, filepath.Join(root, tt.ignore))
 			said := &warnLog{}
 			sc.log = said
-			if _, err := sc.Run(ctx, []string{filepath.Join(root, tt.rescan)}, false); err != nil {
+			if _, err := sc.Run(ctx, []string{filepath.Join(root, tt.rescan)}, false, stored(t, sc)); err != nil {
 				t.Fatal(err)
 			}
 			if len(said.warns) > 0 {
@@ -998,8 +1008,9 @@ func TestRunLeavesIgnoredFilesToThePlan(t *testing.T) {
 }
 
 // An ignored folder renamed in letter case only, on a drive that folds case,
-// is still the folder ignored: the walk spells it as the drive lists it now,
-// and the rule's records under the old spelling stay for the plan to forget.
+// is still the folder ignored under its rules as resolved: the walk spells it
+// as the drive lists it now, and the rule's records under the old spelling
+// stay for the plan to forget.
 func TestRunKeepsIgnoringAFolderRenamedInCase(t *testing.T) {
 	ctx := context.Background()
 	root, err := path.New().RealPath(t.TempDir())
@@ -1008,7 +1019,7 @@ func TestRunKeepsIgnoringAFolderRenamedInCase(t *testing.T) {
 	}
 	writeFiles(t, root, "keep/a.jpg", "Junk/b.jpg")
 	sc, d := newDBScanner(t)
-	if _, err := sc.Run(ctx, []string{root}, false); err != nil {
+	if _, err := sc.Run(ctx, []string{root}, false, stored(t, sc)); err != nil {
 		t.Fatal(err)
 	}
 	ignoreFolders(t, d, filepath.Join(root, "Junk"))
@@ -1020,7 +1031,7 @@ func TestRunKeepsIgnoringAFolderRenamedInCase(t *testing.T) {
 	}
 	writeFiles(t, root, "junk/c.jpg")
 
-	if _, err := sc.Run(ctx, []string{root}, false); err != nil {
+	if _, err := sc.Run(ctx, []string{root}, false, stored(t, sc).Resolved(ctx, d, config.DiskSpelling)); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := recordedNames(t, d), []string{"a.jpg", "b.jpg"}; !slices.Equal(got, want) {

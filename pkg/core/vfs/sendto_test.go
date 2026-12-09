@@ -241,7 +241,7 @@ func TestProposeRefusesABadFolderRule(t *testing.T) {
 		h.addFile(t, "walls/IMG_0001.JPG", classifier.MediaTypeImage, metaWith("2024:06:03 14:00:00", 0, 0, 3024, 4032))
 		appCfg := &config.Configuration{Settings: config.DefaultSettings()}
 		appCfg.FolderRules = []config.FolderRule{rule}
-		_, err := Propose(ctx, h.d, nil, appCfg, logger.NewNoopLogger())
+		_, err := Propose(ctx, h.d, nil, appCfg, appCfg.FolderRules, logger.NewNoopLogger())
 		if refusal := (*config.FolderRuleError)(nil); !errors.As(err, &refusal) {
 			t.Errorf("rule %+v: Propose error %v, want a FolderRuleError", rule, err)
 		}
@@ -289,7 +289,8 @@ func TestCopyAsIsFollowsAFolderRenamedInCase(t *testing.T) {
 	}
 	appCfg := &config.Configuration{Settings: config.DefaultSettings()}
 	appCfg.FolderRules = []config.FolderRule{{Source: wspath.ToSourcePath(old), SendTo: "Walls"}}
-	if _, err := Propose(ctx, h.d, nil, appCfg, logger.NewNoopLogger()); err != nil {
+	rules := appCfg.Settings.Resolved(ctx, h.d, config.DiskSpelling).FolderRules
+	if _, err := Propose(ctx, h.d, nil, appCfg, rules, logger.NewNoopLogger()); err != nil {
 		t.Fatal(err)
 	}
 	var targets []string

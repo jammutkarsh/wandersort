@@ -337,6 +337,7 @@ func TestFolderRuleSurvivesARescan(t *testing.T) {
 	if err := config.SaveSettings(ctx, d, saved); err != nil {
 		t.Fatal(err)
 	}
+	wf.rules = saved // as RunScan resolves them; no such folder here
 	scan := func() {
 		t.Helper()
 		for _, phase := range wf.workflowPhases(&Result{}, false) {

@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/jmoiron/sqlx"
 
@@ -156,24 +158,90 @@ func FolderSource(r *path.Resolver, dir string) (string, error) {
 	return path.ToSourcePath(canonical), nil
 }
 
-// OnDisk is s with each folder rule also under its folder's spelling on disk
-// now, where that differs (another letter case after a rename, on a drive that
-// folds case), for a scan or plan to match folders by: the walk spells them as
-// the drive lists them, while records made before the rename keep the old
-// spelling. A rule whose folder is gone keeps its stored spelling alone. It
-// looks at every rule's folder, so call it where a scan or plan starts, off a
-// UI goroutine; read it, never save it.
-func (s Settings) OnDisk(r *path.Resolver) Settings {
+// Spell is a folder as a rule stores it (FolderSource), looked up on disk; a
+// test's stub may block, as a hung network share does.
+type Spell func(dir string) (string, error)
+
+// DiskSpelling is Spell on this computer.
+func DiskSpelling(dir string) (string, error) { return FolderSource(path.New(), dir) }
+
+// lookBudget bounds how long one Resolved waits for rule folders to answer.
+const lookBudget = 3 * time.Second
+
+// errNoAnswer is a folder that didn't answer within lookBudget.
+var errNoAnswer = errors.New("the folder didn't answer")
+
+// Resolved is s with each folder rule also under every other spelling of its
+// folder a scan, plan or copy meets: as the drive spells it now (another
+// letter case after a rename, on a drive that folds case), and as the library
+// recorded files under it (database may be nil). Read it, never save it.
+// Folders get lookBudget in all to answer, and none once ctx ends: one that
+// doesn't (a hung network share) keeps the spellings known without it.
+func (s Settings) Resolved(ctx context.Context, database *db.DB, spell Spell) Settings {
+	looking, stop := context.WithTimeout(ctx, lookBudget)
+	defer stop()
+	look := func(dir string) (string, error) {
+		type spelt struct {
+			spelling string
+			err      error
+		}
+		answer := make(chan spelt, 1)
+		// ponytail: a look stuck on a hung share keeps its goroutine until the
+		// share answers; nothing waits for it, and the answer is dropped
+		go func() {
+			spelling, err := spell(dir)
+			answer <- spelt{spelling, err}
+		}()
+		select {
+		case a := <-answer:
+			return a.spelling, a.err
+		case <-looking.Done():
+			return "", errNoAnswer
+		}
+	}
 	rules := make([]FolderRule, 0, len(s.FolderRules))
 	for _, rule := range s.FolderRules {
 		rules = append(rules, rule)
-		if now, err := FolderSource(r, path.FromSourcePath(rule.Source)); err == nil && now != rule.Source {
-			rule.Source = now
-			rules = append(rules, rule)
+		now, err := look(path.FromSourcePath(rule.Source))
+		if err != nil {
+			continue
+		}
+		spellings := []string{now}
+		if database != nil {
+			recorded, err := recordedSpellings(ctx, database, rule.Source)
+			if err == nil {
+				for _, other := range recorded {
+					if same, err := look(path.FromSourcePath(other)); err == nil && same == now {
+						spellings = append(spellings, other)
+					}
+				}
+			}
+		}
+		for _, other := range spellings {
+			if !slices.ContainsFunc(rules, func(r FolderRule) bool { return r.Source == other && r.SendTo == rule.SendTo }) {
+				rules = append(rules, FolderRule{Source: other, SendTo: rule.SendTo})
+			}
 		}
 	}
 	s.FolderRules = rules
 	return s
+}
+
+// recordedSpellings is every other spelling, in letter case, of the folder
+// source under which the library recorded unplaced files: the folder itself
+// or one of its parents may have been renamed since.
+func recordedSpellings(ctx context.Context, database *db.DB, source string) ([]string, error) {
+	source = strings.TrimSuffix(source, "/")
+	n := utf8.RuneCountInString(source) // substr counts characters
+	var found []string
+	err := database.SQL.SelectContext(ctx, &found, `SELECT DISTINCT substr(file_dir, 1, ?) FROM file_registry
+		WHERE placed = 0 AND lower(substr(file_dir, 1, ?)) = lower(?) AND substr(file_dir, 1, ?) != ?
+		AND (length(file_dir) = ? OR substr(file_dir, ? + 1, 1) = '/') ORDER BY 1`,
+		n, n, source, n, source, n, n)
+	if err != nil {
+		return nil, fmt.Errorf("read recorded spellings of %s: %w", source, err)
+	}
+	return found, nil
 }
 
 // DropFolderRule removes the decision about source, whatever it is.

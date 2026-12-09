@@ -1,13 +1,17 @@
 package config
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/jammutkarsh/wandersort/pkg/db/dbtest"
 	"github.com/jammutkarsh/wandersort/pkg/path"
 )
 
@@ -125,32 +129,55 @@ func TestFolderRulesHereAndDropped(t *testing.T) {
 	}
 }
 
-// A rule matches its folder as the drive spells it now as well as stored;
-// one whose folder is gone keeps its stored spelling alone.
-func TestOnDisk(t *testing.T) {
-	r := path.New()
-	base, err := r.RealPath(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
+// A rule matches its folder under every spelling a scan, plan or copy meets:
+// stored, as the drive spells it now, and as files were recorded under it,
+// a parent's spelling included. A folder gone keeps its stored spelling alone.
+func TestResolved(t *testing.T) {
+	d := dbtest.New(t)
+	dbtest.SeedFile(t, d, 1, "/x/Walls", "a.jpg", 1)     // recorded before a rename
+	dbtest.SeedFile(t, d, 2, "/X/walls/sub", "b.jpg", 1) // a parent's other spelling
+	dbtest.SeedFile(t, d, 3, "/x/Walls2", "c.jpg", 1)    // another folder
+	onDisk := func(dir string) (string, error) {
+		if strings.EqualFold(path.ToSourcePath(dir), "/x/walls") {
+			return "/x/walls", nil
+		}
+		return "", fs.ErrNotExist
 	}
-	old, now := filepath.Join(base, "Walls"), filepath.Join(base, "walls")
-	if err := os.Mkdir(old, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(old, now); err != nil {
-		t.Fatal(err)
-	}
-	gone := FolderRule{Source: path.ToSourcePath(filepath.Join(base, "unplugged"))}
-	renamed := FolderRule{Source: path.ToSourcePath(old), SendTo: "Walls"}
-	s := Settings{FolderRules: []FolderRule{gone, renamed}}
-	want := []FolderRule{gone, renamed}
-	if _, err := os.Stat(old); err == nil { // the drive folds case: one folder, two spellings
-		want = append(want, FolderRule{Source: path.ToSourcePath(now), SendTo: "Walls"})
-	}
-	if got := s.OnDisk(r).FolderRules; !slices.Equal(got, want) {
-		t.Errorf("OnDisk rules = %+v, want %+v", got, want)
+	gone := FolderRule{Source: "/unplugged"}
+	walls := FolderRule{Source: "/x/WALLS", SendTo: "Walls"}
+	s := Settings{FolderRules: []FolderRule{gone, walls}}
+	want := []FolderRule{gone, walls, {Source: "/x/walls", SendTo: "Walls"}, {Source: "/X/walls", SendTo: "Walls"}, {Source: "/x/Walls", SendTo: "Walls"}}
+	if got := s.Resolved(context.Background(), d, onDisk).FolderRules; !slices.Equal(got, want) {
+		t.Errorf("Resolved rules = %+v, want %+v", got, want)
 	}
 	if len(s.FolderRules) != 2 {
-		t.Errorf("OnDisk changed the settings it read: %+v", s.FolderRules)
+		t.Errorf("Resolved changed the settings it read: %+v", s.FolderRules)
+	}
+}
+
+// A folder that never answers (a hung network share) costs at most until the
+// caller stops: its rule keeps its stored spelling, and the rest still resolve.
+func TestResolvedGivesUpOnAFolderThatDoesNotAnswer(t *testing.T) {
+	hung := make(chan struct{})
+	defer close(hung)
+	spell := func(dir string) (string, error) {
+		if path.ToSourcePath(dir) == "/share/walls" {
+			<-hung
+		}
+		return path.ToSourcePath(strings.ToLower(dir)), nil
+	}
+	s := Settings{FolderRules: []FolderRule{{Source: "/share/walls"}, {Source: "/x/Junk"}}}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	done := make(chan []FolderRule, 1)
+	go func() { done <- s.Resolved(ctx, nil, spell).FolderRules }()
+	select {
+	case got := <-done:
+		want := []FolderRule{{Source: "/share/walls"}, {Source: "/x/Junk"}}
+		if !slices.Equal(got, want) {
+			t.Errorf("Resolved rules = %+v, want %+v (no time left for the second)", got, want)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Resolved waited on a folder that never answers")
 	}
 }

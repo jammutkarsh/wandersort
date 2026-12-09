@@ -42,7 +42,10 @@ func New(db *db.DB, resolver *location.Resolver, log logger.Logger, cfg Config) 
 // Propose builds the proposal for the whole library from appCfg's settings
 // (config, anchors, then Run) and writes those settings with it, in one
 // transaction: a proposal that fails or is cut short leaves both as they were.
-func Propose(ctx context.Context, database *db.DB, resolver *location.Resolver, appCfg *config.Configuration, log logger.Logger) (int, error) {
+// rules is appCfg's folder rules as the caller resolved them
+// (config.Settings.Resolved), the ones the plan matches files by; the
+// settings are written as given.
+func Propose(ctx context.Context, database *db.DB, resolver *location.Resolver, appCfg *config.Configuration, rules []config.FolderRule, log logger.Logger) (int, error) {
 	if err := checkFolderRules(appCfg.Settings); err != nil {
 		return 0, err
 	}
@@ -55,9 +58,8 @@ func Propose(ctx context.Context, database *db.DB, resolver *location.Resolver, 
 			return 0, err
 		}
 	}
-	// rules matched as their folders are spelled on disk now too; written as saved
 	planCfg := *appCfg
-	planCfg.Settings = appCfg.Settings.OnDisk(wspath.New())
+	planCfg.FolderRules = rules
 	cfg := ConfigFor(&planCfg)
 	cfg.Anchors = resolver.BuildAnchors(ctx, appCfg.SavedPlaces())
 	log.Info("Proposing destination folders", "rules", cfg.Rules, "anchors", len(cfg.Anchors))

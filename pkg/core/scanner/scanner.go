@@ -55,17 +55,12 @@ func New(db *db.DB, log logger.Logger, workers int) *Scanner {
 }
 
 // Run scans all paths concurrently and returns how many files it found. force
-// replaces every touched row, so later phases re-read the files. No folder the
-// library ignores is walked; the files recorded under one are kept for the
+// replaces every touched row, so later phases re-read the files. No folder
+// settings ignore is walked (its rules as the run resolved them,
+// config.Settings.Resolved); the files recorded under one are kept for the
 // plan to forget (vfs.Propose), so a scan that stops first changes no plan.
-func (s *Scanner) Run(ctx context.Context, paths []string, force bool) (int, error) {
+func (s *Scanner) Run(ctx context.Context, paths []string, force bool, settings config.Settings) (int, error) {
 	s.log.Info("Scanner Phase: Processing all paths", "pathCount", len(paths))
-
-	settings, err := config.LoadSettings(ctx, s.db)
-	if err != nil {
-		return 0, err
-	}
-	settings = settings.OnDisk(s.path)
 
 	// every row seen is stamped with scan (one past the highest stored); the
 	// sweep deletes older stamps. A counter, never a clock: clocks step back.

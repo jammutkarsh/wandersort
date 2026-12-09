@@ -337,7 +337,9 @@ func (s *Session) UpdateSettings(ctx context.Context, dir string, edit func(*con
 		}
 	} else {
 		s.log.Info("Settings changed — re-proposing the folder structure", logger.UserKey, true)
-		if _, err := vfs.Propose(ctx, s.DB(), resolver, cfg, s.log); err != nil {
+		// looked up bounded, and given up on with the save: a hung share never holds the library
+		rules := settings.Resolved(ctx, s.DB(), config.DiskSpelling).FolderRules
+		if _, err := vfs.Propose(ctx, s.DB(), resolver, cfg, rules, s.log); err != nil {
 			return fmt.Errorf("re-plan: %w", err)
 		}
 	}

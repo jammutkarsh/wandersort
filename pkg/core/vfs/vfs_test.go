@@ -1010,7 +1010,7 @@ func TestProposeWritesSettingsWithThePlan(t *testing.T) {
 	propose := func(rules ...string) error {
 		appCfg := &config.Configuration{Settings: config.DefaultSettings()}
 		appCfg.Rules = rules
-		_, err := Propose(ctx, h.d, geo, appCfg, logger.NewNoopLogger())
+		_, err := Propose(ctx, h.d, geo, appCfg, appCfg.FolderRules, logger.NewNoopLogger())
 		return err
 	}
 	state := func() (config.Settings, string) {
@@ -1080,7 +1080,7 @@ func TestProposeForgetsIgnoredFiles(t *testing.T) {
 
 			appCfg := &config.Configuration{Settings: config.DefaultSettings()}
 			appCfg.FolderRules = []config.FolderRule{{Source: "/src/lib"}}
-			if _, err := Propose(ctx, h.d, nil, appCfg, logger.NewNoopLogger()); err != nil {
+			if _, err := Propose(ctx, h.d, nil, appCfg, appCfg.FolderRules, logger.NewNoopLogger()); err != nil {
 				t.Fatal(err)
 			}
 			var names, planned []string
