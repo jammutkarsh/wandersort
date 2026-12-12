@@ -1366,7 +1366,7 @@ func TestUpdateSettingsGivesUpOnAHungFolder(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("Shutdown waited on a settings edit stuck on a folder")
 	}
-	if err := <-saved; !errors.Is(err, config.ErrNoAnswer) {
-		t.Errorf("UpdateSettings = %v, want ErrNoAnswer", err)
+	if err := <-saved; !errors.Is(err, context.Canceled) {
+		t.Errorf("UpdateSettings = %v, want it stopped by the shutdown (context.Canceled)", err)
 	}
 }

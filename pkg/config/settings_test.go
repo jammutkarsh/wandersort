@@ -259,3 +259,18 @@ func TestResolvedGivesUpCleanly(t *testing.T) {
 	}
 	time.Sleep(20 * time.Millisecond) // let the given-up look write
 }
+
+// WithinBudget says why it stopped waiting: the caller's cancel as itself,
+// a folder that ran out of time as ErrNoAnswer, worded for a person.
+func TestWithinBudgetSaysWhyItStopped(t *testing.T) {
+	hung := make(chan struct{})
+	defer close(hung)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := WithinBudget(ctx, func() error { <-hung; return nil }); !errors.Is(err, context.Canceled) {
+		t.Errorf("WithinBudget after a cancel = %v, want context.Canceled", err)
+	}
+	if !strings.HasPrefix(ErrNoAnswer.Error(), "a folder ") {
+		t.Errorf("ErrNoAnswer = %q, want it to name what didn't answer", ErrNoAnswer)
+	}
+}

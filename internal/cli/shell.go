@@ -727,7 +727,7 @@ func (m *shellModel) saveFolderRule(msg tui.FolderRuleMsg) tea.Cmd {
 			})
 			switch {
 			case errors.Is(err, config.ErrNoAnswer):
-				refused = append(refused, paths.RelativeToHome(filepath.Clean(dir))+" "+err.Error()+".")
+				refused = append(refused, paths.RelativeToHome(filepath.Clean(dir))+" didn't answer; its drive may be hung or unplugged.")
 				continue
 			case seen[key]:
 				continue

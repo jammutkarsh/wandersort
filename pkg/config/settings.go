@@ -216,10 +216,10 @@ func DiskSpelling(dir string) (string, error) { return FolderSource(path.New(), 
 const LookBudget = 3 * time.Second
 
 // ErrNoAnswer is a folder that didn't answer within LookBudget.
-var ErrNoAnswer = errors.New("didn't answer; its drive may be hung or unplugged")
+var ErrNoAnswer = errors.New("a folder didn't answer; its drive may be hung or unplugged")
 
 // WithinBudget runs work, which may look at folders on disk, and gives up on
-// it after LookBudget or once ctx ends (ErrNoAnswer): a hung network share
+// it after LookBudget (ErrNoAnswer) or once ctx ends (its error): a hung network share
 // never holds the caller. Work given up on finishes unobserved, so it must
 // write only what nobody reads once this returns.
 func WithinBudget(ctx context.Context, work func() error) error {
@@ -233,6 +233,9 @@ func WithinBudget(ctx context.Context, work func() error) error {
 	case err := <-done:
 		return err
 	case <-waiting.Done():
+		if err := ctx.Err(); err != nil {
+			return err // the caller stopped: say so, not that the folder didn't answer
+		}
 		return ErrNoAnswer
 	}
 }
