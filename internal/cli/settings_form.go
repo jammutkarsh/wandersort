@@ -48,9 +48,9 @@ type settingsForm struct {
 	geonames func() (*location.Resolver, error)
 	paths    *path.Resolver
 
-	// base is the settings this edit started from, shown with its answers
-	// while they save; the save changes only what the form asks about, in
-	// the library dir it was opened on
+	// base is the settings this edit started from, which the form shows;
+	// the save changes only what the form asks about, in the library dir it
+	// was opened on
 	base config.Settings
 	dir  string
 
@@ -232,7 +232,9 @@ func (f *settingsForm) save() error {
 		s.SetHome(home)
 		return nil
 	}
-	shown := f.base
+	// shown while it saves: the library's settings now with the answers
+	// set, as the save will make them (a rule saved since included)
+	shown := f.a.Settings()
 	_ = edit(&shown)
 	f.a.settingsToSave, f.a.saveEdit, f.a.saveDir = &shown, edit, f.dir
 	return nil

@@ -521,3 +521,29 @@ func TestAddTabNothingSavedListsTheRulesAgain(t *testing.T) {
 		t.Errorf("a change that changed nothing left the entry as shown:\n%s", addTab(m))
 	}
 }
+
+// A settings row saved unchanged after a rule was saved meanwhile changes
+// nothing: no false word that the Organise edits start over, and the Add tab
+// keeps listing the rule.
+func TestSettingsRowShowsTheLibrarysSettings(t *testing.T) {
+	m := rulesShell(t)
+	noPlaces := func(context.Context) (*location.Resolver, error) { return nil, nil }
+	layout := func(s *config.Settings) error { s.Rules = []string{"date", "location"}; return nil }
+	if err := m.a.Session.UpdateSettings(m.ctx, m.a.OutputDir(), layout, noPlaces); err != nil {
+		t.Fatal(err)
+	}
+	form := m.a.newSettingsForm(m.ctx, func() (*location.Resolver, error) { return nil, nil })
+	walls, _ := folder(t, "walls")
+	m = listed(landSave(t, ruleAsked(m, tui.FolderRuleMsg{Dirs: []string{walls}, Mode: tui.ModeCopyAsIs})))
+	if err := os.WriteFile(filepath.Join(m.a.OutputDir(), vfs.DraftFileName), []byte(`{"seq":1,"op":"drop"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m.refresh()
+	if err := form.save(); err != nil {
+		t.Fatal(err)
+	}
+	m.settingsSaved("Settings saved.")
+	if v := addTab(m); strings.Contains(v, "start over") || !strings.Contains(v, "→ walls/") {
+		t.Errorf("an unchanged row should change nothing and keep walls listed (handed over %+v):\n%s", m.a.settingsToSave, v)
+	}
+}
