@@ -135,10 +135,11 @@ func (s *Settings) IgnoreFolder(r *path.Resolver, dir string) (FolderRule, error
 }
 
 // Decide makes sendTo ("" for ignore) the one decision about dir's folder,
-// the latest replacing any other. A folder with a rule already keeps the
-// spelling that rule was saved under (files recorded under it match it); a
-// new rule takes the folder canonical (FolderSource). It looks at dir's folder
-// on disk: call it off a UI goroutine.
+// the latest replacing any other, under every spelling it is saved under. A
+// folder with a rule already keeps the spelling that rule was saved under
+// (files recorded under it match it); a new rule takes the folder canonical
+// (FolderSource). It looks at dir's folder on disk: call it off a UI
+// goroutine.
 func (s *Settings) Decide(r *path.Resolver, dir, sendTo string) (FolderRule, error) {
 	source, err := FolderSource(r, dir)
 	if err != nil {
@@ -147,6 +148,7 @@ func (s *Settings) Decide(r *path.Resolver, dir, sendTo string) (FolderRule, err
 	if was, ok := s.FolderRuleOf(r, dir); ok {
 		source = was.Source
 	}
+	s.DropFolderRule(r, dir)
 	rule := FolderRule{Source: source, SendTo: sendTo}
 	s.PutFolderRule(rule)
 	return rule, nil
@@ -154,27 +156,35 @@ func (s *Settings) Decide(r *path.Resolver, dir, sendTo string) (FolderRule, err
 
 // FolderRuleOf is the rule deciding about dir's folder, under whichever
 // spelling it was saved: dir's own, or one that is the same folder on disk
-// now (a rename in letter case). Only rules spelled like dir but for letter
-// case are looked up on disk; call it off a UI goroutine.
+// now (a rename in letter case); the first, if two spellings of it are saved.
+// Only rules spelled like dir but for letter case are looked up on disk; call
+// it off a UI goroutine.
 func (s Settings) FolderRuleOf(r *path.Resolver, dir string) (FolderRule, bool) {
+	rules := s.rulesOf(r, dir)
+	if len(rules) == 0 {
+		return FolderRule{}, false
+	}
+	return rules[0], true
+}
+
+// rulesOf is every rule naming dir's folder, under any spelling, in order.
+func (s Settings) rulesOf(r *path.Resolver, dir string) []FolderRule {
 	want := path.ToSourcePath(dir)
 	if source, err := FolderSource(r, dir); err == nil {
 		want = source
 	}
+	var rules []FolderRule
 	for _, rule := range s.FolderRules {
-		if rule.Source == want || rule.Source == path.ToSourcePath(dir) {
-			return rule, true
+		switch {
+		case rule.Source == want || rule.Source == path.ToSourcePath(dir):
+			rules = append(rules, rule)
+		case strings.EqualFold(rule.Source, want):
+			if now, err := FolderSource(r, path.FromSourcePath(rule.Source)); err == nil && now == want {
+				rules = append(rules, rule)
+			}
 		}
 	}
-	for _, rule := range s.FolderRules {
-		if !strings.EqualFold(rule.Source, want) {
-			continue
-		}
-		if now, err := FolderSource(r, path.FromSourcePath(rule.Source)); err == nil && now == want {
-			return rule, true
-		}
-	}
-	return FolderRule{}, false
+	return rules
 }
 
 // FolderSource is the folder dir as a rule stores it: canonical (symlinks
@@ -303,14 +313,11 @@ func otherSpellings(dirs []string, source string) []string {
 }
 
 // DropFolderRule removes the decision about dir's folder, whatever it is and
-// however it was spelled (FolderRuleOf); dir may be gone.
+// under every spelling it is saved under (rulesOf); dir may be gone.
 func (s *Settings) DropFolderRule(r *path.Resolver, dir string) {
-	rule, ok := s.FolderRuleOf(r, dir)
-	if !ok {
-		return
-	}
+	drop := s.rulesOf(r, dir)
 	// cloned: a copy of these settings may share the slice
-	s.FolderRules = slices.DeleteFunc(slices.Clone(s.FolderRules), func(f FolderRule) bool { return f.Source == rule.Source })
+	s.FolderRules = slices.DeleteFunc(slices.Clone(s.FolderRules), func(f FolderRule) bool { return slices.Contains(drop, f) })
 }
 
 // FolderRulesHere is the rules whose folder is on this computer now, each

@@ -186,3 +186,57 @@ func TestResolvedGivesUpOnAFolderThatDoesNotAnswer(t *testing.T) {
 		t.Fatal("Resolved waited on a folder that never answers")
 	}
 }
+
+// caseRenamed makes base/Junk, renames it base/junk, and skips the test on a
+// drive that tells letter case apart (there they are two folders).
+func caseRenamed(t *testing.T) (old, now string) {
+	t.Helper()
+	base, err := path.New().RealPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, now = filepath.Join(base, "Junk"), filepath.Join(base, "junk")
+	if err := os.Mkdir(old, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(old, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); err != nil {
+		t.Skip("this drive tells letter case apart: the renamed folder is another folder")
+	}
+	return old, now
+}
+
+// A folder's rule is found under the spelling it was saved, after a rename
+// in letter case, and changing it keeps that spelling.
+func TestFolderRuleOfFollowsACaseRename(t *testing.T) {
+	r := path.New()
+	old, now := caseRenamed(t)
+	saved := FolderRule{Source: path.ToSourcePath(old)}
+	s := Settings{FolderRules: []FolderRule{saved}}
+	if got, ok := s.FolderRuleOf(r, now); !ok || got != saved {
+		t.Errorf("FolderRuleOf(%s) = %+v, %v; want %+v", now, got, ok, saved)
+	}
+	if rule, err := s.Decide(r, now, "junk"); err != nil || rule.Source != saved.Source || len(s.FolderRules) != 1 {
+		t.Errorf("Decide = %+v, %v; rules %+v; want the one rule changed, spelled as saved", rule, err, s.FolderRules)
+	}
+}
+
+// Two rules naming one folder under two spellings (a whole-settings save may
+// hold both) are both one folder's: dropping it drops both, deciding about
+// it leaves one.
+func TestRulesOfOneFolderUnderTwoSpellings(t *testing.T) {
+	r := path.New()
+	old, now := caseRenamed(t)
+	both := []FolderRule{{Source: path.ToSourcePath(old)}, {Source: path.ToSourcePath(now), SendTo: "junk"}}
+	s := Settings{FolderRules: slices.Clone(both)}
+	s.DropFolderRule(r, now)
+	if len(s.FolderRules) != 0 {
+		t.Errorf("after dropping the folder's rule: %+v, want none", s.FolderRules)
+	}
+	s = Settings{FolderRules: slices.Clone(both)}
+	if _, err := s.IgnoreFolder(r, now); err != nil || len(s.FolderRules) != 1 {
+		t.Errorf("after ignoring the folder: %+v (%v), want one rule", s.FolderRules, err)
+	}
+}
