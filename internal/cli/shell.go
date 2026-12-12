@@ -711,7 +711,7 @@ func (m *shellModel) saveFolderRule(msg tui.FolderRuleMsg) tea.Cmd {
 		// each folder once ('a' and 'a/' alike); one core refuses, or whose
 		// drive doesn't answer, is named, the rest saved. Every look at disk
 		// is bounded: a hung share never leaves the change in flight.
-		var refused []string
+		refused := msg.Refused // said before a question about the same drop
 		seen := map[string]bool{}
 		dirs := msg.Dirs
 		msg.Dirs = nil
@@ -755,7 +755,7 @@ func (m *shellModel) saveFolderRule(msg tui.FolderRuleMsg) tea.Cmd {
 		}); err != nil {
 			return ruleCheckedMsg{msg: msg, err: err}
 		}
-		checked := ruleCheckedMsg{msg: msg, edit: edit, after: after, receipt: receipt}
+		checked := ruleCheckedMsg{msg: msg, edit: edit, after: after, receipt: receipt, refused: refused}
 		if !msg.Confirmed && !after.Equal(before) {
 			checked.ask, checked.err = a.ReplansOverEdits(ctx, edit)
 		}
@@ -777,6 +777,7 @@ type ruleCheckedMsg struct {
 	edit    func(*config.Settings) error
 	after   config.Settings
 	receipt string
+	refused []string // what receipt says about folders not saved
 	ask     bool
 	err     error
 }
@@ -798,7 +799,7 @@ func (m *shellModel) ruleChecked(c ruleCheckedMsg) tea.Cmd {
 	case c.ask:
 		m.a.settingsToSave = nil
 		confirmed := c.msg
-		confirmed.Confirmed = true
+		confirmed.Confirmed, confirmed.Refused = true, c.refused
 		// listed as saved until the answer: a no leaves the folder as it was
 		return tea.Batch(m.listRules(), m.forward(tabScan, tui.HomeAskMsg{Ask: tui.Ask{
 			Title:  "Start your Organise edits over?",

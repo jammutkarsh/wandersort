@@ -547,3 +547,21 @@ func TestSettingsRowShowsTheLibrarysSettings(t *testing.T) {
 		t.Errorf("an unchanged row should change nothing and keep walls listed (handed over %+v):\n%s", m.a.settingsToSave, v)
 	}
 }
+
+// A drop that asks first still names, once saved, the folders it refused.
+func TestAddTabNamesRefusedFoldersAfterTheQuestion(t *testing.T) {
+	m := rulesShell(t)
+	if err := os.WriteFile(filepath.Join(m.a.OutputDir(), vfs.DraftFileName), []byte(`{"seq":1,"op":"drop"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	walls, _ := folder(t, "walls")
+	year, _ := folder(t, "2023")
+	m = ruleAsked(m, tui.FolderRuleMsg{Dirs: []string{walls, year}, Mode: tui.ModeCopyAsIs})
+	next, _ := m.Update(tui.KeyMsgFor("left")) // yes
+	m = next.(shellModel)
+	next, yes := m.Update(tui.KeyMsgFor("enter"))
+	m = ruleAsked(next.(shellModel), yes().(tui.FolderRuleMsg))
+	if v := addTab(m); !strings.Contains(v, "Copying") || !strings.Contains(v, "2023 would sit among the year folders") {
+		t.Errorf("the receipt after the question should name walls and say why 2023 wasn't saved:\n%s", v)
+	}
+}

@@ -100,6 +100,9 @@ type FolderRuleMsg struct {
 	Mode      FolderMode
 	Removed   bool
 	Confirmed bool
+	// Refused is what the shell said about folders of the same drop it
+	// didn't save, carried across its question to the receipt
+	Refused []string
 }
 
 // HomeRulesMsg is the saved folder rules whose folders are here now, listed
