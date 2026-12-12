@@ -493,3 +493,15 @@ func TestHomeCtrlXKeepsAFolderMadeARule(t *testing.T) {
 		t.Errorf("ctrl+x after the rule came back removed it: entries %q", entryLines(m))
 	}
 }
+
+// Saved rules come first, before the folders added here: rules that arrive
+// after folders were listed (another library switched to, a drive plugged
+// in) go in before the first folder added here.
+func TestHomeRulesArrivingLateComeFirst(t *testing.T) {
+	m, home := rulesHome(t, HomeConfig{}, "trip", "walls")
+	m.Add(filepath.Join(home, "trip"))
+	m = withRules(m, config.FolderRule{Source: source(home, "walls"), SendTo: "walls"})
+	if got, want := entryLines(m), []string{shown("~/walls", " → walls/"), shown("~/trip", "")}; !slices.Equal(got, want) {
+		t.Errorf("entries %q, want %q", got, want)
+	}
+}

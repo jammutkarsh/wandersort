@@ -544,7 +544,7 @@ func (m HomeModel) walkSteps() []walkStep {
 
 // setRules lists the saved rules: an entry takes its folder's rule where it
 // stands, one whose rule is gone goes back to Add if it was added here (or
-// off the list), and a rule not listed yet joins the end.
+// off the list), and a rule not listed yet goes in before the folders added here.
 func (m *HomeModel) setRules(rules []config.FolderRule) {
 	byKey := make(map[string]config.FolderRule, len(rules))
 	for _, r := range rules {
@@ -565,12 +565,19 @@ func (m *HomeModel) setRules(rules []config.FolderRule) {
 		}
 		entries = append(entries, e)
 	}
+	// a rule not listed yet goes in before the first folder added here:
+	// saved rules come first
+	at := slices.IndexFunc(entries, func(e homeEntry) bool { return e.added })
+	if at < 0 {
+		at = len(entries)
+	}
+	var fresh []homeEntry
 	for _, r := range rules {
 		if _, unlisted := byKey[r.Source]; unlisted {
-			entries = append(entries, homeEntry{dir: path.FromSourcePath(r.Source), key: r.Source, sendTo: r.SendTo, mode: ruleMode(r)})
+			fresh = append(fresh, homeEntry{dir: path.FromSourcePath(r.Source), key: r.Source, sendTo: r.SendTo, mode: ruleMode(r)})
 		}
 	}
-	m.entries = entries
+	m.entries = slices.Insert(entries, at, fresh...)
 	// a selection whose entry left the list ends, its preview with it
 	if m.sel != "" && m.index(m.sel) < 0 {
 		m.unselect()
