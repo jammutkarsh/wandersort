@@ -178,9 +178,9 @@ func TestResolvedGivesUpOnAFolderThatDoesNotAnswer(t *testing.T) {
 	go func() { done <- s.Resolved(ctx, nil, spell).FolderRules }()
 	select {
 	case got := <-done:
-		want := []FolderRule{{Source: "/share/walls"}, {Source: "/x/Junk"}}
+		want := []FolderRule{{Source: "/share/walls"}, {Source: "/x/Junk"}, {Source: "/x/junk"}}
 		if !slices.Equal(got, want) {
-			t.Errorf("Resolved rules = %+v, want %+v (no time left for the second)", got, want)
+			t.Errorf("Resolved rules = %+v, want %+v: the hung folder costs the others nothing", got, want)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("Resolved waited on a folder that never answers")

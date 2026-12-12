@@ -165,3 +165,60 @@ func TestShutdownNeverWaitsOnAHungRuleFolder(t *testing.T) {
 		t.Fatal("Shutdown waited on a rule folder that never answers")
 	}
 }
+
+// A rule folder that never answers costs the other rules nothing: a folder
+// ignored and since renamed in letter case (on a drive that folds case) stays
+// ignored through the plan and the copy, with a hung share's rule before it.
+func TestAHungRuleFolderKeepsTheOthersApplying(t *testing.T) {
+	ctx := context.Background()
+	exiftool := installtest.Exiftool(t)
+	s := testSession(t)
+	if err := s.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r := path.New()
+	base, err := r.RealPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSources(t, base, time.Date(2024, 6, 3, 12, 0, 0, 0, time.UTC), "keep/a.jpg", "Junk/b.jpg")
+	share := path.ToSourcePath(filepath.Join(base, "share")) // a network share, hung
+	settings := s.Settings()
+	settings.FolderRules = []config.FolderRule{{Source: share}}
+	if _, err := settings.IgnoreFolder(r, filepath.Join(base, "Junk")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveSettings(ctx, s.OutputDir(), s.Settings(), settings, noPlaces); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(base, "Junk"), filepath.Join(base, "junk")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(base, "Junk")); err != nil {
+		t.Skip("this drive tells letter case apart: the renamed folder is another folder")
+	}
+	hung := make(chan struct{})
+	defer close(hung)
+	deps := workflow.Deps{
+		Spell: func(dir string) (string, error) {
+			if path.ToSourcePath(dir) == share {
+				<-hung
+			}
+			return config.DiskSpelling(dir)
+		},
+		Exiftool: func(context.Context) (string, error) { return exiftool, nil },
+		Location: noPlaces,
+	}
+	if _, err := s.Scan(ctx, []string{base}, false, deps); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := s.CopyPlan(ctx); err != nil || p.Files != 1 {
+		t.Errorf("CopyPlan = %+v, %v; want only the file outside the ignored folder planned", p, err)
+	}
+	if res, err := s.Copy(ctx, execute.Options{}); err != nil || res.Done != 1 {
+		t.Errorf("copy = %+v, %v; want only that file copied", res.Report, err)
+	}
+	if got := libraryFiles(t, s); len(got) != 1 || filepath.Base(got[0]) != "a.jpg" {
+		t.Errorf("library holds %v; want only a.jpg", got)
+	}
+}

@@ -61,6 +61,7 @@ Run the binary with `HOME` pointed at a scratch folder: `--output-path` becomes 
 9b.36. `[H]` Copy as is `<photos>/<walls>`, then Ignore `<photos>` → `<walls>` is listed violet with `ignored`, not `→ walls/`.
 9b.37. `[H]` add a folder in Add mode, select it, `ctrl+t` to Copy as is and enter, then at once `ctrl+x` on the empty input → the folder stays listed (blue); again once its rule is saved → it still stays.
 9b.38. `[H]` with a folder listed in Add mode, switch in Settings to a library holding a copy-as-is rule → Add lists the rule first, then the folder carried over.
+9b.39. `[H]` macOS: a rule on a network share that hangs, listed before an ignored `Junk` renamed `junk` in Finder; add their parent → nothing from `junk` is planned or copied.
 
 Settings and the plan are written together: a library never holds settings its plan was not built from. Use a library of a few thousand files so a re-plan lasts long enough to act during it; close the app before any `sqlite3` step (the app holds the database exclusively).
 
