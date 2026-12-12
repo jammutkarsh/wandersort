@@ -1022,15 +1022,33 @@ func TestLeftBehindNamesNeverReadFiles(t *testing.T) {
 func TestLeftBehindLeavesOutIgnoredFolders(t *testing.T) {
 	ctx := context.Background()
 	d := dbtest.New(t)
-	dbtest.SeedFile(t, d, 1, "/card/DCIM", "unread.jpg", 1)
-	dbtest.SeedFile(t, d, 2, "/card/Junk", "unread.jpg", 1)
+	r := wspath.New()
+	base, err := r.RealPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, dir := range []string{"DCIM", "Junk"} {
+		if err := os.Mkdir(filepath.Join(base, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		dbtest.SeedFile(t, d, int64(id+1), wspath.ToSourcePath(filepath.Join(base, dir)), "unread.jpg", 1)
+	}
+	// recorded as Junk, renamed junk since (on a drive that folds case), ignored as junk
+	if err := os.Rename(filepath.Join(base, "Junk"), filepath.Join(base, "junk")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(base, "Junk")); err != nil {
+		t.Skip("this drive tells letter case apart: the renamed folder is another folder")
+	}
 	settings := config.DefaultSettings()
-	settings.FolderRules = []config.FolderRule{{Source: "/card/Junk"}}
+	if _, err := settings.IgnoreFolder(r, filepath.Join(base, "junk")); err != nil {
+		t.Fatal(err)
+	}
 	if err := config.SaveSettings(ctx, d, settings); err != nil {
 		t.Fatal(err)
 	}
 	got, err := LeftBehind(ctx, d)
-	if want := []string{filepath.Join("/card/DCIM", "unread.jpg")}; err != nil || !slices.Equal(got, want) {
+	if want := []string{filepath.Join(base, "DCIM", "unread.jpg")}; err != nil || !slices.Equal(got, want) {
 		t.Errorf("LeftBehind = %v, %v; want %v", got, err, want)
 	}
 }

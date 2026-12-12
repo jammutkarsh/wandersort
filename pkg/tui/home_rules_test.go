@@ -463,6 +463,9 @@ func TestHomePickedFolderEndsTheSelection(t *testing.T) {
 	m, _ = press(t, m, tea.KeyMsg{Type: tea.KeyCtrlO})
 	m, _ = press(t, m, up) // ~/skip, while the window is open
 	next, _ := m.Update(folderPickedMsg{dir: filepath.Join(home, "trip")})
+	if next.(HomeModel).Nested() {
+		t.Error("still selected right after a folder was picked")
+	}
 	m = withRules(next.(HomeModel)) // ~/skip's rule gone
 	if m.Nested() {
 		t.Errorf("still selected (%q) after a folder was picked", m.sel)
@@ -517,5 +520,34 @@ func TestHomePickedFolderTakesTheModeShown(t *testing.T) {
 	_ = next
 	if got, want := ruleMsgs(runCmd(cmd)), []FolderRuleMsg{{Dirs: []string{filepath.Join(home, "skip")}, Mode: ModeIgnore}}; !reflect.DeepEqual(got, want) {
 		t.Errorf("a folder picked in Ignore mode asked for %+v, want %+v", got, want)
+	}
+}
+
+// A selection whose entry leaves the list ends, walking or not.
+func TestHomeSelectionEndsWithItsEntry(t *testing.T) {
+	m, home := rulesHome(t, HomeConfig{}, "skip")
+	m = withRules(m, config.FolderRule{Source: source(home, "skip")})
+	m.sel, m.histIdx = source(home, "skip"), -1 // selected, no walk going on
+	m = withRules(m)
+	if m.Nested() {
+		t.Errorf("still selected (%q) after its entry left the list", m.sel)
+	}
+	_ = m.View()
+}
+
+// A walk keeps its place by folder when an entry before it leaves the list:
+// ↓ from the newest left goes back to the input.
+func TestHomeWalkKeepsItsPlaceWhenTheListShrinks(t *testing.T) {
+	m, home := rulesHome(t, HomeConfig{}, "walls", "skip", "trip")
+	walls := config.FolderRule{Source: source(home, "walls"), SendTo: "walls"}
+	skip := config.FolderRule{Source: source(home, "skip")}
+	trip := config.FolderRule{Source: source(home, "trip")}
+	m = withRules(m, walls, skip, trip)
+	m, _ = press(t, m, up)
+	m, _ = press(t, m, up)        // ~/skip
+	m = withRules(m, walls, skip) // ~/trip's drive unplugged
+	if m, _ = press(t, m, down); m.Nested() {
+		line, _ := selectedLine(m)
+		t.Errorf("↓ from the newest entry selected %q; want back on the input", line)
 	}
 }
