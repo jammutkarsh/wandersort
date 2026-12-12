@@ -63,6 +63,7 @@ Run the binary with `HOME` pointed at a scratch folder: `--output-path` becomes 
 9b.38. `[H]` with a folder listed in Add mode, switch in Settings to a library holding a copy-as-is rule → Add lists the rule first, then the folder carried over.
 9b.39. `[H]` macOS: a rule on a network share that hangs, listed before an ignored `Junk` renamed `junk` in Finder; add their parent → nothing from `junk` is planned or copied.
 9b.40. `[H]` with a network share hung, drop a folder on it in Ignore mode → within a few seconds Add says "… didn't answer; its drive may be hung or unplugged."; scans, Copy and Settings stay usable.
+9b.41. `[H]` while a copy-as-is save is still running (a large library), select an ignored entry and `ctrl+x` → "still saving the new settings…", and the entry stays listed `ignored`.
 
 Settings and the plan are written together: a library never holds settings its plan was not built from. Use a library of a few thousand files so a re-plan lasts long enough to act during it; close the app before any `sqlite3` step (the app holds the database exclusively).
 

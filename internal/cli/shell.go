@@ -697,6 +697,7 @@ func (m *shellModel) settingsSaved(receipt string) tea.Cmd {
 // hands it to ruleChecked.
 func (m *shellModel) saveFolderRule(msg tui.FolderRuleMsg) tea.Cmd {
 	if m.replanning() {
+		m.nothingSaved()
 		return m.forward(tabScan, tui.HomeErrMsg{Err: library.ErrReplanning})
 	}
 	before := m.a.Settings()
@@ -762,6 +763,13 @@ func (m *shellModel) saveFolderRule(msg tui.FolderRuleMsg) tea.Cmd {
 	}
 }
 
+// nothingSaved hands the Add tab the rules it has again after a rule change
+// that saved nothing, so an entry shown in the mode asked for goes back. The
+// rules last found: no look at disk on the UI goroutine.
+func (m *shellModel) nothingSaved() {
+	m.forward(tabScan, tui.HomeRulesMsg{Rules: m.a.rulesHere})
+}
+
 // ruleCheckedMsg is a folder rule change worked out: the settings it makes,
 // what to say, and whether to ask before it re-plans over Organise edits.
 type ruleCheckedMsg struct {
@@ -781,11 +789,11 @@ func (m *shellModel) ruleChecked(c ruleCheckedMsg) tea.Cmd {
 	switch {
 	case c.err != nil:
 		m.a.settingsToSave = nil
-		m.forward(tabScan, tui.HomeRulesMsg{Rules: m.a.rulesHere}) // nothing saved: entries as they were
+		m.nothingSaved()
 		return m.forward(tabScan, tui.HomeErrMsg{Err: c.err})
 	case c.after.Equal(before):
 		m.a.settingsToSave = nil
-		m.forward(tabScan, tui.HomeRulesMsg{Rules: m.a.rulesHere})
+		m.nothingSaved()
 		return m.forward(tabScan, tui.HomeNoteMsg{Text: c.receipt})
 	case c.ask:
 		m.a.settingsToSave = nil

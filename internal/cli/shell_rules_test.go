@@ -481,3 +481,43 @@ func TestAddTabGivesUpOnAHungFolder(t *testing.T) {
 		t.Errorf("the tab should say the folder didn't answer:\n%s", v)
 	}
 }
+
+// Whenever a rule change saves nothing, the tab is handed the rules it has
+// again, so an entry shown in the mode asked for goes back: a change refused
+// while another save runs, and one that changes nothing.
+func TestAddTabNothingSavedListsTheRulesAgain(t *testing.T) {
+	m := rulesShell(t)
+	skip, _ := folder(t, "skip")
+	m = listed(landSave(t, ruleAsked(m, tui.FolderRuleMsg{Dirs: []string{skip}, Mode: tui.ModeIgnore})))
+	ignored := func(m shellModel) bool {
+		for line := range strings.SplitSeq(addTab(m), "\n") {
+			if l := strings.TrimSpace(line); strings.HasPrefix(l, "✓ ") && strings.HasSuffix(l, "skip ignored") {
+				return true
+			}
+		}
+		return false
+	}
+
+	busy := m.a.Settings()
+	m.a.settingsToSave = &busy // another save running
+	for _, k := range []tea.KeyMsg{{Type: tea.KeyUp}, {Type: tea.KeyCtrlX}} {
+		next, cmd := m.Update(k)
+		m = next.(shellModel)
+		if cmd != nil {
+			if msg, ok := cmd().(tui.FolderRuleMsg); ok {
+				next, _ = m.Update(msg)
+				m = next.(shellModel)
+			}
+		}
+	}
+	if !ignored(m) {
+		t.Errorf("a removal refused while another save ran hid the rule:\n%s", addTab(m))
+	}
+	m.a.settingsToSave = nil
+
+	next, _ := m.Update(tui.HomeRulesMsg{}) // the tab shown otherwise: the entry off it
+	m = ruleAsked(next.(shellModel), tui.FolderRuleMsg{Dirs: []string{skip}, Mode: tui.ModeIgnore})
+	if !ignored(m) {
+		t.Errorf("a change that changed nothing left the entry as shown:\n%s", addTab(m))
+	}
+}
