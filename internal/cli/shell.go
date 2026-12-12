@@ -761,9 +761,11 @@ func (m *shellModel) ruleChecked(c ruleCheckedMsg) tea.Cmd {
 	switch {
 	case c.err != nil:
 		m.a.settingsToSave = nil
+		m.forward(tabScan, tui.HomeRulesMsg{Rules: m.a.rulesHere}) // nothing saved: entries as they were
 		return m.forward(tabScan, tui.HomeErrMsg{Err: c.err})
 	case c.after.Equal(before):
 		m.a.settingsToSave = nil
+		m.forward(tabScan, tui.HomeRulesMsg{Rules: m.a.rulesHere})
 		return m.forward(tabScan, tui.HomeNoteMsg{Text: c.receipt})
 	case c.ask:
 		m.a.settingsToSave = nil

@@ -429,3 +429,24 @@ func TestAddTabKeepsTheLatestLookAtTheRules(t *testing.T) {
 		t.Errorf("an earlier look, answered last, listed the unplugged folder again:\n%s", v)
 	}
 }
+
+// A listed folder shown in the mode asked for goes back to how it was when
+// nothing is saved: here, copy as is of a folder named like a year.
+func TestAddTabRefusedChangeLeavesTheEntryAsItWas(t *testing.T) {
+	m := rulesShell(t)
+	year, _ := folder(t, "2023")
+	press := func(k tea.KeyMsg) tea.Cmd {
+		next, cmd := m.Update(k)
+		m = next.(shellModel)
+		return cmd
+	}
+	press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(year)})
+	press(tea.KeyMsg{Type: tea.KeyEnter}) // listed in Add mode
+	press(tea.KeyMsg{Type: tea.KeyCtrlT}) // copy as is
+	press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(year)})
+	ask := press(tea.KeyMsg{Type: tea.KeyEnter})
+	m = ruleAsked(m, ask().(tui.FolderRuleMsg))
+	if h := m.screens[tabScan].(tui.HomeModel); len(h.Folders()) != 1 {
+		t.Errorf("after the refusal, folders to add = %v; want the year folder back in Add", h.Folders())
+	}
+}
