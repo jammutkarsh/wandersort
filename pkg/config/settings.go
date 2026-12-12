@@ -336,14 +336,30 @@ func (s *Settings) DropFolderRule(r *path.Resolver, dir string) {
 
 // FolderRulesHere is the rules whose folder is on this computer now, each
 // spelled as the folder is there now (a rename in letter case); one on a drive
-// not plugged in stays saved, unlisted. It looks at every rule's folder, which
-// can hang on a network drive: call it off a UI goroutine.
-func (s Settings) FolderRulesHere() []FolderRule {
+// not plugged in stays saved, unlisted. spell looks each folder up
+// (DiskSpelling in use), all at once and within WithinBudget: one that doesn't
+// answer (a hung network share) is left off too, and costs the rest nothing.
+// Call it off a UI goroutine.
+func (s Settings) FolderRulesHere(ctx context.Context, spell Spell) []FolderRule {
+	now := make([]string, len(s.FolderRules))
+	var looks sync.WaitGroup
+	for i, rule := range s.FolderRules {
+		looks.Go(func() {
+			answer := make(chan string, 1) // the look's own: never read once given up on
+			if err := WithinBudget(ctx, func() error {
+				spelling, err := spell(path.FromSourcePath(rule.Source))
+				answer <- spelling
+				return err
+			}); err == nil {
+				now[i] = <-answer
+			}
+		})
+	}
+	looks.Wait()
 	var here []FolderRule
-	r := path.New()
-	for _, rule := range s.FolderRules {
-		if now, err := FolderSource(r, path.FromSourcePath(rule.Source)); err == nil {
-			here = append(here, FolderRule{Source: now, SendTo: rule.SendTo})
+	for i, rule := range s.FolderRules {
+		if now[i] != "" {
+			here = append(here, FolderRule{Source: now[i], SendTo: rule.SendTo})
 		}
 	}
 	return here

@@ -1011,7 +1011,10 @@ func (m *shellModel) listRules() tea.Cmd {
 	s := m.a.shownSettings()
 	m.a.rulesLooks++
 	seq := m.a.rulesLooks
-	return func() tea.Msg { return rulesHereMsg{all: s.FolderRules, here: s.FolderRulesHere(), seq: seq} }
+	ctx := m.ctx
+	return func() tea.Msg {
+		return rulesHereMsg{all: s.FolderRules, here: s.FolderRulesHere(ctx, config.DiskSpelling), seq: seq}
+	}
 }
 
 // homeMsg is the library state as the Add tab shows it.

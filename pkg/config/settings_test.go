@@ -121,7 +121,7 @@ func TestFolderRulesHereAndDropped(t *testing.T) {
 	here := path.ToSourcePath(base) // canonical, as rules store folders
 	gone := path.ToSourcePath(filepath.Join(base, "unplugged"))
 	s := Settings{FolderRules: []FolderRule{{Source: gone, SendTo: "Gone"}, {Source: here}, {Source: "/<other>"}}}
-	if got, want := s.FolderRulesHere(), []FolderRule{{Source: here}}; !slices.Equal(got, want) {
+	if got, want := s.FolderRulesHere(context.Background(), DiskSpelling), []FolderRule{{Source: here}}; !slices.Equal(got, want) {
 		t.Errorf("FolderRulesHere = %+v, want %+v", got, want)
 	}
 	if len(s.FolderRules) != 3 {
@@ -284,5 +284,31 @@ func TestALookThatPanicsIsAnError(t *testing.T) {
 	s := Settings{FolderRules: []FolderRule{{Source: "/x/Junk"}}}
 	if got := s.Resolved(context.Background(), nil, func(string) (string, error) { panic("disk driver") }).FolderRules; !slices.Equal(got, s.FolderRules) {
 		t.Errorf("Resolved with a panicking look = %+v, want the stored rules", got)
+	}
+}
+
+// Listing the rules whose folders are here never waits on one that doesn't
+// answer (a hung network share): it is left off the list, the rest listed.
+func TestFolderRulesHereLeavesOutAFolderThatDoesNotAnswer(t *testing.T) {
+	hung := make(chan struct{})
+	defer close(hung)
+	spell := func(dir string) (string, error) {
+		if path.ToSourcePath(dir) == "/share" {
+			<-hung
+		}
+		return path.ToSourcePath(dir), nil
+	}
+	s := Settings{FolderRules: []FolderRule{{Source: "/share"}, {Source: "/x/walls", SendTo: "walls"}}}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	done := make(chan []FolderRule, 1)
+	go func() { done <- s.FolderRulesHere(ctx, spell) }()
+	select {
+	case got := <-done:
+		if want := []FolderRule{{Source: "/x/walls", SendTo: "walls"}}; !slices.Equal(got, want) {
+			t.Errorf("FolderRulesHere = %+v, want %+v", got, want)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("FolderRulesHere waited on a folder that never answers")
 	}
 }
