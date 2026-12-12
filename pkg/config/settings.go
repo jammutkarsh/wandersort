@@ -228,7 +228,15 @@ func WithinBudget(ctx context.Context, work func() error) error {
 	done := make(chan error, 1)
 	// ponytail: work stuck on a hung share keeps its goroutine until the share
 	// answers; nothing waits for it, and its answer is dropped
-	go func() { done <- work() }()
+	go func() {
+		// a panic here would end the process with the terminal left raw
+		defer func() {
+			if p := recover(); p != nil {
+				done <- fmt.Errorf("looking at a folder failed: %v", p)
+			}
+		}()
+		done <- work()
+	}()
 	select {
 	case err := <-done:
 		return err

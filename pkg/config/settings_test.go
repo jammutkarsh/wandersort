@@ -274,3 +274,15 @@ func TestWithinBudgetSaysWhyItStopped(t *testing.T) {
 		t.Errorf("ErrNoAnswer = %q, want it to name what didn't answer", ErrNoAnswer)
 	}
 }
+
+// A look that panics is an error, not a crash that leaves the terminal raw:
+// WithinBudget hands it back, and Resolved keeps that rule's stored spelling.
+func TestALookThatPanicsIsAnError(t *testing.T) {
+	if err := WithinBudget(context.Background(), func() error { panic("disk driver") }); err == nil || !strings.Contains(err.Error(), "disk driver") {
+		t.Errorf("WithinBudget of a panic = %v, want an error naming it", err)
+	}
+	s := Settings{FolderRules: []FolderRule{{Source: "/x/Junk"}}}
+	if got := s.Resolved(context.Background(), nil, func(string) (string, error) { panic("disk driver") }).FolderRules; !slices.Equal(got, s.FolderRules) {
+		t.Errorf("Resolved with a panicking look = %+v, want the stored rules", got)
+	}
+}
