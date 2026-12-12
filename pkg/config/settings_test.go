@@ -240,3 +240,22 @@ func TestRulesOfOneFolderUnderTwoSpellings(t *testing.T) {
 		t.Errorf("after ignoring the folder: %+v (%v), want one rule", s.FolderRules, err)
 	}
 }
+
+// A look that answers just as the caller stops gives a spelling nobody reads:
+// run under -race, it shows the given-up look never shares what it writes.
+func TestResolvedGivesUpCleanly(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	spell := func(dir string) (string, error) {
+		<-ctx.Done() // answers as the caller stops
+		return path.ToSourcePath(strings.ToLower(dir)), nil
+	}
+	s := Settings{FolderRules: []FolderRule{{Source: "/x/Junk"}}}
+	done := make(chan []FolderRule, 1)
+	go func() { done <- s.Resolved(ctx, nil, spell).FolderRules }()
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	if got := <-done; !slices.Equal(got, s.FolderRules) && !slices.Equal(got, append(slices.Clone(s.FolderRules), FolderRule{Source: "/x/junk"})) {
+		t.Errorf("Resolved rules = %+v", got)
+	}
+	time.Sleep(20 * time.Millisecond) // let the given-up look write
+}

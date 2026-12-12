@@ -255,13 +255,16 @@ func (s Settings) Resolved(ctx context.Context, database *db.DB, spell Spell) Se
 	}
 	looking, stop := context.WithTimeout(ctx, LookBudget)
 	defer stop()
-	look := func(dir string) (spelling string, err error) {
-		err = WithinBudget(looking, func() error {
-			var lookErr error
-			spelling, lookErr = spell(dir)
-			return lookErr
-		})
-		return spelling, err
+	look := func(dir string) (string, error) {
+		answer := make(chan string, 1) // the look's own: never read once given up on
+		if err := WithinBudget(looking, func() error {
+			spelling, err := spell(dir)
+			answer <- spelling
+			return err
+		}); err != nil {
+			return "", err
+		}
+		return <-answer, nil
 	}
 	extra := make([][]string, len(s.FolderRules))
 	var looks sync.WaitGroup
