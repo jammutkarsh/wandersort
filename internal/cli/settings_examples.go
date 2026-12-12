@@ -132,7 +132,7 @@ func (e *settingsExamples) DateOnly() string {
 
 // MergeDaysDescribe says what the question does; the answer does not change it.
 func (e *settingsExamples) MergeDaysDescribe() string {
-	return "Days in a row in one place share one folder. You can combine more folders in Organise."
+	return "Days in a row in one place share one folder. You can merge more folders in Organise."
 }
 
 func (e *settingsExamples) MergeDays() string {

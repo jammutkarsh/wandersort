@@ -48,6 +48,12 @@ type settingsForm struct {
 	geonames func() (*location.Resolver, error)
 	paths    *path.Resolver
 
+	// base is the settings this edit started from, which the form shows;
+	// the save changes only what the form asks about, in the library dir it
+	// was opened on
+	base config.Settings
+	dir  string
+
 	rulesField *tui.Field
 	ex         *settingsExamples
 
@@ -61,7 +67,7 @@ func (a *app) newSettingsForm(ctx context.Context, geonames func() (*location.Re
 	s := a.shownSettings()
 	paths := path.New()
 	f := &settingsForm{
-		a: a, ctx: ctx, geonames: geonames, paths: paths,
+		a: a, ctx: ctx, geonames: geonames, paths: paths, base: s, dir: a.OutputDir(),
 		// prefilled with the last library, or the default one
 		out:      paths.RelativeToHome(a.OutputDir()),
 		layout:   layoutChoice(s.Rules),
@@ -103,8 +109,8 @@ func (f *settingsForm) rules() []string {
 	return vfs.CustomLayout(func(rule string) bool { return f.rulesField.Selected[ruleNames[rule]] })
 }
 
-// libraryDir is the folder typed, pasted or dropped into the library field.
-func (f *settingsForm) libraryDir(typed string) string {
+// typedDir is the folder typed, pasted or dropped into a folder field.
+func (f *settingsForm) typedDir(typed string) string {
 	if dirs := f.paths.Dropped(typed); len(dirs) == 1 {
 		return dirs[0]
 	}
@@ -139,7 +145,7 @@ func (f *settingsForm) libraryField() *tui.Field {
 			return config.SuggestDirs(f.paths, typed)
 		},
 		Validator: func(s string) error {
-			return config.CheckLibrary(f.libraryDir(s))
+			return config.CheckLibrary(f.typedDir(s))
 		},
 	}
 }
@@ -211,21 +217,26 @@ func (f *settingsForm) validateTown(s string) error {
 	return install.CheckTown(f.ctx, s, f.geonames)
 }
 
-// save hands the answers to the shell, which saves them into the library.
+// save hands the answers to the shell, which sets them, and nothing else,
+// on the settings of the library the form was opened on.
 func (f *settingsForm) save() error {
 	resolver, _ := f.geonames() // none: the typed town is kept as typed
-	s := config.Settings{
-		Rules:                 f.rules(),
-		CollapseLevels:        f.collapse,
-		SavedPlacesDateOnly:   f.dateOnly,
-		MergeSameLocationDays: f.mergeDays,
-	}
 	home, err := resolver.TownName(f.ctx, f.home)
 	if err != nil {
 		return err
 	}
-	s.SetHome(home)
-	f.a.settingsToSave = &s
+	rules, collapse, dateOnly, mergeDays := f.rules(), f.collapse, f.dateOnly, f.mergeDays
+	edit := func(s *config.Settings) error {
+		s.Rules = slices.Clone(rules)
+		s.CollapseLevels, s.SavedPlacesDateOnly, s.MergeSameLocationDays = collapse, dateOnly, mergeDays
+		s.SetHome(home)
+		return nil
+	}
+	// shown while it saves: the library's settings now with the answers
+	// set, as the save will make them (a rule saved since included)
+	shown := f.a.Settings()
+	_ = edit(&shown)
+	f.a.settingsToSave, f.a.saveEdit, f.a.saveDir = &shown, edit, f.dir
 	return nil
 }
 
@@ -260,7 +271,7 @@ func (a *app) settingsRows(ctx context.Context, geonames func() (*location.Resol
 			{Label: "Library folder", Value: path.New().Friendly(a.OutputDir()), Edit: func() ([]*tui.Field, func() error) {
 				f := a.newSettingsForm(ctx, geonames)
 				return []*tui.Field{f.libraryField()}, func() error {
-					return a.Switch(ctx, f.libraryDir(f.out))
+					return a.Switch(ctx, f.typedDir(f.out))
 				}
 			}},
 			{Label: "Folder layout", Value: layoutLabel(s.Rules), Edit: edit((*settingsForm).layoutFields)},

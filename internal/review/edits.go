@@ -28,9 +28,9 @@ func (m *Model) undo() {
 // opWords is how the screen names each kind of edit.
 var opWords = map[string]string{
 	vfs.OpRename:  "rename",
-	vfs.OpMerge:   "combine",
-	vfs.OpDrop:    "folder removal",
-	vfs.OpFlatten: "gather",
+	vfs.OpMerge:   "merge",
+	vfs.OpFlatten: "flatten",
+	vfs.OpDelete:  "delete",
 }
 
 // applyEdit hands one edit to the draft, then reflows and reports. Returns the
@@ -52,14 +52,14 @@ func (m *Model) applyEdit(e vfs.Edit, status func(vfs.Outcome) string) (vfs.Outc
 // common ancestor.
 func (m *Model) mergeSelection() {
 	if !m.visualMode {
-		m.statusMsg, m.statusIsErr = "Press space to select folders, then m to combine", true
+		m.statusMsg, m.statusIsErr = "Press space to select folders, then m to merge", true
 		return
 	}
 	sel := m.selectedRows()
 	anchorID := m.rows[m.visualAnchor].node.ID
 	m.visualMode = false
 	if len(sel) < 2 {
-		m.statusMsg, m.statusIsErr = "Select two or more folders to combine", true
+		m.statusMsg, m.statusIsErr = "Select two or more folders to merge", true
 		return
 	}
 	ids := make([]int64, len(sel))
@@ -67,7 +67,7 @@ func (m *Model) mergeSelection() {
 		ids[i] = r.node.ID
 	}
 	if out, ok := m.applyEdit(vfs.MergeEdit(anchorID, ids), func(o vfs.Outcome) string {
-		return fmt.Sprintf("Combined %d folders into %s", len(ids), o.Name)
+		return fmt.Sprintf("Merged %d folders into %s", len(ids), o.Name)
 	}); ok {
 		m.focusNode(out.Focus)
 	}
@@ -81,12 +81,12 @@ func (m *Model) applyRename(name string) {
 		return
 	}
 	if out, ok := m.applyEdit(vfs.Edit{Op: vfs.OpRename, Node: id, From: old, To: name}, func(o vfs.Outcome) string {
-		if o.Combined {
-			return fmt.Sprintf("Combined %s into %s", old, o.Name)
+		if o.Merged {
+			return fmt.Sprintf("Merged %s into %s", old, o.Name)
 		}
 		return fmt.Sprintf("Renamed %s to %s", old, o.Name)
 	}); ok {
-		m.focusNode(out.Focus) // the re-sort may have moved it; a combine leaves the sibling
+		m.focusNode(out.Focus) // the re-sort may have moved it; a merge leaves the sibling
 	}
 }
 
@@ -112,20 +112,21 @@ func (m *Model) selectedRows() []*reviewRow {
 	return out
 }
 
-// dropFolders removes each selected folder and lifts its children onto its
-// parent, one group-by level shallower. The draft does the reshaping.
-func (m *Model) dropFolders(targets []*reviewRow) {
+// deleteFolders deletes each selected folder from the plan and lifts its
+// children onto its parent, one group-by level shallower. The draft does the
+// reshaping.
+func (m *Model) deleteFolders(targets []*reviewRow) {
 	ids := make([]int64, len(targets))
 	for i, r := range targets {
 		ids[i] = r.node.ID
 	}
 
-	m.applyEdit(vfs.Edit{Op: vfs.OpDrop, Nodes: ids}, func(o vfs.Outcome) string {
+	m.applyEdit(vfs.Edit{Op: vfs.OpDelete, Nodes: ids}, func(o vfs.Outcome) string {
 		names := o.Names
 		if len(names) > 1 {
-			return fmt.Sprintf("Removed %d folders; what was inside moved up a level", len(names))
+			return fmt.Sprintf("Deleted %d folders from the plan; what was inside moved up a level", len(names))
 		}
-		return fmt.Sprintf("Removed %s; what was inside moved up a level", names[0])
+		return fmt.Sprintf("Deleted %s from the plan; what was inside moved up a level", names[0])
 	})
 }
 
@@ -145,6 +146,6 @@ func (m *Model) flattenFolders(targets []*reviewRow) {
 		if len(names) > 1 {
 			into = fmt.Sprintf("%d folders", len(names))
 		}
-		return fmt.Sprintf("Gathered %s into %s", human.Plural(o.Absorbed, "subfolder", "subfolders"), into)
+		return fmt.Sprintf("Flattened %s into %s", human.Plural(o.Absorbed, "subfolder", "subfolders"), into)
 	})
 }

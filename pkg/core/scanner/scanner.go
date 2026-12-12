@@ -14,6 +14,7 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	"github.com/jammutkarsh/wandersort/pkg/classifier"
+	"github.com/jammutkarsh/wandersort/pkg/config"
 	"github.com/jammutkarsh/wandersort/pkg/db"
 	"github.com/jammutkarsh/wandersort/pkg/human"
 	"github.com/jammutkarsh/wandersort/pkg/logger"
@@ -54,8 +55,11 @@ func New(db *db.DB, log logger.Logger, workers int) *Scanner {
 }
 
 // Run scans all paths concurrently and returns how many files it found. force
-// replaces every touched row, so later phases re-read the files.
-func (s *Scanner) Run(ctx context.Context, paths []string, force bool) (int, error) {
+// replaces every touched row, so later phases re-read the files. No folder
+// settings ignore is walked (its rules as the run resolved them,
+// config.Settings.Resolved); the files recorded under one are kept for the
+// plan to forget (vfs.Propose), so a scan that stops first changes no plan.
+func (s *Scanner) Run(ctx context.Context, paths []string, force bool, settings config.Settings) (int, error) {
 	s.log.Info("Scanner Phase: Processing all paths", "pathCount", len(paths))
 
 	// every row seen is stamped with scan (one past the highest stored); the
@@ -102,7 +106,7 @@ func (s *Scanner) Run(ctx context.Context, paths []string, force bool) (int, err
 				}
 
 				volumeUUID := s.volumeOf(absRoot)
-				count, walk, err := s.scan(ctx, absRoot, volumeUUID, scan, force, &found)
+				count, walk, err := s.scan(ctx, absRoot, volumeUUID, scan, force, settings, &found)
 				if err != nil {
 					s.log.Error("Failed to scan path", "path", absRoot, "error", err)
 					results <- scanResult{root: absRoot, count: count, err: fmt.Errorf("scan failed for %s: %w", path, err)}
@@ -158,7 +162,7 @@ func (s *Scanner) Run(ctx context.Context, paths []string, force bool) (int, err
 // scan walks absRoot and queues one upsert per file it finds, returning how
 // many it queued, the parts of the tree the walk could not see and the drives
 // mounted inside it.
-func (s *Scanner) scan(ctx context.Context, absRoot, volumeUUID string, scan int64, force bool, found *atomic.Int64) (int, walkResult, error) {
+func (s *Scanner) scan(ctx context.Context, absRoot, volumeUUID string, scan int64, force bool, settings config.Settings, found *atomic.Int64) (int, walkResult, error) {
 	s.log.Info("Scanning path", "path", absRoot)
 	// A separate walker goroutine decouples traversal from queueing, so a
 	// full writer queue never stalls the directory walk mid-read.
@@ -167,7 +171,7 @@ func (s *Scanner) scan(ctx context.Context, absRoot, volumeUUID string, scan int
 	var walkErr error
 	go func() {
 		defer close(discoveries)
-		walk, walkErr = s.walkRoot(ctx, absRoot, volumeUUID, discoveries, found)
+		walk, walkErr = s.walkRoot(ctx, absRoot, volumeUUID, settings, discoveries, found)
 		if walkErr != nil {
 			s.log.Error("Walk root failed", "path", absRoot, "error", walkErr)
 		}
@@ -198,8 +202,9 @@ type walkResult struct {
 	drives []sweptRoot
 }
 
-// walkGaps is what a walk couldn't see: directories it couldn't list, files it
-// couldn't stat. Their rows aren't gone, so the sweep keeps them.
+// walkGaps is what a walk couldn't see: directories it couldn't list or
+// skipped as ignored, files it couldn't stat. Their rows aren't gone, so the
+// sweep keeps them.
 type walkGaps struct {
 	dirs  []string    // source-path form
 	files [][2]string // (file_dir, file_name), source-path form
@@ -210,10 +215,12 @@ func (g walkGaps) empty() bool { return len(g.dirs) == 0 && len(g.files) == 0 }
 // walkRoot walks absRoot (already canonical) and emits FileDiscovery records
 // carrying the file's absolute directory and name, each labelled with the
 // drive it is on: a folder on another device is a drive mounted inside the
-// root, and gets its own volume. found counts the run's files across its
-// roots, for Progress.
-func (s *Scanner) walkRoot(ctx context.Context, absRoot, volumeUUID string, output chan<- FileDiscovery, found *atomic.Int64) (walkResult, error) {
-	var gaps walkGaps
+// root, and gets its own volume. Folders settings ignore are skipped, the root
+// included. found counts the run's files across its roots, for Progress.
+func (s *Scanner) walkRoot(ctx context.Context, absRoot, volumeUUID string, settings config.Settings, output chan<- FileDiscovery, found *atomic.Int64) (walkResult, error) {
+	// unseen, not gone: the sweep keeps the rows under ignored folders, in
+	// every spelling, for the plan to forget
+	gaps := walkGaps{dirs: settings.IgnoredFolders()}
 	unsupported := 0 // summed into one warning: a folder of documents is not a flood of problems
 
 	// drives[0] is the root's own; the rest are mounted inside it, in walk
@@ -266,6 +273,10 @@ func (s *Scanner) walkRoot(ctx context.Context, absRoot, volumeUUID string, outp
 		// Skip ignored directories
 		if d.IsDir() {
 			if s.classifier.ShouldIgnoreDir(d.Name()) {
+				return filepath.SkipDir
+			}
+			if _, ignored := settings.IgnoredFolder(p); ignored {
+				s.log.Debug("Ignored folder", "walkingPath", s.path.RelativeToHome(p))
 				return filepath.SkipDir
 			}
 			// compared with the drive holding it, so only the mount point
@@ -408,10 +419,22 @@ func (s *Scanner) sweep(ctx context.Context, scan int64, r sweptRoot, gaps walkG
 	prefix := trimmed + "/"
 	prefixEnd := trimmed + string(rune('/'+1))
 
+	// rows under the gaps are kept, and don't count toward the root's own
+	unseen, unseenArgs := "", []any{}
+	for _, d := range gaps.dirs {
+		d = strings.TrimSuffix(d, "/")
+		unseen += ` AND NOT ` + underDir
+		unseenArgs = append(unseenArgs, d, d+"/", d+string(rune('/'+1)))
+	}
+	for _, f := range gaps.files {
+		unseen += ` AND NOT (file_dir = ? AND file_name = ?)`
+		unseenArgs = append(unseenArgs, f[0], f[1])
+	}
+
 	if r.seen == 0 {
 		var known int
-		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM file_registry WHERE `+underDir,
-			trimmed, prefix, prefixEnd).Scan(&known); err != nil {
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM file_registry WHERE `+underDir+unseen,
+			append([]any{trimmed, prefix, prefixEnd}, unseenArgs...)...).Scan(&known); err != nil {
 			return fmt.Errorf("sweep %q: %w", root, err)
 		}
 		if known > 0 {
@@ -424,19 +447,8 @@ func (s *Scanner) sweep(ctx context.Context, scan int64, r sweptRoot, gaps walkG
 	// a root whose volume can't be read may be another card at the same path:
 	// it sweeps only rows of no known volume
 	query := `SELECT id FROM file_registry WHERE last_seen_scan < ? AND ` + underDir +
-		` AND volume_uuid IN ('', ?)`
-	args := []any{scan, trimmed, prefix, prefixEnd, r.volume}
-	if !gaps.empty() {
-		for _, d := range gaps.dirs {
-			d = strings.TrimSuffix(d, "/")
-			query += ` AND NOT ` + underDir
-			args = append(args, d, d+"/", d+string(rune('/'+1)))
-		}
-		for _, f := range gaps.files {
-			query += ` AND NOT (file_dir = ? AND file_name = ?)`
-			args = append(args, f[0], f[1])
-		}
-	}
+		` AND volume_uuid IN ('', ?)` + unseen
+	args := append([]any{scan, trimmed, prefix, prefixEnd, r.volume}, unseenArgs...)
 
 	var gone []int64
 	if err := s.db.SQL.SelectContext(ctx, &gone, query, args...); err != nil {

@@ -163,10 +163,10 @@ func (m Model) handleKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.statusMsg, m.statusIsErr = "", false
 	case "m":
 		m.mergeSelection()
-	case "x":
-		m.dropFolders(m.selectedRows())
 	case "f":
 		m.flattenFolders(m.selectedRows())
+	case "x":
+		m.deleteFolders(m.selectedRows())
 	case "?":
 		m.showHelp = true
 	case "ctrl+u":

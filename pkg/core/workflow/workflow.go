@@ -31,6 +31,9 @@ type Deps struct {
 	// OnProgress, when set, hears each file walked and read, and the plan
 	// step starting; called from the scan's own goroutines, so it must not block.
 	OnProgress func(Progress)
+	// Spell looks a rule's folder up on disk (config.Settings.Resolved); nil
+	// is config.DiskSpelling. A test's stub may hang as a network share does.
+	Spell config.Spell
 }
 
 // Phase names a step of a scan.
@@ -54,6 +57,10 @@ type Progress struct {
 // library.
 var ErrOverlapsLibrary = errors.New("overlaps the library")
 
+// ErrIgnoredFolder means a folder to scan is one the library ignores, or sits
+// inside one.
+var ErrIgnoredFolder = errors.New("is ignored")
+
 // Workflow orchestrates the phases of one scan.
 type Workflow struct {
 	log    logger.Logger
@@ -66,6 +73,8 @@ type Workflow struct {
 
 	scanner   *scanner.Scanner
 	outputDir string
+	// rules is the library's folder rules as RunScan resolved them
+	rules config.Settings
 
 	workers int
 }
@@ -143,7 +152,18 @@ func (wf *Workflow) RunScan(ctx context.Context, paths []string, force bool) (Re
 		return Result{}, err
 	}
 
-	roots, err := CheckRoots(wf.path, wf.outputDir, paths)
+	// the library's own, not the copy this workflow was built with
+	settings, err := config.LoadSettings(ctx, wf.db)
+	if err != nil {
+		return Result{}, err
+	}
+	// looked up on disk once for the whole scan: the walk and the plan match by it
+	spell := wf.deps.Spell
+	if spell == nil {
+		spell = config.DiskSpelling
+	}
+	wf.rules = settings.Resolved(ctx, wf.db, spell)
+	roots, err := CheckRoots(wf.path, wf.outputDir, wf.rules, paths)
 	if err != nil {
 		wf.log.Warn("Invalid scan roots", "error", err)
 		return Result{}, err
@@ -165,9 +185,24 @@ func (wf *Workflow) RunScan(ctx context.Context, paths []string, force bool) (Re
 }
 
 // CheckRoots is the folders a scan of paths walks (nested ones pruned), or why
-// it can't: a folder that is the library, holds it, or sits in it. The library
+// it can't: a folder that is the library, holds it, or sits in it, or one that
+// settings ignore, asked for alone or beside a folder holding it. The library
 // folder need not exist yet, so a scan is refused before one is made.
-func CheckRoots(r *path.Resolver, outputDir string, paths []string) ([]string, error) {
+func CheckRoots(r *path.Resolver, outputDir string, settings config.Settings, paths []string) ([]string, error) {
+	// every folder asked for, before nested ones are pruned
+	for _, p := range paths {
+		dir, err := r.RealPath(filepath.Clean(p))
+		if err != nil {
+			continue // ReduceRoots says why
+		}
+		if folder, ignored := settings.IgnoredFolder(dir); ignored {
+			shown := r.Friendly(path.FromSourcePath(folder))
+			if path.ToSourcePath(dir) != folder {
+				shown = r.Friendly(dir) + " is inside " + shown + ", which"
+			}
+			return nil, fmt.Errorf("%s %w; stop ignoring it to add it", shown, ErrIgnoredFolder)
+		}
+	}
 	roots, err := path.ReduceRoots(r, paths)
 	if err != nil {
 		return nil, err
@@ -224,7 +259,7 @@ func (wf *Workflow) workflowPhases(res *Result, force bool) []workflowPhase {
 					defer mu.Unlock()
 					res.Unseen = append(res.Unseen, p)
 				}
-				n, err := wf.scanner.Run(ctx, paths, force)
+				n, err := wf.scanner.Run(ctx, paths, force, wf.rules)
 				if len(res.Unseen) > 0 {
 					slices.Sort(res.Unseen)
 					more := ""
@@ -278,7 +313,7 @@ func (wf *Workflow) workflowPhases(res *Result, force bool) []workflowPhase {
 				if on := wf.deps.OnProgress; on != nil {
 					on(Progress{Phase: PhasePlan})
 				}
-				return vfs.Propose(ctx, wf.db, resolver, &cfg, wf.log)
+				return vfs.Propose(ctx, wf.db, resolver, &cfg, wf.rules.FolderRules, wf.log)
 			},
 			summary: func(count int) string {
 				s := "Sorted " + human.Plural(count, "file", "files") + " into folders"

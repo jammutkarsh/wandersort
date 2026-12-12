@@ -183,6 +183,29 @@ func TestConfig(t *testing.T) {
 				t.Error("saving the fine-tuning row must hand the new answer over")
 			}
 		}},
+		// Every row's edit hands over the folder rules it did not touch,
+		// copied as is and ignored alike: the form asks about other settings.
+		{"EditsKeepFolderRules", func(t *testing.T) {
+			cfg := testConfig(t)
+			cfg.FolderRules = []config.FolderRule{
+				{Source: "/<skipped>"},
+				{Source: "/<walls>", SendTo: "<walls>"},
+			}
+			a := &app{Session: library.New(cfg, logger.NewNoopLogger(), nil)}
+			for _, row := range a.settingsRows(context.Background(), func() (*location.Resolver, error) { return nil, install.ErrPending })() {
+				if row.Label == "Library folder" {
+					continue // a switch, not a save
+				}
+				a.settingsToSave = nil
+				_, save := row.Edit()
+				if err := save(); err != nil {
+					t.Fatalf("%s: save: %v", row.Label, err)
+				}
+				if a.settingsToSave == nil || !reflect.DeepEqual(a.settingsToSave.FolderRules, cfg.FolderRules) {
+					t.Errorf("%s: handed-over settings %+v, want the folder rules %v kept", row.Label, a.settingsToSave, cfg.FolderRules)
+				}
+			}
+		}},
 		// A folder dropped on the terminal arrives quoted or backslash-escaped;
 		// the library field takes it as the folder it names.
 		{"LibraryFieldTakesADroppedFolder", func(t *testing.T) {
@@ -192,8 +215,8 @@ func TestConfig(t *testing.T) {
 			if err := os.Mkdir(dir, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if got := f.libraryDir("'" + dir + "' "); got != dir {
-				t.Errorf("libraryDir(quoted) = %q, want %q", got, dir)
+			if got := f.typedDir("'" + dir + "' "); got != dir {
+				t.Errorf("typedDir(quoted) = %q, want %q", got, dir)
 			}
 			if err := f.libraryField().Validator("'" + dir + "' "); err != nil {
 				t.Errorf("a dropped empty folder should be a valid library, got %v", err)

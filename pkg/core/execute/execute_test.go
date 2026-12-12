@@ -23,6 +23,7 @@ import (
 	"github.com/jammutkarsh/wandersort/pkg/db"
 	"github.com/jammutkarsh/wandersort/pkg/db/dbtest"
 	"github.com/jammutkarsh/wandersort/pkg/logger"
+	wspath "github.com/jammutkarsh/wandersort/pkg/path"
 )
 
 // seedApproved writes srcContent to a real file under t.TempDir(), then rows
@@ -325,6 +326,108 @@ func TestPendingSidecarsAreCountedApartFromPhotos(t *testing.T) {
 	}
 	if files, _, _ := Pending(ctx, d); files != 2 {
 		t.Errorf("Pending = %d, want 2: the sidecar still copies", files)
+	}
+}
+
+// A folder ignored after its files were planned keeps them out of every copy,
+// and out of what a copy would do: they stay planned, untouched, until the
+// plan is next made.
+func TestRunLeavesOutIgnoredFolders(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.New(t)
+	out := libraryDir(t)
+	base, err := wspath.New().RealPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := func(id int64, folder, content string) {
+		dir := filepath.Join(base, folder)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		src := filepath.Join(dir, folder+".jpg")
+		if err := os.WriteFile(src, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		scanned := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC) // as SeedFile records
+		if err := os.Chtimes(src, scanned, scanned); err != nil {
+			t.Fatal(err)
+		}
+		dbtest.SeedFile(t, d, id, wspath.ToSourcePath(dir), filepath.Base(src), int64(len(content)))
+		dbtest.SeedEntry(t, d, id, wspath.ToSourcePath(src), "2024/"+filepath.Base(src))
+		dbtest.SeedHash(t, d, id, hashOf(content))
+	}
+	seed(1, "keep", "kept")
+	seed(2, "Screenshots", "ignored since")
+	settings := config.DefaultSettings()
+	if _, err := settings.IgnoreFolder(wspath.New(), filepath.Join(base, "Screenshots")); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SaveSettings(ctx, d, settings); err != nil {
+		t.Fatal(err)
+	}
+
+	if files, bytes, err := Pending(ctx, d); err != nil || files != 1 || bytes != int64(len("kept")) {
+		t.Errorf("Pending = %d files, %d bytes, %v; want only the file not ignored", files, bytes, err)
+	}
+	rep, err := Run(ctx, d, logger.NewNoopLogger(), out, Options{})
+	if err != nil || rep.Done != 1 || rep.Failed != 0 {
+		t.Fatalf("Run = %+v, %v; want the one file not ignored copied", rep, err)
+	}
+	if _, err := os.Stat(filepath.Join(out, "2024", "Screenshots.jpg")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a file in the ignored folder was copied into the library (%v)", err)
+	}
+	if status, _ := rowStatus(t, d, 2); status != statePending {
+		t.Errorf("the ignored file's row is %s, want it left pending for the next plan", status)
+	}
+}
+
+// A folder renamed in letter case and then ignored (on a drive that folds
+// case) keeps its files out of a copy, though they were recorded under the
+// old spelling and the rule under the new one.
+func TestRunLeavesOutAFolderIgnoredAfterARenameInCase(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.New(t)
+	out := libraryDir(t)
+	r := wspath.New()
+	base, err := r.RealPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedFile := func(id int64, folder, content string) {
+		dir := filepath.Join(base, folder)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		src := filepath.Join(dir, folder+".jpg")
+		if err := os.WriteFile(src, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		scanned := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+		if err := os.Chtimes(src, scanned, scanned); err != nil {
+			t.Fatal(err)
+		}
+		dbtest.SeedFile(t, d, id, wspath.ToSourcePath(dir), filepath.Base(src), int64(len(content)))
+		dbtest.SeedEntry(t, d, id, wspath.ToSourcePath(src), "2024/"+filepath.Base(src))
+		dbtest.SeedHash(t, d, id, hashOf(content))
+	}
+	seedFile(1, "keep", "kept")
+	seedFile(2, "Junk", "recorded as Junk")
+	if err := os.Rename(filepath.Join(base, "Junk"), filepath.Join(base, "junk")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(base, "Junk")); err != nil {
+		t.Skip("this drive tells letter case apart: the renamed folder is another folder")
+	}
+	settings := config.DefaultSettings()
+	if _, err := settings.IgnoreFolder(r, filepath.Join(base, "junk")); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SaveSettings(ctx, d, settings); err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := Run(ctx, d, logger.NewNoopLogger(), out, Options{}); err != nil || rep.Done != 1 {
+		t.Errorf("Run = %+v, %v; want only the file outside the ignored folder copied", rep, err)
 	}
 }
 
@@ -911,6 +1014,42 @@ func TestLeftBehindNamesNeverReadFiles(t *testing.T) {
 	want := []string{filepath.Join("/card/DCIM", "failed.jpg"), filepath.Join("/card/DCIM", "unread.jpg")}
 	if !slices.Equal(got, want) {
 		t.Errorf("LeftBehind = %v, want %v", got, want)
+	}
+}
+
+// A file under an ignored folder isn't left behind: no copy is meant to
+// bring it in, read or not.
+func TestLeftBehindLeavesOutIgnoredFolders(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.New(t)
+	r := wspath.New()
+	base, err := r.RealPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, dir := range []string{"DCIM", "Junk"} {
+		if err := os.Mkdir(filepath.Join(base, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		dbtest.SeedFile(t, d, int64(id+1), wspath.ToSourcePath(filepath.Join(base, dir)), "unread.jpg", 1)
+	}
+	// recorded as Junk, renamed junk since (on a drive that folds case), ignored as junk
+	if err := os.Rename(filepath.Join(base, "Junk"), filepath.Join(base, "junk")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(base, "Junk")); err != nil {
+		t.Skip("this drive tells letter case apart: the renamed folder is another folder")
+	}
+	settings := config.DefaultSettings()
+	if _, err := settings.IgnoreFolder(r, filepath.Join(base, "junk")); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SaveSettings(ctx, d, settings); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LeftBehind(ctx, d)
+	if want := []string{filepath.Join(base, "DCIM", "unread.jpg")}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("LeftBehind = %v, %v; want %v", got, err, want)
 	}
 }
 

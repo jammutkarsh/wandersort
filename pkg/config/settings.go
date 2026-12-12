@@ -7,10 +7,16 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
 
 	"github.com/jmoiron/sqlx"
 
 	"github.com/jammutkarsh/wandersort/pkg/db"
+	"github.com/jammutkarsh/wandersort/pkg/path"
 )
 
 // Settings shape a library's folders. They live in the library's own
@@ -27,6 +33,36 @@ type Settings struct {
 	CollapseLevels        bool     `json:"collapseLevels"`
 	SavedPlacesDateOnly   bool     `json:"savedPlacesDateOnly"`
 	MergeSameLocationDays bool     `json:"mergeSameLocationDays"`
+	// FolderRules are decisions about source folders, one per folder.
+	FolderRules []FolderRule `json:"folderRules,omitempty"`
+}
+
+// FolderRule is a saved decision about one source folder and everything below it.
+type FolderRule struct {
+	// Source is the folder: absolute, canonical, in source-path form.
+	Source string `json:"source"`
+	// SendTo is the library folder its files go to; "" means the folder is ignored and never scanned.
+	SendTo string `json:"sendTo,omitempty"`
+}
+
+// FolderRuleError refuses a folder rule, saying why in words a person reads.
+type FolderRuleError struct{ Reason string }
+
+func (e *FolderRuleError) Error() string { return e.Reason }
+
+// CheckRuleFolders refuses a folder rule whose folder is not a full, clean
+// path in source-path form, as FolderSource gives it: an empty or relative one
+// would match files already in the library, whose records hold library paths.
+func (s Settings) CheckRuleFolders() error {
+	for _, r := range s.FolderRules {
+		native := path.FromSourcePath(r.Source)
+		// slash-rooted counts on Windows too: it can't name a library path either
+		full := strings.HasPrefix(r.Source, "/") || filepath.IsAbs(native)
+		if r.Source == "" || !full || filepath.Clean(native) != native {
+			return &FolderRuleError{fmt.Sprintf("a folder rule needs the folder's full path, not %q", r.Source)}
+		}
+	}
+	return nil
 }
 
 // DefaultSettings is what a brand-new library starts from.
@@ -52,11 +88,289 @@ func (s Settings) SavedPlaces() []string {
 	return places
 }
 
-// Equal reports whether two settings would plan the same folders.
+// Equal reports whether two settings are the same in every field.
 func (s Settings) Equal(o Settings) bool {
 	a, errA := json.Marshal(s, json.Deterministic(true))
 	b, errB := json.Marshal(o, json.Deterministic(true))
 	return errA == nil && errB == nil && bytes.Equal(a, b)
+}
+
+// SamePlan reports whether s and o differ at most in their ignored folders,
+// which change what the next scan records, not how the plan is laid out.
+func (s Settings) SamePlan(o Settings) bool {
+	notIgnored := func(s Settings) Settings {
+		s.FolderRules = slices.DeleteFunc(slices.Clone(s.FolderRules), func(r FolderRule) bool { return r.SendTo == "" })
+		return s
+	}
+	return notIgnored(s).Equal(notIgnored(o))
+}
+
+// IgnoredFolders is every folder no scan walks into, in source-path form.
+func (s Settings) IgnoredFolders() []string {
+	var folders []string
+	for _, r := range s.FolderRules {
+		if r.SendTo == "" {
+			folders = append(folders, r.Source)
+		}
+	}
+	return folders
+}
+
+// IgnoredFolder is the ignored folder that is dir or holds it; dir is canonical.
+func (s Settings) IgnoredFolder(dir string) (string, bool) {
+	dir = path.ToSourcePath(dir)
+	for _, r := range s.FolderRules {
+		// trimming the separator first makes "/" the prefix of every folder
+		if r.SendTo == "" && (dir == r.Source || strings.HasPrefix(dir, strings.TrimSuffix(r.Source, "/")+"/")) {
+			return r.Source, true
+		}
+	}
+	return "", false
+}
+
+// IgnoreFolder makes dir a folder no scan walks into (see Decide), and
+// returns the rule saved.
+func (s *Settings) IgnoreFolder(r *path.Resolver, dir string) (FolderRule, error) {
+	return s.Decide(r, dir, "")
+}
+
+// Decide makes sendTo ("" for ignore) the one decision about dir's folder,
+// the latest replacing any other, under every spelling it is saved under. A
+// folder with a rule already keeps the spelling that rule was saved under
+// (files recorded under it match it); a new rule takes the folder canonical
+// (FolderSource). It looks at dir's folder on disk: call it off a UI
+// goroutine.
+func (s *Settings) Decide(r *path.Resolver, dir, sendTo string) (FolderRule, error) {
+	source, err := FolderSource(r, dir)
+	if err != nil {
+		return FolderRule{}, err
+	}
+	if was, ok := s.FolderRuleOf(r, dir); ok {
+		source = was.Source
+	}
+	s.DropFolderRule(r, dir)
+	rule := FolderRule{Source: source, SendTo: sendTo}
+	s.PutFolderRule(rule)
+	return rule, nil
+}
+
+// FolderRuleOf is the rule deciding about dir's folder, under whichever
+// spelling it was saved: dir's own, or one that is the same folder on disk
+// now (a rename in letter case); the first, if two spellings of it are saved.
+// Only rules spelled like dir but for letter case are looked up on disk; call
+// it off a UI goroutine.
+func (s Settings) FolderRuleOf(r *path.Resolver, dir string) (FolderRule, bool) {
+	rules := s.rulesOf(r, dir)
+	if len(rules) == 0 {
+		return FolderRule{}, false
+	}
+	return rules[0], true
+}
+
+// rulesOf is every rule naming dir's folder, under any spelling, in order.
+func (s Settings) rulesOf(r *path.Resolver, dir string) []FolderRule {
+	want := path.ToSourcePath(dir)
+	if source, err := FolderSource(r, dir); err == nil {
+		want = source
+	}
+	var rules []FolderRule
+	for _, rule := range s.FolderRules {
+		switch {
+		case rule.Source == want || rule.Source == path.ToSourcePath(dir):
+			rules = append(rules, rule)
+		case strings.EqualFold(rule.Source, want):
+			if now, err := FolderSource(r, path.FromSourcePath(rule.Source)); err == nil && now == want {
+				rules = append(rules, rule)
+			}
+		}
+	}
+	return rules
+}
+
+// FolderSource is the folder dir as a rule stores it: canonical (symlinks
+// resolved, on-disk spelling), in source-path form.
+func FolderSource(r *path.Resolver, dir string) (string, error) {
+	canonical, err := r.RealPath(dir)
+	if err != nil {
+		return "", err
+	}
+	isDir, err := r.IsDirectory(canonical)
+	if err != nil {
+		return "", err
+	}
+	if !isDir {
+		return "", fmt.Errorf("%s: %w", r.Friendly(canonical), path.ErrNotDirectory)
+	}
+	return path.ToSourcePath(canonical), nil
+}
+
+// Spell is a folder as a rule stores it (FolderSource), looked up on disk; a
+// test's stub may block, as a hung network share does.
+type Spell func(dir string) (string, error)
+
+// DiskSpelling is Spell on this computer.
+func DiskSpelling(dir string) (string, error) { return FolderSource(path.New(), dir) }
+
+// LookBudget bounds how long a look at folders on disk is waited for (see
+// WithinBudget, Resolved): a hung network share costs at most this.
+const LookBudget = 3 * time.Second
+
+// ErrNoAnswer is a folder that didn't answer within LookBudget.
+var ErrNoAnswer = errors.New("a folder didn't answer; its drive may be hung or unplugged")
+
+// WithinBudget runs work, which may look at folders on disk, and gives up on
+// it after LookBudget (ErrNoAnswer) or once ctx ends (its error): a hung network share
+// never holds the caller. Work given up on finishes unobserved, so it must
+// write only what nobody reads once this returns.
+func WithinBudget(ctx context.Context, work func() error) error {
+	waiting, stop := context.WithTimeout(ctx, LookBudget)
+	defer stop()
+	done := make(chan error, 1)
+	// ponytail: work stuck on a hung share keeps its goroutine until the share
+	// answers; nothing waits for it, and its answer is dropped
+	go func() {
+		// a panic here would end the process with the terminal left raw
+		defer func() {
+			if p := recover(); p != nil {
+				done <- fmt.Errorf("looking at a folder failed: %v", p)
+			}
+		}()
+		done <- work()
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-waiting.Done():
+		if err := ctx.Err(); err != nil {
+			return err // the caller stopped: say so, not that the folder didn't answer
+		}
+		return ErrNoAnswer
+	}
+}
+
+// Resolved is s with each folder rule also under every other spelling of its
+// folder a scan, plan or copy meets: as the drive spells it now (another
+// letter case after a rename, on a drive that folds case), and as the library
+// recorded files under it (database may be nil). Read it, never save it.
+// Every rule's folder is looked at at once, given LookBudget and none once ctx
+// ends: one that doesn't answer (a hung network share) keeps the spellings
+// known without it, and costs the others nothing.
+func (s Settings) Resolved(ctx context.Context, database *db.DB, spell Spell) Settings {
+	var recorded []string
+	if database != nil && len(s.FolderRules) > 0 {
+		// one read for every rule: the folders files were recorded in
+		if err := database.SQL.SelectContext(ctx, &recorded,
+			`SELECT DISTINCT file_dir FROM file_registry WHERE placed = 0`); err != nil {
+			recorded = nil
+		}
+	}
+	looking, stop := context.WithTimeout(ctx, LookBudget)
+	defer stop()
+	look := func(dir string) (string, error) {
+		answer := make(chan string, 1) // the look's own: never read once given up on
+		if err := WithinBudget(looking, func() error {
+			spelling, err := spell(dir)
+			answer <- spelling
+			return err
+		}); err != nil {
+			return "", err
+		}
+		return <-answer, nil
+	}
+	extra := make([][]string, len(s.FolderRules))
+	var looks sync.WaitGroup
+	for i, rule := range s.FolderRules {
+		looks.Go(func() {
+			now, err := look(path.FromSourcePath(rule.Source))
+			if err != nil {
+				return
+			}
+			found := []string{now}
+			for _, other := range otherSpellings(recorded, rule.Source) {
+				if same, err := look(path.FromSourcePath(other)); err == nil && same == now {
+					found = append(found, other)
+				}
+			}
+			extra[i] = found
+		})
+	}
+	looks.Wait() // each look gives up by the deadline
+	rules := make([]FolderRule, 0, len(s.FolderRules))
+	for i, rule := range s.FolderRules {
+		rules = append(rules, rule)
+		for _, other := range extra[i] {
+			if !slices.ContainsFunc(rules, func(r FolderRule) bool { return r.Source == other && r.SendTo == rule.SendTo }) {
+				rules = append(rules, FolderRule{Source: other, SendTo: rule.SendTo})
+			}
+		}
+	}
+	s.FolderRules = rules
+	return s
+}
+
+// otherSpellings is every other spelling, in letter case, of the folder
+// source among the folders files were recorded in (dirs): the folder itself
+// or one of its parents may have been renamed since. Sorted, once each.
+func otherSpellings(dirs []string, source string) []string {
+	source = strings.TrimSuffix(source, "/")
+	var found []string
+	for _, dir := range dirs {
+		if len(dir) < len(source) || (len(dir) > len(source) && dir[len(source)] != '/') {
+			continue
+		}
+		if prefix := dir[:len(source)]; prefix != source && strings.EqualFold(prefix, source) && !slices.Contains(found, prefix) {
+			found = append(found, prefix)
+		}
+	}
+	slices.Sort(found)
+	return found
+}
+
+// DropFolderRule removes the decision about dir's folder, whatever it is and
+// under every spelling it is saved under (rulesOf); dir may be gone.
+func (s *Settings) DropFolderRule(r *path.Resolver, dir string) {
+	drop := s.rulesOf(r, dir)
+	// cloned: a copy of these settings may share the slice
+	s.FolderRules = slices.DeleteFunc(slices.Clone(s.FolderRules), func(f FolderRule) bool { return slices.Contains(drop, f) })
+}
+
+// FolderRulesHere is the rules whose folder is on this computer now, each
+// spelled as the folder is there now (a rename in letter case); one on a drive
+// not plugged in stays saved, unlisted. spell looks each folder up
+// (DiskSpelling in use), all at once and within WithinBudget: one that doesn't
+// answer (a hung network share) is left off too, and costs the rest nothing.
+// Call it off a UI goroutine.
+func (s Settings) FolderRulesHere(ctx context.Context, spell Spell) []FolderRule {
+	now := make([]string, len(s.FolderRules))
+	var looks sync.WaitGroup
+	for i, rule := range s.FolderRules {
+		looks.Go(func() {
+			answer := make(chan string, 1) // the look's own: never read once given up on
+			if err := WithinBudget(ctx, func() error {
+				spelling, err := spell(path.FromSourcePath(rule.Source))
+				answer <- spelling
+				return err
+			}); err == nil {
+				now[i] = <-answer
+			}
+		})
+	}
+	looks.Wait()
+	var here []FolderRule
+	for i, rule := range s.FolderRules {
+		if now[i] != "" {
+			here = append(here, FolderRule{Source: now[i], SendTo: rule.SendTo})
+		}
+	}
+	return here
+}
+
+// PutFolderRule makes rule the one decision about its folder, the latest
+// replacing any other.
+func (s *Settings) PutFolderRule(rule FolderRule) {
+	// cloned: a copy of these settings may share the slice
+	s.FolderRules = slices.DeleteFunc(slices.Clone(s.FolderRules), func(f FolderRule) bool { return f.Source == rule.Source })
+	s.FolderRules = append(s.FolderRules, rule)
 }
 
 // LoadSettings reads the library's settings. A library that has never been

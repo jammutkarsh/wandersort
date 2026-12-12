@@ -79,6 +79,7 @@ func copyConfig(c config.Configuration) config.Configuration {
 
 func copySettings(s config.Settings) config.Settings {
 	s.Rules = slices.Clone(s.Rules)
+	s.FolderRules = slices.Clone(s.FolderRules)
 	return s
 }
 
@@ -221,11 +222,15 @@ func (s *Session) closeLibrary(d *db.DB, l *lock.Lock) {
 
 // ErrReplanning refuses changing the settings or the library while a plan
 // rewrite, which reads both, is waiting or running.
-var ErrReplanning = errors.New("still re-planning with the new settings; try again in a moment")
+var ErrReplanning = errors.New("still saving the new settings; try again in a moment")
 
 // ErrLibraryChanged refuses a settings save whose library was switched away
 // while the save waited: the settings were chosen for the other one.
 var ErrLibraryChanged = errors.New("the library changed before these settings were saved; nothing was saved")
+
+// ErrSettingsChanged refuses a settings save made from settings the library
+// no longer holds: saving it would undo the change made since.
+var ErrSettingsChanged = errors.New("the settings changed since they were shown; nothing was saved, look again and save")
 
 // ErrClosing refuses work once the session is shutting down.
 var ErrClosing = errors.New("shutting down")
@@ -258,24 +263,50 @@ func (e *BusyError) Error() string { return fmt.Sprintf("%s (a %s is running)", 
 func (e *BusyError) Unwrap() error { return ErrBusy }
 
 // SaveSettings makes settings the library's, opening it first if none is
-// open. A change rebuilds the plan from them and writes both in one
+// open, provided the library is still dir and its settings still base, the
+// ones settings were made from: otherwise it refuses (ErrLibraryChanged,
+// ErrSettingsChanged) rather than undo a change made since, such as a folder
+// rule. A change rebuilds the plan from them and writes both in one
 // transaction, so the library never holds settings its plan was not built
 // from: a save that fails or is cancelled leaves the library and Settings as
-// they were. It waits for work running on the library, may take minutes on a
-// large one, and meanwhile refuses other saves and switches (ErrReplanning).
-// A scan or copy running refuses it (ErrBusy). places opens the location
-// database the plan names places from; it is waited for before the library is
-// held, so a download never keeps other work off the library.
-func (s *Session) SaveSettings(ctx context.Context, settings config.Settings, places func(context.Context) (*location.Resolver, error)) error {
+// they were. A change to ignored folders alone shapes the next scan, not the
+// plan, so it is written without re-planning and the review's edits stay. It
+// waits for work running on the library, may take minutes on a large one,
+// and meanwhile refuses other saves and switches (ErrReplanning). A scan or
+// copy running refuses it (ErrBusy). places opens the location database the
+// plan names places from; it is waited for before the library is held, so a
+// download never keeps other work off the library. A change to some fields
+// only is UpdateSettings.
+func (s *Session) SaveSettings(ctx context.Context, dir string, base, settings config.Settings, places func(context.Context) (*location.Resolver, error)) error {
+	return s.UpdateSettings(ctx, dir, func(current *config.Settings) error {
+		if !current.Equal(base) {
+			return ErrSettingsChanged
+		}
+		*current = copySettings(settings)
+		return nil
+	}, places)
+}
+
+// UpdateSettings is SaveSettings for a change to part of the settings: edit
+// changes the settings of the library in dir as they are once the save holds
+// the library, so a front end never writes back a copy it read earlier. Two
+// changes asked for at once both land, and one asked for a library switched
+// away from is refused (ErrLibraryChanged). An edit that fails changes nothing.
+func (s *Session) UpdateSettings(ctx context.Context, dir string, edit func(*config.Settings) error, places func(context.Context) (*location.Resolver, error)) error {
 	ctx, cancel := s.bound(ctx)
 	defer cancel()
 	if s.Work.Rewriting() {
 		return ErrReplanning
 	}
-	if s.DB() != nil && settings.Equal(s.Settings()) {
-		return nil // nothing changed: the plan and its review edits stay
+	// a change that changes nothing throws no plan or review edit away
+	early := s.Settings()
+	if s.DB() != nil && s.OutputDir() == dir {
+		changed := copySettings(early)
+		// edits look at folders on disk: bounded, so a hung share holds nothing
+		if err := config.WithinBudget(ctx, func() error { return edit(&changed) }); err != nil || changed.Equal(early) {
+			return err
+		}
 	}
-	dir := s.OutputDir() // the library these settings were chosen for
 	resolver, err := places(ctx)
 	if err != nil {
 		return fmt.Errorf("location database: %w", err)
@@ -289,27 +320,80 @@ func (s *Session) SaveSettings(ctx context.Context, settings config.Settings, pl
 		return err
 	}
 	defer done()
-	// a switch may have taken the library while this waited
+	// switched away from before this was asked for, or while it waited
 	if s.OutputDir() != dir {
 		return ErrLibraryChanged
 	}
 	if err := s.Open(ctx); err != nil {
 		return err
 	}
-	if settings.Equal(s.Settings()) {
+	// read while held: no other save lands between this and the write
+	before := s.Settings()
+	settings := copySettings(before)
+	if err := config.WithinBudget(ctx, func() error { return edit(&settings) }); err != nil {
+		return err
+	}
+	if settings.Equal(before) {
 		return nil
+	}
+	// the plan's save checks too (vfs.Propose); a settings-only one has only this
+	if err := settings.CheckRuleFolders(); err != nil {
+		return err
 	}
 	// the library can't be switched or closed while this holds it
 	cfg := s.Configuration()
-	cfg.Settings = copySettings(settings)
-	s.log.Info("Settings changed — re-proposing the folder structure", logger.UserKey, true)
-	if _, err := vfs.Propose(ctx, s.DB(), resolver, cfg, s.log); err != nil {
-		return fmt.Errorf("re-plan: %w", err)
+	cfg.Settings = settings
+	// looked up bounded, and given up on with the save: a hung share never holds the library
+	resolved := settings.Resolved(ctx, s.DB(), config.DiskSpelling)
+	replan := !settings.SamePlan(before)
+	if !replan {
+		// an ignore alone re-plans when it would strand a duplicate
+		if replan, err = vfs.IgnoringStrandsDuplicates(ctx, s.DB(), resolved.IgnoredFolders()); err != nil {
+			return err
+		}
+	}
+	if !replan {
+		if err := config.SaveSettings(ctx, s.DB(), cfg.Settings); err != nil {
+			return err
+		}
+	} else {
+		s.log.Info("Settings changed — re-proposing the folder structure", logger.UserKey, true)
+		if _, err := vfs.Propose(ctx, s.DB(), resolver, cfg, resolved.FolderRules, s.log); err != nil {
+			return fmt.Errorf("re-plan: %w", err)
+		}
 	}
 	s.mu.Lock()
 	s.cfg.Settings = cfg.Settings
 	s.mu.Unlock()
 	return nil
+}
+
+// ReplansOverEdits reports whether saving edit now would re-plan while
+// Organise edits wait, so they would be lost: what a front end asks about
+// before it saves. An edit that fails says why. The edit may look at folders
+// on disk (the rule funcs do): call it off a UI goroutine.
+func (s *Session) ReplansOverEdits(ctx context.Context, edit func(*config.Settings) error) (bool, error) {
+	before := s.Settings()
+	after := copySettings(before)
+	if err := config.WithinBudget(ctx, func() error { return edit(&after) }); err != nil {
+		return false, err
+	}
+	if n, err := vfs.CountEdits(s.OutputDir()); err == nil && n == 0 {
+		return false, nil // unreadable counts as edits, as State does
+	}
+	if !after.SamePlan(before) {
+		return true, nil
+	}
+	if s.DB() == nil {
+		return false, nil
+	}
+	// an ignore alone re-plans when it would strand a duplicate (as UpdateSettings decides)
+	done, err := s.Work.StartOnLibrary()
+	if err != nil {
+		return false, err
+	}
+	defer done()
+	return vfs.IgnoringStrandsDuplicates(ctx, s.DB(), after.Resolved(ctx, s.DB(), config.DiskSpelling).IgnoredFolders())
 }
 
 // Switch makes dir the session's library. A library there opens with its own

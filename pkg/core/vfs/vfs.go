@@ -42,7 +42,13 @@ func New(db *db.DB, resolver *location.Resolver, log logger.Logger, cfg Config) 
 // Propose builds the proposal for the whole library from appCfg's settings
 // (config, anchors, then Run) and writes those settings with it, in one
 // transaction: a proposal that fails or is cut short leaves both as they were.
-func Propose(ctx context.Context, database *db.DB, resolver *location.Resolver, appCfg *config.Configuration, log logger.Logger) (int, error) {
+// rules is appCfg's folder rules as the caller resolved them
+// (config.Settings.Resolved), the ones the plan matches files by; the
+// settings are written as given.
+func Propose(ctx context.Context, database *db.DB, resolver *location.Resolver, appCfg *config.Configuration, rules []config.FolderRule, log logger.Logger) (int, error) {
+	if err := checkFolderRules(appCfg.Settings); err != nil {
+		return 0, err
+	}
 	// a new proposal has new folder IDs, so old review edits are void
 	if appCfg.AppDBPath != "" {
 		if n, err := CountEdits(filepath.Dir(appCfg.AppDBPath)); err == nil && n > 0 {
@@ -52,7 +58,9 @@ func Propose(ctx context.Context, database *db.DB, resolver *location.Resolver, 
 			return 0, err
 		}
 	}
-	cfg := ConfigFor(appCfg)
+	planCfg := *appCfg
+	planCfg.FolderRules = rules
+	cfg := ConfigFor(&planCfg)
 	cfg.Anchors = resolver.BuildAnchors(ctx, appCfg.SavedPlaces())
 	log.Info("Proposing destination folders", "rules", cfg.Rules, "anchors", len(cfg.Anchors))
 	v := New(database, resolver, log, cfg)
@@ -71,10 +79,12 @@ func (v *VFS) Run(ctx context.Context) (int, error) {
 	}
 	if len(masters) == 0 {
 		v.log.Info("No master files to organize")
-		if v.settings == nil {
-			return 0, nil
-		}
-		return 0, config.SaveSettings(ctx, v.db, *v.settings)
+		return 0, v.db.Writer.WriteSync(ctx, func(ctx context.Context, tx *sqlx.Tx) error {
+			if err := v.forgetIgnored(ctx, tx); err != nil || v.settings == nil {
+				return err
+			}
+			return config.WriteSettings(ctx, tx, *v.settings)
+		})
 	}
 
 	cfg := v.cfg
@@ -103,6 +113,31 @@ func (v *VFS) Run(ctx context.Context) (int, error) {
 
 	v.log.Info("Virtual filesystem proposed", "entries", count)
 	return count, nil
+}
+
+// IgnoringStrandsDuplicates reports whether ignoring the folders ignored
+// (source-path form, every spelling) would leave a photo copied by nobody: a
+// planned file under them has a twin outside them, unplaced, that the plan
+// never elected. A copy leaves the ignored file out, so only a new plan, which
+// elects the twin, brings the photo in.
+func IgnoringStrandsDuplicates(ctx context.Context, database *db.DB, ignored []string) (bool, error) {
+	if len(ignored) == 0 {
+		return false, nil
+	}
+	under, args := db.UnderAny("fr.file_dir", ignored)
+	twinUnder, twinArgs := db.UnderAny("fr2.file_dir", ignored)
+	var stranded bool
+	if err := database.SQL.GetContext(ctx, &stranded, `SELECT EXISTS (
+		SELECT 1 FROM virtual_fs_entries ve
+		JOIN file_registry fr ON fr.id = ve.file_id AND fr.placed = 0
+		JOIN file_metadata fm ON fm.file_id = fr.id
+		JOIN file_metadata fm2 ON fm2.file_hash = fm.file_hash AND fm2.file_sha256 = fm.file_sha256 AND fm2.file_id != fr.id
+		JOIN file_registry fr2 ON fr2.id = fm2.file_id AND fr2.placed = 0
+		WHERE `+under+` AND NOT `+twinUnder+`
+		AND fr2.id NOT IN (SELECT file_id FROM virtual_fs_entries))`, append(args, twinArgs...)...); err != nil {
+		return false, fmt.Errorf("look for duplicates an ignore strands: %w", err)
+	}
+	return stranded, nil
 }
 
 // placedPaths is every library-relative path a placed file holds; new names
@@ -154,10 +189,13 @@ const masterColumns = `
 	FROM file_registry fr
 	JOIN file_metadata fm ON fm.file_id = fr.id`
 
-// placedTimes is the capture time of every dated placed file.
+// placedTimes is the capture time of every dated placed file, but those
+// copied as is: they were never sorted into an event.
 func (v *VFS) placedTimes(ctx context.Context) ([]time.Time, error) {
 	var placed []masterFile
-	if err := v.db.SQL.SelectContext(ctx, &placed, masterColumns+` WHERE fr.placed = 1`); err != nil {
+	if err := v.db.SQL.SelectContext(ctx, &placed, masterColumns+` WHERE fr.placed = 1 AND fr.id NOT IN (
+		SELECT vfe.file_id FROM virtual_fs_entries vfe JOIN folder_nodes fn ON fn.id = vfe.node_id
+		WHERE fn.level = ?)`, LevelSendTo); err != nil {
 		return nil, fmt.Errorf("query placed files: %w", err)
 	}
 	times := make([]time.Time, 0, len(placed))
@@ -169,19 +207,20 @@ func (v *VFS) placedTimes(ctx context.Context) ([]time.Time, error) {
 	return times, nil
 }
 
-// loadMasters reads every live, unplaced file with its metadata and elects one
-// copy per hash. A hash group with a placed member is dropped in SQL: the
-// placed file is that hash's master, so a re-imported card isn't copied again.
-// Ordered by (file_dir, file_name) so election, clustering and suffixes are
-// deterministic.
+// loadMasters reads every live, unplaced file with its metadata, but those
+// under an ignored folder, and elects one copy per hash. A hash group with a
+// placed member is dropped in SQL: the placed file is that hash's master, so a
+// re-imported card isn't copied again. Ordered by (file_dir, file_name) so
+// election, clustering and suffixes are deterministic.
 func (v *VFS) loadMasters(ctx context.Context) ([]masterFile, error) {
+	ignored, args := db.UnderAny("fr.file_dir", v.cfg.Ignored)
 	var rows []masterFile
 	if err := v.db.SQL.SelectContext(ctx, &rows, masterColumns+`
-		WHERE fr.placed = 0 AND (fm.file_hash, fm.file_sha256) NOT IN (
+		WHERE fr.placed = 0 AND NOT `+ignored+` AND (fm.file_hash, fm.file_sha256) NOT IN (
 			SELECT fm2.file_hash, fm2.file_sha256 FROM file_metadata fm2
 			JOIN file_registry fr2 ON fr2.id = fm2.file_id
 			WHERE fr2.placed = 1)
-		ORDER BY fr.file_dir, fr.file_name`); err != nil {
+		ORDER BY fr.file_dir, fr.file_name`, args...); err != nil {
 		return nil, fmt.Errorf("query master files: %w", err)
 	}
 	for i := range rows {
@@ -194,11 +233,35 @@ func (v *VFS) loadMasters(ctx context.Context) ([]masterFile, error) {
 	return masters, nil
 }
 
+// forgetIgnored forgets the unplaced files recorded under the folders the
+// library ignores, in the plan's own transaction. A scan only stops walking
+// them, so one that stops before its plan leaves the plan, and the Organise
+// edits made on it, as they were. A placed file is the library's, whatever
+// folder it came from.
+func (v *VFS) forgetIgnored(ctx context.Context, tx *sqlx.Tx) error {
+	ignored, args := db.UnderAny("file_dir", v.cfg.Ignored)
+	var gone []int64
+	if err := tx.SelectContext(ctx, &gone, `SELECT id FROM file_registry WHERE placed = 0 AND `+ignored, args...); err != nil {
+		return fmt.Errorf("find files in ignored folders: %w", err)
+	}
+	if err := db.ForgetIn(ctx, tx, gone); err != nil {
+		return fmt.Errorf("forget files in ignored folders: %w", err)
+	}
+	if len(gone) > 0 {
+		v.log.Info("Removed files in ignored folders", "filesRemoved", len(gone))
+	}
+	return nil
+}
+
 // persist replaces the pending part of the plan in one synchronous
 // transaction and leaves decided rows (placed, or TRANSFER error) alone, except
-// a failed row whose file is no longer an elected master.
+// a failed row whose file is no longer an elected master, and the files under
+// ignored folders, which it forgets.
 func (v *VFS) persist(ctx context.Context, masters []masterFile) (int, error) {
 	err := v.db.Writer.WriteSync(ctx, func(ctx context.Context, tx *sqlx.Tx) error {
+		if err := v.forgetIgnored(ctx, tx); err != nil {
+			return err
+		}
 		if v.settings != nil {
 			if err := config.WriteSettings(ctx, tx, *v.settings); err != nil {
 				return err
@@ -357,7 +420,7 @@ func nullableID(id int64) any {
 
 // NodeFiles is every file proposed under node, as native paths ready to open.
 // A merged node's files still live under the folded-away folders until
-// Confirm rewrites them, so it looks under each. A gathered or removed
+// Confirm rewrites them, so it looks under each. A flattened or deleted
 // folder's ID is still below node in the database, so its files would come
 // up twice; each is listed once.
 func NodeFiles(ctx context.Context, database *db.DB, node Node) ([]string, error) {
