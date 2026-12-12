@@ -317,7 +317,9 @@ func (m HomeModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case folderPickedMsg:
 		m.picking = false
-		m.unselect() // the folder picked goes to the input's list
+		if m.sel != "" {
+			m.unselect() // the folder picked goes to the input's list
+		}
 		switch {
 		case msg.err != nil:
 			return m, m.show(msg.err, "")

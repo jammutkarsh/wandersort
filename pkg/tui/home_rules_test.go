@@ -505,3 +505,17 @@ func TestHomeRulesArrivingLateComeFirst(t *testing.T) {
 		t.Errorf("entries %q, want %q", got, want)
 	}
 }
+
+// A folder picked in the system window is added in the mode shown, as a
+// typed one is.
+func TestHomePickedFolderTakesTheModeShown(t *testing.T) {
+	m, home := rulesHome(t, HomeConfig{PickFolder: func() (string, error) { return "", nil }}, "skip")
+	m, _ = press(t, m, ctrlT)
+	m, _ = press(t, m, ctrlT) // ignore
+	m, _ = press(t, m, tea.KeyMsg{Type: tea.KeyCtrlO})
+	next, cmd := m.Update(folderPickedMsg{dir: filepath.Join(home, "skip")})
+	_ = next
+	if got, want := ruleMsgs(runCmd(cmd)), []FolderRuleMsg{{Dirs: []string{filepath.Join(home, "skip")}, Mode: ModeIgnore}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("a folder picked in Ignore mode asked for %+v, want %+v", got, want)
+	}
+}
