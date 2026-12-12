@@ -1325,3 +1325,48 @@ func TestRestoreAndShutdown(t *testing.T) {
 		t.Errorf("restore after Shutdown = %v, want ErrClosing", err)
 	}
 }
+
+// A settings change whose edit looks at a folder that never answers (a hung
+// network share) never holds the library: the save gives up, says so, and a
+// quit meanwhile returns at once.
+func TestUpdateSettingsGivesUpOnAHungFolder(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	cfg, err := config.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// no t.Cleanup(Close): if the break hangs, a cleanup would hang with it
+	s := New(cfg, logger.NewNoopLogger(), nil)
+	if err := s.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	hung, held := make(chan struct{}), make(chan struct{}, 1)
+	defer close(hung)
+	calls := 0
+	edit := func(st *config.Settings) error {
+		calls++
+		if calls == 1 {
+			st.CollapseLevels = !st.CollapseLevels // a change, so the save goes on
+			return nil
+		}
+		held <- struct{}{} // the second run is under the library hold
+		<-hung
+		return nil
+	}
+	saved := make(chan error, 1)
+	go func() { saved <- s.UpdateSettings(ctx, s.OutputDir(), edit, noPlaces) }()
+	<-held
+	shut := make(chan struct{})
+	go func() { s.Shutdown(); close(shut) }()
+	select {
+	case <-shut:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Shutdown waited on a settings edit stuck on a folder")
+	}
+	if err := <-saved; !errors.Is(err, config.ErrNoAnswer) {
+		t.Errorf("UpdateSettings = %v, want ErrNoAnswer", err)
+	}
+}

@@ -302,7 +302,8 @@ func (s *Session) UpdateSettings(ctx context.Context, dir string, edit func(*con
 	early := s.Settings()
 	if s.DB() != nil && s.OutputDir() == dir {
 		changed := copySettings(early)
-		if err := edit(&changed); err != nil || changed.Equal(early) {
+		// edits look at folders on disk: bounded, so a hung share holds nothing
+		if err := config.WithinBudget(ctx, func() error { return edit(&changed) }); err != nil || changed.Equal(early) {
 			return err
 		}
 	}
@@ -329,7 +330,7 @@ func (s *Session) UpdateSettings(ctx context.Context, dir string, edit func(*con
 	// read while held: no other save lands between this and the write
 	before := s.Settings()
 	settings := copySettings(before)
-	if err := edit(&settings); err != nil {
+	if err := config.WithinBudget(ctx, func() error { return edit(&settings) }); err != nil {
 		return err
 	}
 	if settings.Equal(before) {
@@ -374,7 +375,7 @@ func (s *Session) UpdateSettings(ctx context.Context, dir string, edit func(*con
 func (s *Session) ReplansOverEdits(ctx context.Context, edit func(*config.Settings) error) (bool, error) {
 	before := s.Settings()
 	after := copySettings(before)
-	if err := edit(&after); err != nil {
+	if err := config.WithinBudget(ctx, func() error { return edit(&after) }); err != nil {
 		return false, err
 	}
 	if n, err := vfs.CountEdits(s.OutputDir()); err == nil && n == 0 {

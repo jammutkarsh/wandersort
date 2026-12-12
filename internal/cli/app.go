@@ -20,6 +20,7 @@ import (
 	"github.com/jammutkarsh/wandersort/pkg/install"
 	"github.com/jammutkarsh/wandersort/pkg/location"
 	"github.com/jammutkarsh/wandersort/pkg/lock"
+	"github.com/jammutkarsh/wandersort/pkg/path"
 	"github.com/jammutkarsh/wandersort/pkg/tui"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -39,6 +40,9 @@ type app struct {
 	settingsToSave *config.Settings
 	saveEdit       func(*config.Settings) error
 	saveDir        string
+	// ruleEdit makes the settings change a folder rule message asks for; nil
+	// is folderRuleEdit (a test's may hang, as a network share does)
+	ruleEdit func(*path.Resolver, tui.FolderRuleMsg) func(*config.Settings) error
 	// rulesHere is the folder rules last found here (the shell's listRules),
 	// listed by a new Add tab at once
 	rulesHere []config.FolderRule

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
@@ -448,5 +449,35 @@ func TestAddTabRefusedChangeLeavesTheEntryAsItWas(t *testing.T) {
 	m = ruleAsked(m, ask().(tui.FolderRuleMsg))
 	if h := m.screens[tabScan].(tui.HomeModel); len(h.Folders()) != 1 {
 		t.Errorf("after the refusal, folders to add = %v; want the year folder back in Add", h.Folders())
+	}
+}
+
+// A rule change whose folder never answers (a hung network share) never stays
+// in flight: the look gives up, the tab says the folder didn't answer, and
+// nothing is left refusing scans, copies and saves.
+func TestAddTabGivesUpOnAHungFolder(t *testing.T) {
+	m := rulesShell(t)
+	hung := make(chan struct{})
+	defer close(hung)
+	m.a.ruleEdit = func(*path.Resolver, tui.FolderRuleMsg) func(*config.Settings) error {
+		return func(*config.Settings) error { <-hung; return nil }
+	}
+	share, _ := folder(t, "share")
+	next, check := m.Update(tui.FolderRuleMsg{Dirs: []string{share}, Mode: tui.ModeIgnore})
+	m = next.(shellModel)
+	checked := make(chan tea.Msg, 1)
+	go func() { checked <- check() }()
+	select {
+	case msg := <-checked:
+		next, _ = m.Update(msg)
+		m = next.(shellModel)
+	case <-time.After(6 * time.Second):
+		t.Fatal("the rule change's look at a hung folder never gave up")
+	}
+	if m.replanning() {
+		t.Error("the change stayed in flight after its folder didn't answer")
+	}
+	if v := addTab(m); !strings.Contains(v, "didn't answer") {
+		t.Errorf("the tab should say the folder didn't answer:\n%s", v)
 	}
 }

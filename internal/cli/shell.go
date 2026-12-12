@@ -702,24 +702,37 @@ func (m *shellModel) saveFolderRule(msg tui.FolderRuleMsg) tea.Cmd {
 	before := m.a.Settings()
 	m.a.settingsToSave = &before // in flight: shown as it was until the rules are known
 	a, paths, ctx := m.a, path.New(), m.ctx
+	ruleEdit := m.a.ruleEdit
+	if ruleEdit == nil {
+		ruleEdit = folderRuleEdit
+	}
 	return func() tea.Msg {
-		// each folder once ('a' and 'a/' alike); one core refuses is named,
-		// the rest saved
+		// each folder once ('a' and 'a/' alike); one core refuses, or whose
+		// drive doesn't answer, is named, the rest saved. Every look at disk
+		// is bounded: a hung share never leaves the change in flight.
 		var refused []string
 		seen := map[string]bool{}
 		dirs := msg.Dirs
 		msg.Dirs = nil
 		for _, dir := range dirs {
-			key := path.ToSourcePath(filepath.Clean(dir))
-			if source, err := config.FolderSource(paths, dir); err == nil {
-				key = source
-			}
-			if seen[key] {
+			var key string
+			err := config.WithinBudget(ctx, func() error {
+				key = path.ToSourcePath(filepath.Clean(dir))
+				if source, err := config.FolderSource(paths, dir); err == nil {
+					key = source
+				}
+				probe := before
+				return ruleEdit(paths, tui.FolderRuleMsg{Dirs: []string{dir}, Mode: msg.Mode})(&probe)
+			})
+			switch {
+			case errors.Is(err, config.ErrNoAnswer):
+				refused = append(refused, paths.RelativeToHome(filepath.Clean(dir))+" "+err.Error()+".")
+				continue
+			case seen[key]:
 				continue
 			}
 			seen[key] = true
-			probe := before
-			if err := folderRuleEdit(paths, tui.FolderRuleMsg{Dirs: []string{dir}, Mode: msg.Mode})(&probe); err != nil {
+			if err != nil {
 				refused = append(refused, explain.Error(err)+".")
 				continue
 			}
@@ -728,12 +741,19 @@ func (m *shellModel) saveFolderRule(msg tui.FolderRuleMsg) tea.Cmd {
 		if len(msg.Dirs) == 0 {
 			return ruleCheckedMsg{msg: msg, err: errors.New(strings.Join(refused, " "))}
 		}
-		edit := folderRuleEdit(paths, msg)
-		after := before
-		if err := edit(&after); err != nil {
+		edit := ruleEdit(paths, msg)
+		var after config.Settings
+		var receipt string
+		if err := config.WithinBudget(ctx, func() error {
+			after = before
+			if err := edit(&after); err != nil {
+				return err
+			}
+			receipt = strings.Join(append([]string{ruleReceipt(paths, before, after, msg)}, refused...), " ")
+			return nil
+		}); err != nil {
 			return ruleCheckedMsg{msg: msg, err: err}
 		}
-		receipt := strings.Join(append([]string{ruleReceipt(paths, before, after, msg)}, refused...), " ")
 		checked := ruleCheckedMsg{msg: msg, edit: edit, after: after, receipt: receipt}
 		if !msg.Confirmed && !after.Equal(before) {
 			checked.ask, checked.err = a.ReplansOverEdits(ctx, edit)
