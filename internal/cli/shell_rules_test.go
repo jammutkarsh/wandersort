@@ -389,7 +389,7 @@ func TestAddTabSavesTheFoldersItCan(t *testing.T) {
 	if want := []config.FolderRule{{Source: source, SendTo: "walls"}}; m.a.settingsToSave == nil || !slices.Equal(m.a.settingsToSave.FolderRules, want) {
 		t.Fatalf("handed over %+v, want only %+v", m.a.settingsToSave, want)
 	}
-	v := addTab(m)
+	v := strings.Join(strings.Fields(addTab(m)), " ") // a long path wraps the receipt
 	if strings.Count(v, "Copying") != 1 || !strings.Contains(v, "2023 would sit among the year folders") {
 		t.Errorf("the receipt should name walls once and say why 2023 wasn't saved:\n%s", v)
 	}
