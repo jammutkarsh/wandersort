@@ -40,6 +40,10 @@ type Scanner struct {
 	// Unseen, when set, hears each folder the walk could not list and each
 	// file it could not stat: they may hold photos no one was told about.
 	Unseen func(path string)
+	// Ignored, when set, hears each folder the walk skipped because the
+	// library ignores it: a rule saved for one card also skips that folder on
+	// any other card mounted at the same path.
+	Ignored func(path string)
 }
 
 func New(db *db.DB, log logger.Logger, workers int) *Scanner {
@@ -277,6 +281,9 @@ func (s *Scanner) walkRoot(ctx context.Context, absRoot, volumeUUID string, sett
 			}
 			if _, ignored := settings.IgnoredFolder(p); ignored {
 				s.log.Debug("Ignored folder", "walkingPath", s.path.RelativeToHome(p))
+				if s.Ignored != nil {
+					s.Ignored(p)
+				}
 				return filepath.SkipDir
 			}
 			// compared with the drive holding it, so only the mount point

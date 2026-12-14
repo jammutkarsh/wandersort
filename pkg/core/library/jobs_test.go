@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -220,5 +221,40 @@ func TestAHungRuleFolderKeepsTheOthersApplying(t *testing.T) {
 	}
 	if got := libraryFiles(t, s); len(got) != 1 || filepath.Base(got[0]) != "a.jpg" {
 		t.Errorf("library holds %v; want only a.jpg", got)
+	}
+}
+
+// A scan names the folders it skipped as ignored: a rule names a path, so
+// another card mounted at that path is skipped too, and its owner must hear so.
+func TestScanNamesTheIgnoredFoldersItSkipped(t *testing.T) {
+	ctx := context.Background()
+	exiftool := installtest.Exiftool(t)
+	s := testSession(t)
+	if err := s.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r := path.New()
+	base, err := r.RealPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSources(t, base, time.Date(2024, 6, 3, 12, 0, 0, 0, time.UTC), "keep/a.jpg", "Junk/b.jpg")
+	settings := s.Settings()
+	if _, err := settings.IgnoreFolder(r, filepath.Join(base, "Junk")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveSettings(ctx, s.OutputDir(), s.Settings(), settings, noPlaces); err != nil {
+		t.Fatal(err)
+	}
+	deps := workflow.Deps{
+		Exiftool: func(context.Context) (string, error) { return exiftool, nil },
+		Location: noPlaces,
+	}
+	res, err := s.Scan(ctx, []string{base}, false, deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{filepath.Join(base, "Junk")}; !slices.Equal(res.Ignored, want) {
+		t.Errorf("Ignored = %v, want %v", res.Ignored, want)
 	}
 }

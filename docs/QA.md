@@ -66,6 +66,8 @@ Run the binary with `HOME` pointed at a scratch folder: `--output-path` becomes 
 9b.41. `[H]` while a copy-as-is save is still running (a large library), select an ignored entry and `ctrl+x` → "still saving the new settings…", and the entry stays listed `ignored`.
 9b.42. `[H]` open a Settings row, make `<walls>` copy as is on Add and let it save, rename a folder in Organise, then save the row unchanged → no "start over" in the receipt, Organise keeps the rename, and Add keeps `→ walls/`.
 9b.43. `[H]` with Organise edits waiting, drop `<walls>` and `2023` together in Copy as is → the question comes up; yes → the receipt names `<walls>` and says why `2023` wasn't saved.
+9b.44. `[A]` ignore `<card>/DCIM/101X`, then add `<card>` (or another card mounted at the same path) → "Skipped <card>/DCIM/101X, which the library ignores: nothing in there was added."
+9b.45. `[A]` open a library this build has opened with a build from before folder rules → "this library is from a newer version; update to open it"; the library's folder rules are still there in this build.
 
 Settings and the plan are written together: a library never holds settings its plan was not built from. Use a library of a few thousand files so a re-plan lasts long enough to act during it; close the app before any `sqlite3` step (the app holds the database exclusively).
 

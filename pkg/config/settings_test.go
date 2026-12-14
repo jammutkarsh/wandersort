@@ -187,6 +187,24 @@ func TestResolvedGivesUpOnAFolderThatDoesNotAnswer(t *testing.T) {
 	}
 }
 
+// A rule whose folder doesn't answer still matches the files recorded under
+// its other spellings, unchecked: a copy that leaves one out tries again
+// next time, while one that copies an ignored file can't take it back.
+func TestResolvedMatchesRecordedSpellingsOfAFolderThatDoesNotAnswer(t *testing.T) {
+	d := dbtest.New(t)
+	dbtest.SeedFile(t, d, 1, "/share/junk", "a.jpg", 1) // recorded before a rename in letter case
+	hung := make(chan struct{})
+	defer close(hung)
+	spell := func(string) (string, error) { <-hung; return "", nil }
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	s := Settings{FolderRules: []FolderRule{{Source: "/share/Junk"}}}
+	want := []FolderRule{{Source: "/share/Junk"}, {Source: "/share/junk"}}
+	if got := s.Resolved(ctx, d, spell).FolderRules; !slices.Equal(got, want) {
+		t.Errorf("Resolved rules = %+v, want %+v", got, want)
+	}
+}
+
 // caseRenamed makes base/Junk, renames it base/junk, and skips the test on a
 // drive that tells letter case apart (there they are two folders).
 func caseRenamed(t *testing.T) (old, now string) {

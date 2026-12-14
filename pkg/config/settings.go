@@ -253,8 +253,8 @@ func WithinBudget(ctx context.Context, work func() error) error {
 // letter case after a rename, on a drive that folds case), and as the library
 // recorded files under it (database may be nil). Read it, never save it.
 // Every rule's folder is looked at at once, given LookBudget and none once ctx
-// ends: one that doesn't answer (a hung network share) keeps the spellings
-// known without it, and costs the others nothing.
+// ends: one that doesn't answer (a hung network share) takes every spelling
+// recorded for it, unchecked, and costs the others nothing.
 func (s Settings) Resolved(ctx context.Context, database *db.DB, spell Spell) Settings {
 	var recorded []string
 	if database != nil && len(s.FolderRules) > 0 {
@@ -282,6 +282,13 @@ func (s Settings) Resolved(ctx context.Context, database *db.DB, spell Spell) Se
 	for i, rule := range s.FolderRules {
 		looks.Go(func() {
 			now, err := look(path.FromSourcePath(rule.Source))
+			if errors.Is(err, ErrNoAnswer) || errors.Is(err, context.DeadlineExceeded) {
+				// unchecked: matching too much keeps a folder out until it answers
+				// (the next scan or copy tries again); too little copies an ignored
+				// file into the library for good
+				extra[i] = otherSpellings(recorded, rule.Source)
+				return
+			}
 			if err != nil {
 				return
 			}

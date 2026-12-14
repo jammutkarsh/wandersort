@@ -143,6 +143,9 @@ type Result struct {
 	// Unseen is every folder the walk could not open and file it could not
 	// look at: nothing in them was added.
 	Unseen []string
+	// Ignored is every folder the walk skipped because the library ignores
+	// it: nothing in them was added.
+	Ignored []string
 }
 
 // RunScan runs the pipeline over paths (nested roots pruned); a stop wraps
@@ -259,6 +262,11 @@ func (wf *Workflow) workflowPhases(res *Result, force bool) []workflowPhase {
 					defer mu.Unlock()
 					res.Unseen = append(res.Unseen, p)
 				}
+				wf.scanner.Ignored = func(p string) {
+					mu.Lock()
+					defer mu.Unlock()
+					res.Ignored = append(res.Ignored, p)
+				}
 				n, err := wf.scanner.Run(ctx, paths, force, wf.rules)
 				if len(res.Unseen) > 0 {
 					slices.Sort(res.Unseen)
@@ -268,6 +276,16 @@ func (wf *Workflow) workflowPhases(res *Result, force bool) []workflowPhase {
 					}
 					wf.log.Warn(fmt.Sprintf("Couldn't open %s%s, so nothing in there was added. Keep it, fix its permissions, and add again.",
 						wf.path.RelativeToHome(res.Unseen[0]), more), logger.UserKey, true, "unopened", len(res.Unseen))
+				}
+				if len(res.Ignored) > 0 {
+					slices.Sort(res.Ignored)
+					more := ""
+					if rest := len(res.Ignored) - 1; rest > 0 {
+						more = fmt.Sprintf(" and %s more", human.Count(rest))
+					}
+					// said every time: the rule names a path, and another card mounted there is skipped too
+					wf.log.Warn(fmt.Sprintf("Skipped %s%s, which the library ignores: nothing in there was added.",
+						wf.path.RelativeToHome(res.Ignored[0]), more), logger.UserKey, true, "ignored", len(res.Ignored))
 				}
 				return n, err
 			},
