@@ -3,9 +3,17 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore: ["**.md", docs/**, .claude/**, .agents/**]
   pull_request:
     branches: [main]
+    paths-ignore: ["**.md", docs/**, .claude/**, .agents/**]
   workflow_call:
+
+# a newer push to the same pull request or branch stops the older run;
+# a release's run (a tag) is never cut short
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
 
@@ -21,17 +29,21 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Test dependencies cache
+        uses: actions/cache@v4
+        with:
+          path: test/deps
+          key: test-deps-${{ runner.os }}-${{ hashFiles('pkg/install/**') }}
+
       - name: Build all platforms
         run: make build-all
 
+      # one run: race detector and coverage together
       - name: Test
-        run: make test
-
-      - name: Test with race detector
-        run: make race
-
-      - name: Test with coverage
-        run: go test -coverprofile=coverage.out -coverpkg=./... ./...
+        run: |
+          make test-deps
+          go vet ./...
+          WANDERSORT_TEST_DEPS_DIR="$PWD/test/deps" go test -race -count=1 -coverprofile=coverage.out -coverpkg=./... ./...
 
       - name: Coverage summary
         run: |
@@ -57,6 +69,12 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+
+      - name: Test dependencies cache
+        uses: actions/cache@v4
+        with:
+          path: test/deps
+          key: test-deps-${{ runner.os }}-${{ hashFiles('pkg/install/**') }}
 
       - name: Fetch test dependencies
         run: go run ./scripts/fetchtestdeps "$WANDERSORT_TEST_DEPS_DIR"
