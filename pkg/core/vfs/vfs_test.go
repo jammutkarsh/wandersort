@@ -18,6 +18,7 @@ import (
 	"github.com/jammutkarsh/wandersort/pkg/install/installtest"
 	"github.com/jammutkarsh/wandersort/pkg/location"
 	"github.com/jammutkarsh/wandersort/pkg/logger"
+	wspath "github.com/jammutkarsh/wandersort/pkg/path"
 )
 
 type entryRow struct {
@@ -37,13 +38,14 @@ func newHarness(t *testing.T) *harness {
 	return &harness{d: dbtest.New(t)}
 }
 
-// addFile seeds a registry row (under the /src root) plus a master metadata
-// row carrying the given EXIF values, as the hash phase would have persisted
+// addFile seeds a registry row (under the /src root, in source-path form as a
+// scan stores it) plus a master metadata row carrying the given EXIF values,
+// as the hash phase would have persisted
 func (h *harness) addFile(t *testing.T, relPath, mediaType string, meta classifier.CommonMetadata) int64 {
 	t.Helper()
 	h.nextID++
 	id := h.nextID
-	dir := filepath.Join("/src", filepath.Dir(relPath))
+	dir := wspath.ToSourcePath(filepath.Join("/src", filepath.Dir(relPath)))
 	name := filepath.Base(relPath)
 	if _, err := h.d.SQL.ExecContext(context.Background(), `
 		INSERT INTO file_registry (id, file_dir, file_name, file_size, file_modified_at,
@@ -1008,7 +1010,7 @@ func TestProposeWritesSettingsWithThePlan(t *testing.T) {
 	propose := func(rules ...string) error {
 		appCfg := &config.Configuration{Settings: config.DefaultSettings()}
 		appCfg.Rules = rules
-		_, err := Propose(ctx, h.d, geo, appCfg, logger.NewNoopLogger())
+		_, err := Propose(ctx, h.d, geo, appCfg, appCfg.FolderRules, logger.NewNoopLogger())
 		return err
 	}
 	state := func() (config.Settings, string) {
@@ -1043,6 +1045,60 @@ func TestProposeWritesSettingsWithThePlan(t *testing.T) {
 	settings, target := state()
 	if !settings.Equal(oldSettings) || target != oldTarget {
 		t.Errorf("after a failed proposal: rules %v, target %q; want %v, %q", settings.Rules, target, oldSettings.Rules, oldTarget)
+	}
+}
+
+// The plan forgets the unplaced files recorded under an ignored folder,
+// failed ones included, in its own transaction, also when they are all there
+// is to plan; a placed file's record stays, wherever it says it came from, and
+// the rest are planned as before.
+func TestProposeForgetsIgnoredFiles(t *testing.T) {
+	ctx := context.Background()
+	meta := metaWith("2024:06:03 14:00:00", 0, 0, 3024, 4032)
+	for _, tc := range []struct {
+		name string
+		kept []string
+	}{
+		{"beside other files", []string{"keep/IMG_0001.JPG"}},
+		{"and nothing else", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			for _, f := range tc.kept {
+				h.addFile(t, f, classifier.MediaTypeImage, meta)
+			}
+			// placeFile records its file as come from /src/lib
+			h.placeFile(t, metaWith("2024:03:01 10:00:00", 0, 0, 3024, 4032),
+				"2024/03_March/01/IMG_0009.JPG",
+				[]string{LevelYear, LevelMonth, RuleDate},
+				[]Bounds{{{Year: []int{2024}}}, {{Month: []int{3}}}, {{Date: []int{1}}}})
+			junk := h.addFile(t, "lib/IMG_0002.JPG", classifier.MediaTypeImage, meta)
+			failed := h.addFile(t, "lib/sub/IMG_0003.JPG", classifier.MediaTypeImage, meta)
+			dbtest.SeedEntry(t, h.d, junk, "/src/lib/IMG_0002.JPG", "2024/06_June/03/IMG_0002.JPG")
+			dbtest.SeedEntry(t, h.d, failed, "/src/lib/sub/IMG_0003.JPG", "2024/06_June/03/IMG_0003.JPG")
+			dbtest.SeedTransferError(t, h.d, failed, "earlier failure")
+
+			appCfg := &config.Configuration{Settings: config.DefaultSettings()}
+			appCfg.FolderRules = []config.FolderRule{{Source: "/src/lib"}}
+			if _, err := Propose(ctx, h.d, nil, appCfg, appCfg.FolderRules, logger.NewNoopLogger()); err != nil {
+				t.Fatal(err)
+			}
+			var names, planned []string
+			if err := h.d.SQL.SelectContext(ctx, &names, `SELECT file_name FROM file_registry ORDER BY file_name`); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.d.SQL.SelectContext(ctx, &planned, `SELECT target_path FROM virtual_fs_entries ORDER BY target_path`); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{}
+			for _, f := range tc.kept {
+				want = append(want, filepath.Base(f))
+			}
+			want = append(want, "IMG_0009.JPG")
+			if !slices.Equal(names, want) || len(planned) != len(want) {
+				t.Errorf("recorded %v, planned %v; want only %v", names, planned, want)
+			}
+		})
 	}
 }
 

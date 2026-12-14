@@ -22,7 +22,7 @@ func TestDraftFile(t *testing.T) {
 	want := []Edit{
 		{Seq: 1, Op: OpRename, Node: 17, From: "Panji", To: "Goa Trip"},
 		{Seq: 2, Op: OpMerge, Nodes: []int64{21, 22, 23}},
-		{Seq: 3, Op: OpDrop, Nodes: []int64{30}},
+		{Seq: 3, Op: OpDelete, Nodes: []int64{30}},
 	}
 	for _, e := range want {
 		if err := appendDraft(dir, e); err != nil {
@@ -61,12 +61,12 @@ func TestDraftFile(t *testing.T) {
 		t.Fatalf("torn last line: %+v, %v; want %+v", got, err, want[:2])
 	}
 	// the next appends after the crash must each land on a line of their own
-	for _, e := range []Edit{{Seq: 3, Op: OpDrop, Nodes: []int64{30}}, {Seq: 4, Op: OpFlatten, Nodes: []int64{8}}} {
+	for _, e := range []Edit{{Seq: 3, Op: OpDelete, Nodes: []int64{30}}, {Seq: 4, Op: OpFlatten, Nodes: []int64{8}}} {
 		if err := appendDraft(dir, e); err != nil {
 			t.Fatal(err)
 		}
 	}
-	after := append(append([]Edit{}, want[:2]...), Edit{Seq: 3, Op: OpDrop, Nodes: []int64{30}}, Edit{Seq: 4, Op: OpFlatten, Nodes: []int64{8}})
+	after := append(append([]Edit{}, want[:2]...), Edit{Seq: 3, Op: OpDelete, Nodes: []int64{30}}, Edit{Seq: 4, Op: OpFlatten, Nodes: []int64{8}})
 	if got, err := readDraft(dir); err != nil || !reflect.DeepEqual(got, after) {
 		t.Fatalf("edits after a torn line: %+v, %v; want %+v", got, err, after)
 	}
@@ -167,7 +167,7 @@ func TestApplyDraft(t *testing.T) {
 }
 
 // TestReplaySkipsMissingNodes pins idempotency for the reshaping ops: a merge
-// or drop naming folders that are gone does nothing.
+// or delete naming folders that are gone does nothing.
 func TestReplaySkipsMissingNodes(t *testing.T) {
 	tree := []Node{{ID: 1, Name: "2024", Level: LevelYear, Children: []Node{
 		{ID: 2, Name: "06_June", Level: LevelMonth, Children: []Node{
@@ -182,7 +182,7 @@ func TestReplaySkipsMissingNodes(t *testing.T) {
 	// once applied, 04 is gone: the same edits replay to the same tree
 	again := replay(cloneTree(merged), []Edit{
 		{Op: OpMerge, Nodes: []int64{3, 4}},
-		{Op: OpDrop, Nodes: []int64{99}},
+		{Op: OpDelete, Nodes: []int64{99}},
 		{Op: OpRename, Node: 99, To: "x"},
 	})
 	if !reflect.DeepEqual(again, merged) {
@@ -232,6 +232,63 @@ func TestDraftRewriteKeepsKeysAndValues(t *testing.T) {
 		if !reflect.DeepEqual(gotKeys, wantKeys) {
 			t.Errorf("line %d = %s, want %s", i+1, gotLines[i], wantLines[i])
 		}
+	}
+}
+
+// The draft stores each edit's kind as the word it was first written with: a
+// delete as "drop". Drafts already on disk replay to the same edits, and new
+// ones are written with the same words.
+func TestDraftKeepsStoredEditKinds(t *testing.T) {
+	dir := t.TempDir()
+	stored := `{"seq":1,"op":"flatten","nodes":[3]}` + "\n" +
+		`{"seq":2,"op":"drop","nodes":[6]}` + "\n" +
+		`{"seq":3,"op":"merge","nodes":[4,3]}` + "\n"
+	if err := os.WriteFile(draftPath(dir), []byte(stored), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	base := []Node{{ID: 1, Name: "2024", Level: LevelYear, FileCount: 3, Children: []Node{
+		{ID: 2, Name: "06_June", Level: LevelMonth, FileCount: 3, Children: []Node{
+			{ID: 3, Name: "03", FileCount: 1, Children: []Node{{ID: 5, Name: "Goa", FileCount: 1}}},
+			{ID: 4, Name: "04", FileCount: 1},
+			{ID: 6, Name: "05", FileCount: 1, Children: []Node{{ID: 8, Name: "Beach", FileCount: 1}}},
+		}},
+	}}}
+	d, err := OpenDraft(dir, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := d.Edits(); len(got) != 3 || got[0].Op != OpFlatten || got[1].Op != OpDelete || got[2].Op != OpMerge {
+		t.Fatalf("stored edits read as %+v, want flatten, delete, merge", got)
+	}
+	tree := d.Tree()
+	// flatten: Goa's files sit in 03; delete: 05 is gone and Beach moved up; merge: 03 is in 04
+	if FindNode(tree, 5) != nil || FindNode(tree, 6) != nil || FindNode(tree, 3) != nil {
+		t.Errorf("tree = %+v, want Goa flattened into 03, 05 deleted and 03 merged", tree)
+	}
+	if p := parentOf(tree, 8); p == nil || p.ID != 2 {
+		t.Errorf("Beach sits under %+v, want 06_June", p)
+	}
+	if n := FindNode(tree, 4); n == nil || len(n.Children) != 0 || n.FileCount != 2 {
+		t.Errorf("04 = %+v, want 03 merged in with its files, no subfolders", n)
+	}
+
+	fresh := t.TempDir()
+	written, err := OpenDraft(fresh, draftTree())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []Edit{{Op: OpFlatten, Nodes: []int64{3}}, {Op: OpDelete, Nodes: []int64{3}}} {
+		if _, err := written.Apply(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	journal, err := os.ReadFile(draftPath(fresh))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Split(strings.TrimSpace(string(journal)), "\n"); len(lines) != 2 ||
+		!strings.Contains(lines[0], `"op":"flatten"`) || !strings.Contains(lines[1], `"op":"drop"`) {
+		t.Errorf("new edits written as\n%s\nwant a flatten stored as \"flatten\", then a delete as \"drop\"", journal)
 	}
 }
 
@@ -398,7 +455,7 @@ func TestDraftSession(t *testing.T) {
 			{Op: OpRename, Node: 3, To: ""},       // no name
 			{Op: OpRename, Node: 99, To: "x"},     // no such folder
 			{Op: OpMerge, Nodes: []int64{3}},      // one folder
-			{Op: OpDrop, Nodes: []int64{2}},       // a month is fixed
+			{Op: OpDelete, Nodes: []int64{2}},     // a month is fixed
 			{Op: OpFlatten, Nodes: []int64{4}},    // nothing below it
 			{Op: "shuffle", Nodes: []int64{3, 4}}, // not an edit
 		} {

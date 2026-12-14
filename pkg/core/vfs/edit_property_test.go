@@ -124,7 +124,7 @@ func TestRandomEditsCopyWhatTheReviewShows(t *testing.T) {
 			case 1:
 				e.Op = OpMerge
 			case 2:
-				e.Op = OpDrop
+				e.Op = OpDelete
 			default:
 				e.Op = OpFlatten
 			}

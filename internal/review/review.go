@@ -129,7 +129,7 @@ type Model struct {
 	visualAnchor int
 	editing      bool
 
-	// Structural edits: [space] selects, [m] merges, [x]/[f] remove nesting.
+	// Structural edits: [space] selects, [m] merges, [f] flattens, [x] deletes.
 	visualMode  bool
 	showHelp    bool // [?] — full-screen key reference; any key closes it
 	statusIsErr bool // rejection, not confirmation: rendered in a warning colour
@@ -190,7 +190,7 @@ func (m Model) wrapDim(s string) string {
 	return tui.DimText.Width(m.width).Render(s)
 }
 
-// reflow rebuilds the row list after a tree edit (rename, merge, drop, undo).
+// reflow rebuilds the row list after a tree edit (rename, merge, flatten, delete, undo).
 func (m *Model) reflow() {
 	m.rows = buildRows(m.draft.Tree(), m.library)
 	m.cursor = min(m.cursor, len(m.rows)-1) // the tree may have shrunk

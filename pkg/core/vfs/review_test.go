@@ -514,10 +514,10 @@ func TestReviewConfirmMergesAcrossYearEnd(t *testing.T) {
 	}
 }
 
-// TestNodeFilesListsGatheredFilesOnce covers a gathered month: its days ride
+// TestNodeFilesListsFlattenedFilesOnce covers a flattened month: its days ride
 // along on MergedIDs, yet their files already sit under the month in the
 // database, so walking both listed every file twice and peek copied each twice.
-func TestNodeFilesListsGatheredFilesOnce(t *testing.T) {
+func TestNodeFilesListsFlattenedFilesOnce(t *testing.T) {
 	h := newHarness(t)
 	h.addFile(t, "dump/A.JPG", "IMAGE", metaWith("2024:06:03 10:00:00", 0, 0, 4000, 3000))
 	h.addFile(t, "dump/B.JPG", "IMAGE", metaWith("2024:06:09 10:00:00", 0, 0, 4000, 3000))

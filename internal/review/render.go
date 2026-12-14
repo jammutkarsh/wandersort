@@ -147,9 +147,9 @@ func (m Model) footer() string {
 func (m Model) keyHelp() string {
 	if m.visualMode {
 		return strings.Join([]string{
-			tui.KeyHint("m", "combine"),
-			tui.KeyHint("x", "remove folder"),
-			tui.KeyHint("f", "gather"),
+			tui.KeyHint("m", "merge"),
+			tui.KeyHint("f", "flatten"),
+			tui.KeyHint("x", "delete from plan"),
 			tui.KeyHint("esc", "cancel"),
 			tui.MoreKeys(),
 		}, "   ")
@@ -185,9 +185,9 @@ var reviewKeys = []tui.KeyGroup{
 	{Title: "Change", Keys: []tui.KeyLine{
 		{Key: "r", What: "rename"},
 		{Key: "space", What: "select folders (or shift+↑↓), then:"},
-		{Key: "  m", What: "combine them into one folder"},
-		{Key: "  x", What: "remove folder; what's inside moves up a level"},
-		{Key: "  f", What: "gather: everything inside them moves into this folder"},
+		{Key: "  m", What: "merge them into one folder"},
+		{Key: "  f", What: "flatten: remove subfolders; files move into it"},
+		{Key: "  x", What: "delete from the plan; what's inside moves up a level"},
 	}},
 	{Title: "Go back", Keys: []tui.KeyLine{
 		{Key: "u", What: "undo; again to keep going back"},

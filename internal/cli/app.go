@@ -20,6 +20,7 @@ import (
 	"github.com/jammutkarsh/wandersort/pkg/install"
 	"github.com/jammutkarsh/wandersort/pkg/location"
 	"github.com/jammutkarsh/wandersort/pkg/lock"
+	"github.com/jammutkarsh/wandersort/pkg/path"
 	"github.com/jammutkarsh/wandersort/pkg/tui"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -31,9 +32,23 @@ type app struct {
 	// the root command's PreRun builds it.
 	*library.Session
 	Deps *install.Coordinator
-	// settingsToSave is a settings form's answer on its way to the library:
-	// the form hands it over, the shell saves it off the UI goroutine
+	// settingsToSave is a settings change on its way to the library, as the
+	// screens show it meanwhile: the form or the Add tab hands it over, and the
+	// shell saves it off the UI goroutine by running saveEdit on the settings
+	// of the library in saveDir as they are then (Session.UpdateSettings), so
+	// a change made since, or another library, is never written over
 	settingsToSave *config.Settings
+	saveEdit       func(*config.Settings) error
+	saveDir        string
+	// ruleEdit makes the settings change a folder rule message asks for; nil
+	// is folderRuleEdit (a test's may hang, as a network share does)
+	ruleEdit func(*path.Resolver, tui.FolderRuleMsg) func(*config.Settings) error
+	// rulesHere is the folder rules last found here (the shell's listRules),
+	// listed by a new Add tab at once
+	rulesHere []config.FolderRule
+	// rulesLooks numbers each look at the rules' folders, rulesShown the one
+	// listed: a slow look never replaces a newer one
+	rulesLooks, rulesShown int
 	// Version is the build main.go stamps via -ldflags; `wandersort --version` prints it
 	Version string
 
@@ -141,7 +156,7 @@ func (a *app) workflowDeps() workflow.Deps {
 	}
 }
 
-// Open, SaveSettings and Restore are the Session's, with a library held
+// Open, UpdateSettings and Restore are the Session's, with a library held
 // elsewhere explained for the terminal; shadowing them leaves no unexplained
 // way in. Switch is not shadowed: only the Settings tab calls it, and the
 // tab words its failures with explain.Error.
@@ -153,9 +168,9 @@ func (a *app) Restore(ctx context.Context) error {
 	return explainBusy(a.Session.Restore(ctx))
 }
 
-func (a *app) SaveSettings(ctx context.Context, settings config.Settings) error {
+func (a *app) UpdateSettings(ctx context.Context, dir string, edit func(*config.Settings) error) error {
 	places := func(ctx context.Context) (*location.Resolver, error) { return a.Deps.Location(ctx) }
-	return explainBusy(a.Session.SaveSettings(ctx, settings, places))
+	return explainBusy(a.Session.UpdateSettings(ctx, dir, edit, places))
 }
 
 // shownSettings is what the settings screens show: a save on its way, else the library's.
