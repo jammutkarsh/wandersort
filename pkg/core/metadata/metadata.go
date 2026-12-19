@@ -76,8 +76,9 @@ type fileRecord struct {
 // Extractor hashes discovered files and reads their EXIF in one pass
 type Extractor struct {
 	// Progress, when set, hears each file handled (read, or failed and
-	// recorded), with the count so far and the total.
-	Progress func(handled, total int)
+	// recorded), with the count so far, the total, and the file's path when it
+	// is a photo ("" for any other file): a front end can show what it reads.
+	Progress func(handled, total int, photo string)
 
 	ran  atomic.Bool // Run closes the pool, so it runs once
 	log  logger.Logger
@@ -388,7 +389,11 @@ func (e *Extractor) worker(ctx context.Context, toRead <-chan fileRecord, extrac
 		// a failed file counts too, or a run with one ends short of its total
 		n := int(handled.Add(1))
 		if e.Progress != nil {
-			e.Progress(n, total)
+			photo := ""
+			if file.mediaType == classifier.MediaTypeImage {
+				photo = file.absPath
+			}
+			e.Progress(n, total, photo)
 		}
 	}
 }

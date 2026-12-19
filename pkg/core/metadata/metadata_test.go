@@ -260,7 +260,8 @@ func TestExtractor(t *testing.T) {
 			}
 		}},
 		// a file that fails still counts toward progress, so a front end's
-		// bar reaches its total
+		// bar reaches its total; a photo's path comes with its count, any
+		// other file's doesn't
 		{"RunProgressReachesTotalPastAFailedFile", func(t *testing.T) {
 			d := dbtest.New(t)
 			root := t.TempDir()
@@ -271,15 +272,27 @@ func TestExtractor(t *testing.T) {
 			}
 			dbtest.SeedFile(t, d, 1, root, "a.jpg", 5)
 			dbtest.SeedFile(t, d, 2, root, "b.mov", 3) // changed since the scan: fails
+			if _, err := d.SQL.Exec(`UPDATE file_registry SET media_type = 'VIDEO' WHERE id = 2`); err != nil {
+				t.Fatal(err)
+			}
 
 			e := mustNew(t, d, installtest.Exiftool(t), 1)
 			var last, total int
-			e.Progress = func(handled, of int) { last, total = handled, of }
+			var photos []string
+			e.Progress = func(handled, of int, photo string) {
+				last, total = handled, of
+				if photo != "" {
+					photos = append(photos, photo)
+				}
+			}
 			if _, err := e.Run(context.Background()); err != nil {
 				t.Fatalf("Run: %v", err)
 			}
 			if total != 2 || last != total {
 				t.Errorf("progress ended at %d of %d, want 2 of 2", last, total)
+			}
+			if want := []string{filepath.Join(root, "a.jpg")}; !slices.Equal(photos, want) {
+				t.Errorf("photos heard = %v, want %v", photos, want)
 			}
 		}},
 		// without exiftool every file would be stored with empty metadata and
