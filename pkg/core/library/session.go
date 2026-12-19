@@ -396,6 +396,33 @@ func (s *Session) ReplansOverEdits(ctx context.Context, edit func(*config.Settin
 	return vfs.IgnoringStrandsDuplicates(ctx, s.DB(), after.Resolved(ctx, s.DB(), config.DiskSpelling).IgnoredFolders())
 }
 
+// PreviewSettings is the folder tree saving edit would plan now, planned and
+// never written (vfs.Preview): what Settings shows before the change is saved.
+// edit changes a copy of the library's settings; it may look at folders on
+// disk (bounded), so call it off a UI goroutine.
+func (s *Session) PreviewSettings(ctx context.Context, edit func(*config.Settings) error, places func(context.Context) (*location.Resolver, error)) ([]vfs.Node, error) {
+	ctx, cancel := s.bound(ctx)
+	defer cancel()
+	resolver, err := places(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("location database: %w", err)
+	}
+	done, err := s.Work.StartOnLibrary()
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	if err := s.openExisting(ctx); err != nil {
+		return nil, err
+	}
+	cfg := s.Configuration()
+	if err := config.WithinBudget(ctx, func() error { return edit(&cfg.Settings) }); err != nil {
+		return nil, err
+	}
+	resolved := cfg.Settings.Resolved(ctx, s.DB(), config.DiskSpelling)
+	return vfs.Preview(ctx, s.DB(), resolver, cfg, resolved.FolderRules, s.log)
+}
+
 // Switch makes dir the session's library. A library there opens with its own
 // settings; a new one takes the current ones. New means no settings saved and
 // nothing recorded, not "no database yet", so a library a failed switch left

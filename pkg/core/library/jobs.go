@@ -2,6 +2,7 @@ package library
 
 import (
 	"context"
+	"path/filepath"
 	"time"
 
 	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
@@ -223,4 +224,29 @@ func (s *Session) CopyPlan(ctx context.Context) (CopyPlan, error) {
 		p.Edits = 1 // unreadable: something is there, and the copy will say what
 	}
 	return p, nil
+}
+
+// LibraryPhotos is up to n photos already copied into the library, one per
+// folder, newest folders first (vfs.LibraryPhotos), as full paths: read while
+// the library can't be switched under the read.
+func (s *Session) LibraryPhotos(ctx context.Context, n int) ([]string, error) {
+	ctx, cancel := s.bound(ctx)
+	defer cancel()
+	done, err := s.Work.StartOnLibrary()
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	if err := s.openExisting(ctx); err != nil {
+		return nil, err
+	}
+	photos, err := vfs.LibraryPhotos(ctx, s.DB(), n)
+	if err != nil {
+		return nil, err
+	}
+	dir := s.OutputDir()
+	for i, p := range photos {
+		photos[i] = filepath.Join(dir, filepath.FromSlash(p))
+	}
+	return photos, nil
 }
