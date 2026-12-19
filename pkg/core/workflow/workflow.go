@@ -51,6 +51,9 @@ const (
 type Progress struct {
 	Phase       Phase
 	Done, Total int
+	// Photo is, in the read, the photo just read by its source path; "" for
+	// any other file and in the other steps
+	Photo string
 }
 
 // ErrOverlapsLibrary means a folder to scan is, holds, or sits inside the
@@ -306,7 +309,9 @@ func (wf *Workflow) workflowPhases(res *Result, force bool) []workflowPhase {
 					return 0, err
 				}
 				if on := wf.deps.OnProgress; on != nil {
-					extractor.Progress = func(read, total int) { on(Progress{Phase: PhaseRead, Done: read, Total: total}) }
+					extractor.Progress = func(read, total int, photo string) {
+						on(Progress{Phase: PhaseRead, Done: read, Total: total, Photo: photo})
+					}
 				}
 				return extractor.Run(ctx)
 			},
