@@ -3,19 +3,28 @@ package vfs
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jammutkarsh/wandersort/pkg/classifier"
 )
 
-// ExampleSamples is the made-up August every settings example shows, the CLI's
-// wizard and the Mac app's previews alike: two days at home (a stand-in town
-// when home is ""), a weekend in Goa, and a week in Jaipur that runs into
-// September, all from one camera.
-func ExampleSamples(home string) []Sample {
-	if home == "" {
-		home = "Indore"
+// ExampleHome is the town the examples name for a saved home town as typed or
+// stored ("Pune, Maharashtra, India" is Pune): a stand-in when there is none,
+// so an example is never blank.
+func ExampleHome(home string) string {
+	if city, _, _ := strings.Cut(home, ","); strings.TrimSpace(city) != "" {
+		return strings.TrimSpace(city)
 	}
+	return "Indore"
+}
+
+// ExampleSamples is the made-up August every settings example shows, the CLI's
+// wizard and the Mac app's previews alike: two days at home (ExampleHome), a
+// weekend in Goa, and a week in Jaipur that runs into September, all from one
+// camera.
+func ExampleSamples(home string) []Sample {
+	home = ExampleHome(home)
 	n := 0
 	at := func(month time.Month, day, hour int, place string, atHome bool) Sample {
 		n++

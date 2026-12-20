@@ -37,15 +37,8 @@ func (e *settingsExamples) previewRules(lead ...string) []string {
 	return rules
 }
 
-// homeTown is what the saved-place examples name; a stand-in until the user
-// has typed a town, so the example is never blank (as vfs.ExampleSamples).
-func (e *settingsExamples) homeTown() string {
-	if t := strings.TrimSpace(*e.home); t != "" {
-		city, _, _ := strings.Cut(t, ",")
-		return city
-	}
-	return "Indore"
-}
+// homeTown is what the saved-place examples name (vfs.ExampleHome).
+func (e *settingsExamples) homeTown() string { return vfs.ExampleHome(*e.home) }
 
 // example is the shared example files (vfs.ExampleSamples, which the Mac app's
 // previews show too) laid out by cfg, as folders.

@@ -6,10 +6,12 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/jammutkarsh/wandersort/pkg/config"
 	"github.com/jammutkarsh/wandersort/pkg/core/library"
+	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
 	"github.com/jammutkarsh/wandersort/pkg/install"
 	"github.com/jammutkarsh/wandersort/pkg/install/installtest"
 	"github.com/jammutkarsh/wandersort/pkg/location"
@@ -284,5 +286,32 @@ func TestConfig(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, tt.fn)
+	}
+}
+
+// treeExample folds sibling paths' shared prefix into one branch point and puts the note on the last line only.
+func TestTreeExample(t *testing.T) {
+	got := treeExample("(note)", "2024/08_August/02", "2024/08_August/03/Goa")
+	want := "2024\n" +
+		"└─ 08_August\n" +
+		"   ├─ 02\n" +
+		"   └─ 03\n" +
+		"      └─ Goa\n" +
+		"\n" +
+		"(note)"
+	if got != want {
+		t.Errorf("treeExample:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// previewRules is the question's own levels plus the collapsible ones the answers include, in folder order.
+func TestPreviewRulesOnlyAddsCollapsibleLevels(t *testing.T) {
+	selected := []string{vfs.RuleDevice, vfs.RuleMedia}
+	no, home := false, ""
+	e := newSettingsExamples(func() []string { return selected }, &no, &no, &no, &home)
+	got := e.previewRules(vfs.RuleDate, vfs.RuleLocation)
+	want := []string{vfs.RuleDate, vfs.RuleLocation, vfs.RuleDevice, vfs.RuleMedia}
+	if !slices.Equal(got, want) {
+		t.Errorf("previewRules() = %v, want %v", got, want)
 	}
 }

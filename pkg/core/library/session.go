@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -462,8 +461,11 @@ func (s *Session) PreviewExample(ctx context.Context, edit func(*config.Settings
 	if err := config.WithinBudget(ctx, func() error { return edit(&cfg.Settings) }); err != nil {
 		return nil, err
 	}
-	home, _, _ := strings.Cut(cfg.HomeTown, ",")
-	return vfs.ExampleTree(vfs.ConfigFor(cfg), strings.TrimSpace(home)), nil
+	// refused as the save refuses it, as PreviewSettings does
+	if err := cfg.Settings.CheckRuleFolders(); err != nil {
+		return nil, err
+	}
+	return vfs.ExampleTree(vfs.ConfigFor(cfg), cfg.HomeTown), nil
 }
 
 // Switch makes dir the session's library. A library there opens with its own

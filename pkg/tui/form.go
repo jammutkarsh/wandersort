@@ -481,7 +481,8 @@ func (m FormModel) View() string {
 		// wide terminal: the example sits in the otherwise-empty right column,
 		// next to the question it belongs to, instead of above the footer
 		left := lipgloss.NewStyle().Width(m.bodyW() + 2).Render(fields)
-		fields = lipgloss.JoinHorizontal(lipgloss.Top, left, m.examplePanel())
+		// the panel fits the screen above the footer, so the body below keeps the tree's top rather than its tail
+		fields = lipgloss.JoinHorizontal(lipgloss.Top, left, m.examplePanel(m.h-lipgloss.Height(footer)-2))
 	}
 	body := "\n" + fields
 
@@ -541,7 +542,7 @@ func (m FormModel) panelW() int {
 
 // examplePanel renders the active field's example in a bordered box for the
 // right column (an empty column when it has none, so fields don't re-wrap).
-func (m FormModel) examplePanel() string {
+func (m FormModel) examplePanel(maxH int) string {
 	var ex string
 	if f := m.active(); f != nil && f.Example != nil {
 		ex = strings.TrimSpace(f.Example())
@@ -550,9 +551,14 @@ func (m FormModel) examplePanel() string {
 		return ""
 	}
 	inner := m.panelW() - 6 // border (2) + padding (4)
+	lines := strings.Split(ex, "\n")
+	// taller than the screen: its top, then "…" (maxH counts the border and the label; <= 0 is an unknown height)
+	if room := maxH - 3; maxH > 0 && len(lines) > room {
+		lines = append(lines[:max(room-1, 1)], "…")
+	}
 	var b strings.Builder
 	b.WriteString(FaintTxt.Render("example"))
-	for line := range strings.SplitSeq(ex, "\n") {
+	for _, line := range lines {
 		b.WriteString("\n")
 		b.WriteString(DimText.Render(ansi.Truncate(line, inner, "…")))
 	}

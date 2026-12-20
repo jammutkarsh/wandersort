@@ -2,6 +2,7 @@ package tui
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -672,5 +673,28 @@ func TestFormClearsFieldErrorWhenTheTextChanges(t *testing.T) {
 				t.Errorf("error %q stayed after the text changed", f.Error)
 			}
 		})
+	}
+}
+
+// An example taller than the screen shows its top and an ellipsis: the form keeps the last lines of the body, so an
+// uncapped panel would lose the tree's top, where its answer shows.
+func TestFormTallExampleKeepsItsTop(t *testing.T) {
+	yes := true
+	lines := make([]string, 40)
+	for i := range lines {
+		lines[i] = fmt.Sprintf("folder %02d", i)
+	}
+	m := NewFormModel([]*Field{{
+		Kind: FieldConfirm, Title: "Merge?", BoolValue: &yes,
+		Example: func() string { return strings.Join(lines, "\n") },
+	}}, nil)
+	m.w, m.h = 140, 24
+
+	view := viewText(m.View())
+	if !strings.Contains(view, "folder 00") || !strings.Contains(view, "…") {
+		t.Errorf("a tall example must show its top, then …:\n%s", view)
+	}
+	if strings.Contains(view, "folder 39") {
+		t.Errorf("a tall example must not run past the screen:\n%s", view)
 	}
 }
