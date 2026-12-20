@@ -75,10 +75,8 @@ type fileRecord struct {
 
 // Extractor hashes discovered files and reads their EXIF in one pass
 type Extractor struct {
-	// Progress, when set, hears each file handled (read, or failed and
-	// recorded), with the count so far, the total, and the file's path when it
-	// is a photo read ("" for any other file, and for a photo that failed): a
-	// front end can show what it reads.
+	// Progress, when set, hears each file handled, failed ones included.
+	// photo is the path of a photo read, else "".
 	Progress func(handled, total int, photo string)
 
 	ran  atomic.Bool // Run closes the pool, so it runs once
@@ -408,9 +406,8 @@ const (
 	opStore    = "store"
 )
 
-// readOne hashes one file, reads its EXIF while cached, and enqueues one write
-// for both. stored is whether that write was queued (false for a failed file);
-// keepGoing is false when the worker should stop.
+// readOne hashes a file, reads its EXIF and queues one write. stored is false
+// for a failed file; keepGoing is false when the worker should stop.
 func (e *Extractor) readOne(ctx context.Context, file fileRecord, extracted *atomic.Int64, total int) (stored, keepGoing bool) {
 	op := opHash
 	defer func() {

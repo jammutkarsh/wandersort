@@ -51,8 +51,7 @@ const (
 type Progress struct {
 	Phase       Phase
 	Done, Total int
-	// Photo is, in the read, the photo just read by its source path; "" for
-	// any other file and in the other steps
+	// Photo is the source path of the photo just read, else ""
 	Photo string
 }
 

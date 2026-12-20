@@ -98,8 +98,7 @@ func (v *VFS) Run(ctx context.Context) (int, error) {
 	return count, nil
 }
 
-// plan loads every master and plans it around what the library already holds;
-// it writes nothing, so Run persists what it returns and PreviewTree only shows it.
+// plan loads and plans every master; it writes nothing.
 func (v *VFS) plan(ctx context.Context) ([]masterFile, error) {
 	masters, err := v.loadMasters(ctx)
 	if err != nil || len(masters) == 0 {
@@ -127,13 +126,8 @@ func (v *VFS) plan(ctx context.Context) ([]masterFile, error) {
 	return masters, nil
 }
 
-// PreviewTree is the folder tree Propose would make from appCfg's settings,
-// planned and never written: what a front end shows before a change is saved.
-// rules is appCfg's folder rules as resolved, as Propose takes them. It
-// refuses the rules Propose refuses, logs nothing (no plan was made), and
-// leaves out a file whose copy failed, as Propose leaves it where it was.
-// Folders carry no IDs; each counts its own files and its subfolders', as
-// BuildTree's do.
+// PreviewTree is the tree Propose would make from appCfg, never written. rules
+// are appCfg's folder rules, resolved. Folders carry no IDs.
 func PreviewTree(ctx context.Context, database *db.DB, resolver *location.Resolver, appCfg *config.Configuration, rules []config.FolderRule) ([]Node, error) {
 	if err := checkFolderRules(appCfg.Settings); err != nil {
 		return nil, err
@@ -158,9 +152,7 @@ func PreviewTree(ctx context.Context, database *db.DB, resolver *location.Resolv
 	return treeOf(slices.DeleteFunc(masters, func(m masterFile) bool { return failed[m.FileID] })), nil
 }
 
-// treeOf folds planned masters into folders by name (NFC, as persist names
-// them), sorted as BuildTree sorts them; orphaned sidecars stay out, as they
-// stay out of the review.
+// treeOf folds masters into folders as BuildTree does, orphans left out.
 func treeOf(masters []masterFile) []Node {
 	type folder struct {
 		node Node
@@ -197,16 +189,13 @@ func treeOf(masters []masterFile) []Node {
 	return nodes(root)
 }
 
-// LibraryPhotos is up to n photos already copied into the library, one per
-// folder, as library-relative paths: a front end's glimpse of what the library
-// holds. Year folders come first, newest first by name ("2024/08_August/…"
-// sorts by date), then the undated top folders (Unsorted, copy as is).
+// LibraryPhotos is up to n copied photos, one per folder, as library-relative
+// paths: year folders newest first, then the rest.
 func LibraryPhotos(ctx context.Context, database *db.DB, n int) ([]string, error) {
 	if n <= 0 {
 		return nil, nil
 	}
-	// a top folder named by four digits is a year: SendToFolder refuses one
-	// for copy as is
+	// only year folders are four digits: SendToFolder refuses such a name
 	rows, err := database.SQL.QueryContext(ctx, `
 		SELECT vfe.target_path FROM virtual_fs_entries vfe
 		JOIN file_registry fr ON fr.id = vfe.file_id

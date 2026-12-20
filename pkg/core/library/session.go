@@ -393,9 +393,8 @@ func (s *Session) ReplansOverEdits(ctx context.Context, edit func(*config.Settin
 	return vfs.IgnoringStrandsDuplicates(ctx, s.DB(), after.Resolved(ctx, s.DB(), config.DiskSpelling).IgnoredFolders())
 }
 
-// replans reports whether saving after over before re-plans: a change past
-// ignored folders does, and an ignore alone when it would strand a duplicate.
-// resolved is after as Resolved gives it. Read while the library is held.
+// replans reports whether saving after over before re-plans; resolved is after,
+// resolved. Call with the library held.
 func (s *Session) replans(ctx context.Context, before, after, resolved config.Settings) (bool, error) {
 	if after.Equal(before) {
 		return false, nil
@@ -408,19 +407,15 @@ func (s *Session) replans(ctx context.Context, before, after, resolved config.Se
 
 // SettingsPreview is what saving a settings change would do to the plan.
 type SettingsPreview struct {
-	// Replans is whether the save would re-plan; when it wouldn't, the plan
-	// and its Organise edits stay as Session.Review shows them.
+	// Replans is false when the save keeps the plan and its Organise edits.
 	Replans bool
-	// Tree is the folder tree the re-plan would make; nil when Replans is false.
+	// Tree is nil when Replans is false.
 	Tree []vfs.Node
 }
 
-// PreviewSettings is what saving edit now would do to the plan, planned and
-// never written (vfs.PreviewTree): what Settings shows before the change is
-// saved. edit changes a copy of the library's settings; it may look at folders
-// on disk (bounded). The plan is made over the whole library while it is held,
-// seconds on a large one, so call it off a UI goroutine, one at a time, and
-// cancel it before saving or switching: those wait for it.
+// PreviewSettings is what saving edit would do, without writing. It holds the
+// library while planning (seconds on a large one): call off the UI goroutine
+// and cancel before a save or switch.
 func (s *Session) PreviewSettings(ctx context.Context, edit func(*config.Settings) error, places func(context.Context) (*location.Resolver, error)) (SettingsPreview, error) {
 	ctx, cancel := s.bound(ctx)
 	defer cancel()

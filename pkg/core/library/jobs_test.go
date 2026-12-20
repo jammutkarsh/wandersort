@@ -259,9 +259,7 @@ func TestScanNamesTheIgnoredFoldersItSkipped(t *testing.T) {
 	}
 }
 
-// A settings preview re-plans only when the save would: an ignore alone keeps
-// the plan and its Organise edits, so it previews no new tree, and a layout
-// change previews the tree its save would make, writing nothing.
+// A preview re-plans only when the save would, and writes nothing.
 func TestPreviewSettingsReplansOnlyWhenTheSaveWould(t *testing.T) {
 	ctx := context.Background()
 	exiftool := installtest.Exiftool(t)
@@ -298,7 +296,11 @@ func TestPreviewSettingsReplansOnlyWhenTheSaveWould(t *testing.T) {
 	if err != nil || !p.Replans || len(p.Tree) == 0 {
 		t.Fatalf("preview of a layout change = %+v, %v; want the re-planned tree", p, err)
 	}
-	if !s.Settings().Equal(saved) {
+	onDisk, err := config.LoadSettings(ctx, s.DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Settings().Equal(saved) || !onDisk.Equal(saved) {
 		t.Error("PreviewSettings changed the library's settings")
 	}
 }

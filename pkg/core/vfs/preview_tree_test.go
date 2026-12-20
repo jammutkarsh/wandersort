@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/jammutkarsh/wandersort/pkg/classifier"
 	"github.com/jammutkarsh/wandersort/pkg/config"
 	"github.com/jammutkarsh/wandersort/pkg/db/dbtest"
 	"github.com/jammutkarsh/wandersort/pkg/install/installtest"
@@ -13,9 +14,7 @@ import (
 	wspath "github.com/jammutkarsh/wandersort/pkg/path"
 )
 
-// PreviewTree shows the tree Propose would make from other settings, and
-// writes nothing: the plan and settings on disk stay the ones last proposed. A
-// file whose copy failed stays where it was in both.
+// PreviewTree shows the tree Propose would make, and writes nothing.
 func TestPreviewTreeIsTheTreeProposeWouldMakeAndWritesNothing(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
@@ -23,6 +22,7 @@ func TestPreviewTreeIsTheTreeProposeWouldMakeAndWritesNothing(t *testing.T) {
 	h.addFile(t, "d/IMG_0002.HEIC", "IMAGE", metaWith("2024:06:04 09:00:00", 15.5439, 73.7553, 3024, 4032))
 	h.addFile(t, "d/IMG_0003.HEIC", "IMAGE", metaWith("2024:08:11 18:30:00", 0, 0, 4032, 3024))
 	failed := h.addFile(t, "d/IMG_0004.HEIC", "IMAGE", metaWith("2024:09:20 11:00:00", 15.5439, 73.7553, 3024, 4032))
+	h.addFile(t, "d/loose.AAE", "SIDECAR", classifier.CommonMetadata{}) // an orphan, never shown
 	geo := installtest.Resolver(t)
 	settingsFor := func(rules ...string) *config.Configuration {
 		appCfg := &config.Configuration{Settings: config.DefaultSettings()}
@@ -81,7 +81,7 @@ func TestPreviewTreeIsTheTreeProposeWouldMakeAndWritesNothing(t *testing.T) {
 	}
 }
 
-// shapeNode is a folder as PreviewTree and BuildTree agree on it: what a person sees.
+// shapeNode is what a person sees of a folder.
 type shapeNode struct {
 	Name, Level string
 	Files       int
@@ -96,8 +96,7 @@ func shape(nodes []Node) []shapeNode {
 	return out
 }
 
-// LibraryPhotos takes copied photos only, one per folder, newest year folders
-// first, the undated top folders after them.
+// Copied photos only, one per folder, year folders newest first, then the rest.
 func TestLibraryPhotosOnePerFolderNewestFirst(t *testing.T) {
 	h := newHarness(t)
 	bounds := make([]Bounds, 3)
@@ -115,7 +114,15 @@ func TestLibraryPhotosOnePerFolderNewestFirst(t *testing.T) {
 	} {
 		h.placeFile(t, meta, p.target, p.levels, bounds)
 	}
-	h.addFile(t, "d/IMG_0009.HEIC", "IMAGE", meta) // planned, not copied
+	// planned, not copied
+	h.placeFile(t, meta, "2024/10_October/<city>/IMG_0009.HEIC", []string{LevelYear, LevelMonth, RuleLocation}, bounds)
+	if _, err := h.d.SQL.Exec(`UPDATE file_registry SET placed = 0 WHERE file_name = 'IMG_0009.HEIC'`); err != nil {
+		t.Fatal(err)
+	}
+	h.placeFile(t, meta, "2024/09_September/<city>/IMG_0007.MOV", []string{LevelYear, LevelMonth, RuleLocation}, bounds)
+	if _, err := h.d.SQL.Exec(`UPDATE file_registry SET media_type = 'VIDEO' WHERE file_name = 'IMG_0007.MOV'`); err != nil {
+		t.Fatal(err)
+	}
 	got, err := LibraryPhotos(context.Background(), h.d, 4)
 	if err != nil {
 		t.Fatal(err)

@@ -226,9 +226,7 @@ func (s *Session) CopyPlan(ctx context.Context) (CopyPlan, error) {
 	return p, nil
 }
 
-// LibraryPhotos is up to n photos already copied into the library, one per
-// folder, newest folders first (vfs.LibraryPhotos), as full paths: read while
-// the library can't be switched under the read.
+// LibraryPhotos is vfs.LibraryPhotos as full paths.
 func (s *Session) LibraryPhotos(ctx context.Context, n int) ([]string, error) {
 	ctx, cancel := s.bound(ctx)
 	defer cancel()
