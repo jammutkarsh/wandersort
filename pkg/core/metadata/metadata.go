@@ -77,7 +77,8 @@ type fileRecord struct {
 type Extractor struct {
 	// Progress, when set, hears each file handled (read, or failed and
 	// recorded), with the count so far, the total, and the file's path when it
-	// is a photo ("" for any other file): a front end can show what it reads.
+	// is a photo read ("" for any other file, and for a photo that failed): a
+	// front end can show what it reads.
 	Progress func(handled, total int, photo string)
 
 	ran  atomic.Bool // Run closes the pool, so it runs once
@@ -383,14 +384,15 @@ func (e *Extractor) worker(ctx context.Context, toRead <-chan fileRecord, extrac
 		if ctx.Err() != nil {
 			return
 		}
-		if !e.readOne(ctx, file, extracted, total) {
+		stored, keepGoing := e.readOne(ctx, file, extracted, total)
+		if !keepGoing {
 			return
 		}
 		// a failed file counts too, or a run with one ends short of its total
 		n := int(handled.Add(1))
 		if e.Progress != nil {
 			photo := ""
-			if file.mediaType == classifier.MediaTypeImage {
+			if stored && file.mediaType == classifier.MediaTypeImage {
 				photo = file.absPath
 			}
 			e.Progress(n, total, photo)
@@ -407,15 +409,16 @@ const (
 )
 
 // readOne hashes one file, reads its EXIF while cached, and enqueues one write
-// for both. Returns false when the worker should stop.
-func (e *Extractor) readOne(ctx context.Context, file fileRecord, extracted *atomic.Int64, total int) (keepGoing bool) {
+// for both. stored is whether that write was queued (false for a failed file);
+// keepGoing is false when the worker should stop.
+func (e *Extractor) readOne(ctx context.Context, file fileRecord, extracted *atomic.Int64, total int) (stored, keepGoing bool) {
 	op := opHash
 	defer func() {
 		if r := recover(); r != nil {
 			err := db.PanicError(r)
 			e.log.Error("Panic while reading file", "fileId", file.id, "path", file.absPath, "op", op, "error", err)
 			e.db.Writer.Write(storeFailure(file.id, op, err))
-			keepGoing = true
+			stored, keepGoing = false, true
 		}
 	}()
 
@@ -424,7 +427,7 @@ func (e *Extractor) readOne(ctx context.Context, file fileRecord, extracted *ato
 		// A cancelled pipeline aborts the budget wait rather than the
 		// read; that is shutdown, not a bad file, so don't record it.
 		if ctx.Err() != nil {
-			return false
+			return false, false
 		}
 		var pathErr *fs.PathError
 		if errors.As(err, &pathErr) && pathErr.Op == opOpen {
@@ -432,7 +435,7 @@ func (e *Extractor) readOne(ctx context.Context, file fileRecord, extracted *ato
 		}
 		e.log.Error("Failed to hash file", "fileId", file.id, "path", file.absPath, "error", err)
 		e.db.Writer.Write(storeFailure(file.id, op, db.WithStack(err)))
-		return true
+		return false, true
 	}
 
 	// an unparseable tag isn't a failed file: hash and folder still place it,
@@ -446,7 +449,7 @@ func (e *Extractor) readOne(ctx context.Context, file fileRecord, extracted *ato
 		if err != nil {
 			// cancelled pipeline killed exiftool: shutdown, not a bad file
 			if ctx.Err() != nil {
-				return false
+				return false, false
 			}
 			// exiftool died, hung, could not open the file or cannot be given
 			// its path: tags unknown, not empty. An empty row would plan the
@@ -455,7 +458,7 @@ func (e *Extractor) readOne(ctx context.Context, file fileRecord, extracted *ato
 			if errors.Is(err, exiftool.ErrProcess) || errors.Is(err, exiftool.ErrUnreadable) || errors.Is(err, exiftool.ErrUnsafePath) {
 				e.log.Error("exiftool failed on file", "fileId", file.id, "path", file.absPath, "error", err)
 				e.db.Writer.Write(storeFailure(file.id, opExiftool, db.WithStack(err)))
-				return true
+				return false, true
 			}
 			e.log.Warn("Failed to extract exif data", "fileId", file.id, "path", file.absPath, "error", err)
 		}
@@ -468,9 +471,9 @@ func (e *Extractor) readOne(ctx context.Context, file fileRecord, extracted *ato
 
 	if !e.db.Writer.Write(e.store(file.id, read, meta)) {
 		e.log.Warn("Bulk writer closed; dropping metadata write", "fileId", file.id)
-		return false
+		return false, false
 	}
-	return true
+	return true, true
 }
 
 // ErrChangedSinceScan means a file's bytes are not the size the scan

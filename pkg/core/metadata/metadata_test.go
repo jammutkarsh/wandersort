@@ -260,18 +260,19 @@ func TestExtractor(t *testing.T) {
 			}
 		}},
 		// a file that fails still counts toward progress, so a front end's
-		// bar reaches its total; a photo's path comes with its count, any
-		// other file's doesn't
+		// bar reaches its total; a photo read comes with its path, a video
+		// or a photo that failed doesn't
 		{"RunProgressReachesTotalPastAFailedFile", func(t *testing.T) {
 			d := dbtest.New(t)
 			root := t.TempDir()
-			for _, name := range []string{"a.jpg", "b.mov"} {
+			for _, name := range []string{"a.jpg", "b.mov", "c.jpg"} {
 				if err := os.WriteFile(filepath.Join(root, name), []byte("bytes"), 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}
 			dbtest.SeedFile(t, d, 1, root, "a.jpg", 5)
 			dbtest.SeedFile(t, d, 2, root, "b.mov", 3) // changed since the scan: fails
+			dbtest.SeedFile(t, d, 3, root, "c.jpg", 3) // a photo that fails
 			if _, err := d.SQL.Exec(`UPDATE file_registry SET media_type = 'VIDEO' WHERE id = 2`); err != nil {
 				t.Fatal(err)
 			}
@@ -288,8 +289,8 @@ func TestExtractor(t *testing.T) {
 			if _, err := e.Run(context.Background()); err != nil {
 				t.Fatalf("Run: %v", err)
 			}
-			if total != 2 || last != total {
-				t.Errorf("progress ended at %d of %d, want 2 of 2", last, total)
+			if total != 3 || last != total {
+				t.Errorf("progress ended at %d of %d, want 3 of 3", last, total)
 			}
 			if want := []string{filepath.Join(root, "a.jpg")}; !slices.Equal(photos, want) {
 				t.Errorf("photos heard = %v, want %v", photos, want)
