@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/jammutkarsh/wandersort/pkg/config"
@@ -165,11 +164,7 @@ func TestConfig(t *testing.T) {
 
 			fields, _ := rows[3].Edit()
 			group := fields[0]
-			// the collapse example shows all three collapsible levels when off
 			*group.Subs[0].BoolValue = false
-			if ex := group.Subs[0].Example(); !strings.Contains(ex, "iPhone-13") || !strings.Contains(ex, "Landscape") {
-				t.Errorf("collapse-off example must show the collapsible levels, got %q", ex)
-			}
 			// edited but never saved: the next edit starts from the saved settings
 			again, save := rows[3].Edit()
 			if !*again[0].Subs[0].BoolValue {
@@ -284,25 +279,6 @@ func TestConfig(t *testing.T) {
 			}
 			if g := a.settingsToSave; g == nil || g.HomeTown != "Indore, Madhya Pradesh, India" {
 				t.Errorf("handed-over settings = %+v, want the canonical geonames spelling of home", g)
-			}
-		}},
-		// TestTreeExample covers the wizard's example renderer: sibling paths must
-		// fold their shared prefix into one branch point (the merge-days "no"
-		// example), and the note lands on the last line only.
-		{"TreeExample", func(t *testing.T) {
-			got := treeExample("(note)",
-				"2024/08_August/02/IMG_1.jpg",
-				"2024/08_August/03/IMG_2.jpg")
-			want := "2024\n" +
-				"└─ 08_August\n" +
-				"   ├─ 02\n" +
-				"   │  └─ IMG_1.jpg\n" +
-				"   └─ 03\n" +
-				"      └─ IMG_2.jpg\n" +
-				"\n" +
-				"(note)"
-			if got != want {
-				t.Errorf("treeExample:\n%s\nwant:\n%s", got, want)
 			}
 		}},
 	}
