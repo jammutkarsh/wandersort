@@ -79,26 +79,26 @@ func TestYesNoDescriptionsDoNotFollowTheAnswer(t *testing.T) {
 func TestMergeDaysDescribeAndExample(t *testing.T) {
 	e := newTestExamples(t, []string{vfs.RuleDate, vfs.RuleLocation}, false, true, false, "")
 	merged := e.MergeDays()
-	if strings.Count(merged, "Greece") != 1 {
-		t.Errorf("MergeDays(on) example = %q, want exactly one merged Greece folder", merged)
+	if strings.Count(merged, "Goa") != 1 || strings.Count(merged, "Jaipur") != 1 {
+		t.Errorf("MergeDays(on) example = %q, want one Goa and one Jaipur folder, a trip each", merged)
 	}
 
 	*e.mergeDays = false
 	split := e.MergeDays()
-	if strings.Count(split, "Greece") != 3 {
-		t.Errorf("MergeDays(off) example = %q, want three separate day-branch Greece folders", split)
+	if strings.Count(split, "Goa") != 2 {
+		t.Errorf("MergeDays(off) example = %q, want a Goa folder under each of its two days", split)
 	}
 }
 
-// Both answers must show the same files, so the only difference on screen is
+// Both answers must show the same days, so the only difference on screen is
 // the folders the answer adds or leaves out.
 func TestCollapseExampleShowsTheSameFilesBothWays(t *testing.T) {
 	layout := []string{vfs.RuleDate, vfs.RuleDevice, vfs.RuleMedia}
 	on := newTestExamples(t, layout, true, true, true, "").Collapse()
 	off := newTestExamples(t, layout, false, true, true, "").Collapse()
-	for _, file := range []string{"IMG_1234.jpg", "IMG_1250.jpg", "IMG_1251.jpg"} {
-		if !strings.Contains(on, file) || !strings.Contains(off, file) {
-			t.Errorf("%s missing from one example:\non:\n%s\noff:\n%s", file, on, off)
+	for _, day := range []string{"03", "17", "10_11"} {
+		if !strings.Contains(on, day) || !strings.Contains(off, day) {
+			t.Errorf("day %s missing from one example:\non:\n%s\noff:\n%s", day, on, off)
 		}
 	}
 	if strings.Contains(on, "iPhone") || !strings.Contains(off, "iPhone") {

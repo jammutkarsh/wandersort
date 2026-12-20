@@ -1,11 +1,10 @@
 package cli
 
 import (
+	"path"
 	"slices"
 	"strings"
-	"time"
 
-	"github.com/jammutkarsh/wandersort/pkg/classifier"
 	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
 	"github.com/jammutkarsh/wandersort/pkg/tui"
 )
@@ -23,9 +22,6 @@ func newSettingsExamples(rules func() []string, collapse, mergeDays, dateOnly *b
 	return &settingsExamples{rules, collapse, mergeDays, dateOnly, home}
 }
 
-// exampleDay is the fixed date every wizard example uses.
-func exampleDay(d int) time.Time { return time.Date(2024, time.August, d, 12, 0, 0, 0, time.UTC) }
-
 // has reports whether the answers so far include folder level rule.
 func (e *settingsExamples) has(rule string) bool { return slices.Contains(e.rules(), rule) }
 
@@ -42,7 +38,7 @@ func (e *settingsExamples) previewRules(lead ...string) []string {
 }
 
 // homeTown is what the saved-place examples name; a stand-in until the user
-// has typed a town, so the example is never blank.
+// has typed a town, so the example is never blank (as vfs.ExampleSamples).
 func (e *settingsExamples) homeTown() string {
 	if t := strings.TrimSpace(*e.home); t != "" {
 		city, _, _ := strings.Cut(t, ",")
@@ -51,16 +47,24 @@ func (e *settingsExamples) homeTown() string {
 	return "Indore"
 }
 
+// example is the shared example files (vfs.ExampleSamples, which the Mac app's
+// previews show too) laid out by cfg, as folders.
+func (e *settingsExamples) example(cfg vfs.Config) string {
+	var dirs []string
+	for _, p := range vfs.PreviewPaths(cfg, vfs.ExampleSamples(e.homeTown())) {
+		if dir := path.Dir(p); !slices.Contains(dirs, dir) {
+			dirs = append(dirs, dir)
+		}
+	}
+	return treeExample("", dirs...)
+}
+
 // Rules is the Rules field's own example.
 func (e *settingsExamples) Rules() string {
 	cfg := vfs.DefaultConfig()
 	cfg.Rules = e.rules()
 	cfg.CollapseLevels = false // always show every level, to demonstrate the order itself
-	sample := vfs.Sample{
-		TakenAt: exampleDay(2), Location: "Goa", Device: "iPhone 13",
-		Width: 1170, Height: 2532, MediaType: classifier.MediaTypeImage, FileName: "IMG_1234.jpg",
-	}
-	return treeExample("", vfs.PreviewPaths(cfg, []vfs.Sample{sample})...)
+	return e.example(cfg)
 }
 
 // collapsibleSelected is the camera, orientation and photo/video levels the
@@ -75,9 +79,10 @@ func (e *settingsExamples) collapsibleSelected() []string {
 	return levels
 }
 
-// Collapse shows one camera's files with the question's answer applied: on, they
-// sit straight in their day; off, the camera, orientation and photo/video
-// folders are made anyway. A layout with none of those levels borrows all three.
+// Collapse shows the example files, all from one camera, with the question's
+// answer applied: on, they sit straight in their day; off, the camera,
+// orientation and photo/video folders are made anyway. A layout with none of
+// those levels borrows all three.
 func (e *settingsExamples) Collapse() string {
 	cfg := vfs.DefaultConfig()
 	levels := e.collapsibleSelected()
@@ -92,15 +97,7 @@ func (e *settingsExamples) Collapse() string {
 	}
 	cfg.Rules = append(cfg.Rules, levels...)
 	cfg.CollapseLevels = *e.collapse
-
-	day := func(d int, name string) vfs.Sample {
-		return vfs.Sample{
-			TakenAt: exampleDay(d), Location: e.homeTown(), Device: "iPhone 13",
-			Width: 1170, Height: 2532, MediaType: classifier.MediaTypeImage, FileName: name,
-		}
-	}
-	samples := []vfs.Sample{day(12, "IMG_1234.jpg"), day(13, "IMG_1250.jpg"), day(13, "IMG_1251.jpg")}
-	return treeExample("", vfs.PreviewPaths(cfg, samples)...)
+	return e.example(cfg)
 }
 
 // CollapseDescribe says what the question does; the answer does not change it.
@@ -123,11 +120,7 @@ func (e *settingsExamples) DateOnly() string {
 	cfg.Rules = e.previewRules(vfs.RuleDate, vfs.RuleLocation)
 	cfg.CollapseLevels = *e.collapse
 	cfg.SavedPlacesDateOnly = *e.dateOnly
-	sample := vfs.Sample{
-		TakenAt: exampleDay(12), Location: e.homeTown(), AtSavedPlace: true, Device: "iPhone 13",
-		Width: 1170, Height: 2532, MediaType: classifier.MediaTypeImage, FileName: "IMG_1234.jpg",
-	}
-	return treeExample("", vfs.PreviewPaths(cfg, []vfs.Sample{sample})...)
+	return e.example(cfg)
 }
 
 // MergeDaysDescribe says what the question does; the answer does not change it.
@@ -140,19 +133,7 @@ func (e *settingsExamples) MergeDays() string {
 	cfg.Rules = e.previewRules(vfs.RuleDate, vfs.RuleLocation)
 	cfg.CollapseLevels = *e.collapse
 	cfg.MergeSameLocationDays = *e.mergeDays
-	trip := func(d int, file string) vfs.Sample {
-		return vfs.Sample{
-			TakenAt: exampleDay(d), Location: "Greece",
-			Device: "iPhone 13", Width: 1170, Height: 2532,
-			MediaType: classifier.MediaTypeImage, FileName: file,
-		}
-	}
-	// the same three days either way; the setting decides whether they fold
-	return treeExample("", vfs.PreviewPaths(cfg, []vfs.Sample{
-		trip(2, "IMG_1234.jpg"),
-		trip(3, "IMG_1250.jpg"),
-		trip(4, "IMG_1251.jpg"),
-	})...)
+	return e.example(cfg)
 }
 
 // treeExample renders slash paths as the same guided tree the review screen

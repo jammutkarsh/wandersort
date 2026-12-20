@@ -167,7 +167,7 @@ func TestConfig(t *testing.T) {
 			group := fields[0]
 			// the collapse example shows all three collapsible levels when off
 			*group.Subs[0].BoolValue = false
-			if ex := group.Subs[0].Example(); !strings.Contains(ex, "iPhone-13") || !strings.Contains(ex, "Portrait") {
+			if ex := group.Subs[0].Example(); !strings.Contains(ex, "iPhone-13") || !strings.Contains(ex, "Landscape") {
 				t.Errorf("collapse-off example must show the collapsible levels, got %q", ex)
 			}
 			// edited but never saved: the next edit starts from the saved settings
