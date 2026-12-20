@@ -345,12 +345,9 @@ func (s *Session) UpdateSettings(ctx context.Context, dir string, edit func(*con
 	cfg.Settings = settings
 	// looked up bounded, and given up on with the save: a hung share never holds the library
 	resolved := settings.Resolved(ctx, s.DB(), config.DiskSpelling)
-	replan := !settings.SamePlan(before)
-	if !replan {
-		// an ignore alone re-plans when it would strand a duplicate
-		if replan, err = vfs.IgnoringStrandsDuplicates(ctx, s.DB(), resolved.IgnoredFolders()); err != nil {
-			return err
-		}
+	replan, err := s.replans(ctx, before, settings, resolved)
+	if err != nil {
+		return err
 	}
 	if !replan {
 		if err := config.SaveSettings(ctx, s.DB(), cfg.Settings); err != nil {
@@ -396,31 +393,69 @@ func (s *Session) ReplansOverEdits(ctx context.Context, edit func(*config.Settin
 	return vfs.IgnoringStrandsDuplicates(ctx, s.DB(), after.Resolved(ctx, s.DB(), config.DiskSpelling).IgnoredFolders())
 }
 
-// PreviewSettings is the folder tree saving edit would plan now, planned and
-// never written (vfs.Preview): what Settings shows before the change is saved.
-// edit changes a copy of the library's settings; it may look at folders on
-// disk (bounded), so call it off a UI goroutine.
-func (s *Session) PreviewSettings(ctx context.Context, edit func(*config.Settings) error, places func(context.Context) (*location.Resolver, error)) ([]vfs.Node, error) {
+// replans reports whether saving after over before re-plans: a change past
+// ignored folders does, and an ignore alone when it would strand a duplicate.
+// resolved is after as Resolved gives it. Read while the library is held.
+func (s *Session) replans(ctx context.Context, before, after, resolved config.Settings) (bool, error) {
+	if after.Equal(before) {
+		return false, nil
+	}
+	if !after.SamePlan(before) {
+		return true, nil
+	}
+	return vfs.IgnoringStrandsDuplicates(ctx, s.DB(), resolved.IgnoredFolders())
+}
+
+// SettingsPreview is what saving a settings change would do to the plan.
+type SettingsPreview struct {
+	// Replans is whether the save would re-plan; when it wouldn't, the plan
+	// and its Organise edits stay as Session.Review shows them.
+	Replans bool
+	// Tree is the folder tree the re-plan would make; nil when Replans is false.
+	Tree []vfs.Node
+}
+
+// PreviewSettings is what saving edit now would do to the plan, planned and
+// never written (vfs.PreviewTree): what Settings shows before the change is
+// saved. edit changes a copy of the library's settings; it may look at folders
+// on disk (bounded). The plan is made over the whole library while it is held,
+// seconds on a large one, so call it off a UI goroutine, one at a time, and
+// cancel it before saving or switching: those wait for it.
+func (s *Session) PreviewSettings(ctx context.Context, edit func(*config.Settings) error, places func(context.Context) (*location.Resolver, error)) (SettingsPreview, error) {
 	ctx, cancel := s.bound(ctx)
 	defer cancel()
 	resolver, err := places(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("location database: %w", err)
+		return SettingsPreview{}, fmt.Errorf("location database: %w", err)
 	}
 	done, err := s.Work.StartOnLibrary()
 	if err != nil {
-		return nil, err
+		return SettingsPreview{}, err
 	}
 	defer done()
 	if err := s.openExisting(ctx); err != nil {
-		return nil, err
+		return SettingsPreview{}, err
 	}
 	cfg := s.Configuration()
+	before := cfg.Settings
+	cfg.Settings = copySettings(before)
 	if err := config.WithinBudget(ctx, func() error { return edit(&cfg.Settings) }); err != nil {
-		return nil, err
+		return SettingsPreview{}, err
+	}
+	// refused as the save refuses it, settings-only or not
+	if err := cfg.Settings.CheckRuleFolders(); err != nil {
+		return SettingsPreview{}, err
 	}
 	resolved := cfg.Settings.Resolved(ctx, s.DB(), config.DiskSpelling)
-	return vfs.Preview(ctx, s.DB(), resolver, cfg, resolved.FolderRules, s.log)
+	replan, err := s.replans(ctx, before, cfg.Settings, resolved)
+	if err != nil || !replan {
+		return SettingsPreview{}, err
+	}
+	tree, err := vfs.PreviewTree(ctx, s.DB(), resolver, cfg, resolved.FolderRules)
+	if err != nil {
+		return SettingsPreview{}, err
+	}
+	return SettingsPreview{Replans: true, Tree: tree}, nil
 }
 
 // Switch makes dir the session's library. A library there opens with its own

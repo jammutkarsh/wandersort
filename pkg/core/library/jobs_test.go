@@ -258,3 +258,47 @@ func TestScanNamesTheIgnoredFoldersItSkipped(t *testing.T) {
 		t.Errorf("Ignored = %v, want %v", res.Ignored, want)
 	}
 }
+
+// A settings preview re-plans only when the save would: an ignore alone keeps
+// the plan and its Organise edits, so it previews no new tree, and a layout
+// change previews the tree its save would make, writing nothing.
+func TestPreviewSettingsReplansOnlyWhenTheSaveWould(t *testing.T) {
+	ctx := context.Background()
+	exiftool := installtest.Exiftool(t)
+	s := testSession(t)
+	r := path.New()
+	base, err := r.RealPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSources(t, base, time.Date(2024, 6, 3, 12, 0, 0, 0, time.UTC), "keep/a.jpg")
+	writeSources(t, base, time.Date(2020, 1, 5, 12, 0, 0, 0, time.UTC), "Screenshots/b.jpg")
+	deps := workflow.Deps{
+		Exiftool: func(context.Context) (string, error) { return exiftool, nil },
+		Location: noPlaces,
+	}
+	if _, err := s.Scan(ctx, []string{base}, false, deps); err != nil {
+		t.Fatal(err)
+	}
+	saved := s.Settings()
+
+	ignore := func(st *config.Settings) error {
+		_, err := st.IgnoreFolder(r, filepath.Join(base, "Screenshots"))
+		return err
+	}
+	if p, err := s.PreviewSettings(ctx, ignore, noPlaces); err != nil || p.Replans || p.Tree != nil {
+		t.Fatalf("preview of an ignore = %+v, %v; want no re-plan", p, err)
+	}
+
+	layout := func(st *config.Settings) error {
+		st.Rules = []string{vfs.RuleDate}
+		return nil
+	}
+	p, err := s.PreviewSettings(ctx, layout, noPlaces)
+	if err != nil || !p.Replans || len(p.Tree) == 0 {
+		t.Fatalf("preview of a layout change = %+v, %v; want the re-planned tree", p, err)
+	}
+	if !s.Settings().Equal(saved) {
+		t.Error("PreviewSettings changed the library's settings")
+	}
+}

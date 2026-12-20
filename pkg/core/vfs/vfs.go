@@ -99,7 +99,7 @@ func (v *VFS) Run(ctx context.Context) (int, error) {
 }
 
 // plan loads every master and plans it around what the library already holds;
-// it writes nothing, so Run persists what it returns and Preview only shows it.
+// it writes nothing, so Run persists what it returns and PreviewTree only shows it.
 func (v *VFS) plan(ctx context.Context) ([]masterFile, error) {
 	masters, err := v.loadMasters(ctx)
 	if err != nil || len(masters) == 0 {
@@ -127,24 +127,40 @@ func (v *VFS) plan(ctx context.Context) ([]masterFile, error) {
 	return masters, nil
 }
 
-// Preview is the folder tree Propose would make from appCfg's settings,
+// PreviewTree is the folder tree Propose would make from appCfg's settings,
 // planned and never written: what a front end shows before a change is saved.
-// rules is appCfg's folder rules as resolved, as Propose takes them. Folders
-// carry no IDs; each counts its own files and its subfolders', as BuildTree's do.
-func Preview(ctx context.Context, database *db.DB, resolver *location.Resolver, appCfg *config.Configuration, rules []config.FolderRule, log logger.Logger) ([]Node, error) {
+// rules is appCfg's folder rules as resolved, as Propose takes them. It
+// refuses the rules Propose refuses, logs nothing (no plan was made), and
+// leaves out a file whose copy failed, as Propose leaves it where it was.
+// Folders carry no IDs; each counts its own files and its subfolders', as
+// BuildTree's do.
+func PreviewTree(ctx context.Context, database *db.DB, resolver *location.Resolver, appCfg *config.Configuration, rules []config.FolderRule) ([]Node, error) {
+	if err := checkFolderRules(appCfg.Settings); err != nil {
+		return nil, err
+	}
 	planCfg := *appCfg
 	planCfg.FolderRules = rules
 	cfg := ConfigFor(&planCfg)
 	cfg.Anchors = resolver.BuildAnchors(ctx, appCfg.SavedPlaces())
-	masters, err := New(database, resolver, log, cfg).plan(ctx)
+	masters, err := New(database, resolver, logger.NewNoopLogger(), cfg).plan(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return treeOf(masters), nil
+	var failedIDs []int64
+	if err := database.SQL.SelectContext(ctx, &failedIDs, `
+		SELECT file_id FROM virtual_fs_entries WHERE NOT `+db.PendingTransfer("file_id")); err != nil {
+		return nil, fmt.Errorf("load failed vfs entries: %w", err)
+	}
+	failed := make(map[int64]bool, len(failedIDs))
+	for _, id := range failedIDs {
+		failed[id] = true
+	}
+	return treeOf(slices.DeleteFunc(masters, func(m masterFile) bool { return failed[m.FileID] })), nil
 }
 
-// treeOf folds planned masters into folders by name, sorted as BuildTree sorts
-// them; orphaned sidecars stay out, as they stay out of the review.
+// treeOf folds planned masters into folders by name (NFC, as persist names
+// them), sorted as BuildTree sorts them; orphaned sidecars stay out, as they
+// stay out of the review.
 func treeOf(masters []masterFile) []Node {
 	type folder struct {
 		node Node
@@ -158,10 +174,11 @@ func treeOf(masters []masterFile) []Node {
 		}
 		at := root
 		for _, seg := range dir {
-			next := at.kids[seg.name]
+			name := wspath.ToLibrary(seg.name)
+			next := at.kids[name]
 			if next == nil {
-				next = &folder{node: Node{Name: seg.name, Level: seg.level}, kids: map[string]*folder{}}
-				at.kids[seg.name] = next
+				next = &folder{node: Node{Name: name, Level: seg.level}, kids: map[string]*folder{}}
+				at.kids[name] = next
 			}
 			next.node.FileCount++
 			at = next
@@ -181,28 +198,39 @@ func treeOf(masters []masterFile) []Node {
 }
 
 // LibraryPhotos is up to n photos already copied into the library, one per
-// folder, newest folders first by name ("2024/08_August/…" sorts by date), as
-// library-relative paths: a front end's glimpse of what the library holds.
+// folder, as library-relative paths: a front end's glimpse of what the library
+// holds. Year folders come first, newest first by name ("2024/08_August/…"
+// sorts by date), then the undated top folders (Unsorted, copy as is).
 func LibraryPhotos(ctx context.Context, database *db.DB, n int) ([]string, error) {
-	var paths []string
-	if err := database.SQL.SelectContext(ctx, &paths, `
+	if n <= 0 {
+		return nil, nil
+	}
+	// a top folder named by four digits is a year: SendToFolder refuses one
+	// for copy as is
+	rows, err := database.SQL.QueryContext(ctx, `
 		SELECT vfe.target_path FROM virtual_fs_entries vfe
 		JOIN file_registry fr ON fr.id = vfe.file_id
 		WHERE fr.placed = 1 AND fr.media_type = ?
-		ORDER BY vfe.target_path DESC`, classifier.MediaTypeImage); err != nil {
+		ORDER BY vfe.target_path GLOB '[0-9][0-9][0-9][0-9]/*' DESC, vfe.target_path DESC`, classifier.MediaTypeImage)
+	if err != nil {
 		return nil, fmt.Errorf("load library photos: %w", err)
 	}
+	defer rows.Close()
 	out, seen := []string{}, map[string]bool{}
-	for _, p := range paths {
+	for len(out) < n && rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, fmt.Errorf("load library photos: %w", err)
+		}
 		// target paths are "/"-separated on every OS
 		dir := p[:max(strings.LastIndex(p, "/"), 0)]
-		if seen[dir] {
-			continue
+		if !seen[dir] {
+			seen[dir] = true
+			out = append(out, p)
 		}
-		seen[dir] = true
-		if out = append(out, p); len(out) == n {
-			break
-		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("load library photos: %w", err)
 	}
 	return out, nil
 }
