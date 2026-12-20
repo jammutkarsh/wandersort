@@ -5,6 +5,7 @@ package vfs
 import (
 	"context"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/jmoiron/sqlx"
 
+	"github.com/jammutkarsh/wandersort/pkg/classifier"
 	"github.com/jammutkarsh/wandersort/pkg/config"
 	"github.com/jammutkarsh/wandersort/pkg/db"
 	"github.com/jammutkarsh/wandersort/pkg/human"
@@ -73,7 +75,7 @@ func Propose(ctx context.Context, database *db.DB, resolver *location.Resolver, 
 func (v *VFS) Run(ctx context.Context) (int, error) {
 	v.log.Info("Building virtual filesystem")
 
-	masters, err := v.loadMasters(ctx)
+	masters, err := v.plan(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -87,25 +89,6 @@ func (v *VFS) Run(ctx context.Context) (int, error) {
 		})
 	}
 
-	cfg := v.cfg
-	if cfg.Placed, err = placedPaths(ctx, v.db.SQL); err != nil {
-		return 0, err
-	}
-	var tree []folderRow
-	if err := v.db.SQL.SelectContext(ctx, &tree, placedFoldersCTE+`
-		SELECT id, COALESCE(parent_id, 0) AS parent_id, name, level, bounds FROM folder_nodes
-		WHERE id IN (SELECT id FROM placed_folders)`); err != nil {
-		return 0, fmt.Errorf("load placed folders: %w", err)
-	}
-	cfg.placedTree = newPlacedTree(tree)
-	if cfg.placedTimes, err = v.placedTimes(ctx); err != nil {
-		return 0, err
-	}
-
-	if err := Plan(ctx, masters, cfg, v.resolver, v.log); err != nil {
-		return 0, err
-	}
-
 	count, err := v.persist(ctx, masters)
 	if err != nil {
 		return count, err
@@ -113,6 +96,132 @@ func (v *VFS) Run(ctx context.Context) (int, error) {
 
 	v.log.Info("Virtual filesystem proposed", "entries", count)
 	return count, nil
+}
+
+// plan loads and plans every master; it writes nothing.
+func (v *VFS) plan(ctx context.Context) ([]masterFile, error) {
+	masters, err := v.loadMasters(ctx)
+	if err != nil || len(masters) == 0 {
+		return masters, err
+	}
+
+	cfg := v.cfg
+	if cfg.Placed, err = placedPaths(ctx, v.db.SQL); err != nil {
+		return nil, err
+	}
+	var tree []folderRow
+	if err := v.db.SQL.SelectContext(ctx, &tree, placedFoldersCTE+`
+		SELECT id, COALESCE(parent_id, 0) AS parent_id, name, level, bounds FROM folder_nodes
+		WHERE id IN (SELECT id FROM placed_folders)`); err != nil {
+		return nil, fmt.Errorf("load placed folders: %w", err)
+	}
+	cfg.placedTree = newPlacedTree(tree)
+	if cfg.placedTimes, err = v.placedTimes(ctx); err != nil {
+		return nil, err
+	}
+
+	if err := Plan(ctx, masters, cfg, v.resolver, v.log); err != nil {
+		return nil, err
+	}
+	return masters, nil
+}
+
+// PreviewTree is the tree Propose would make from appCfg, never written. rules
+// are appCfg's folder rules, resolved. Folders carry no IDs.
+func PreviewTree(ctx context.Context, database *db.DB, resolver *location.Resolver, appCfg *config.Configuration, rules []config.FolderRule) ([]Node, error) {
+	if err := checkFolderRules(appCfg.Settings); err != nil {
+		return nil, err
+	}
+	planCfg := *appCfg
+	planCfg.FolderRules = rules
+	cfg := ConfigFor(&planCfg)
+	cfg.Anchors = resolver.BuildAnchors(ctx, appCfg.SavedPlaces())
+	masters, err := New(database, resolver, logger.NewNoopLogger(), cfg).plan(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var failedIDs []int64
+	if err := database.SQL.SelectContext(ctx, &failedIDs, `
+		SELECT file_id FROM virtual_fs_entries WHERE NOT `+db.PendingTransfer("file_id")); err != nil {
+		return nil, fmt.Errorf("load failed vfs entries: %w", err)
+	}
+	failed := make(map[int64]bool, len(failedIDs))
+	for _, id := range failedIDs {
+		failed[id] = true
+	}
+	return treeOf(slices.DeleteFunc(masters, func(m masterFile) bool { return failed[m.FileID] })), nil
+}
+
+// treeOf folds masters into folders as BuildTree does, orphans left out.
+func treeOf(masters []masterFile) []Node {
+	type folder struct {
+		node Node
+		kids map[string]*folder
+	}
+	root := &folder{kids: map[string]*folder{}}
+	for i := range masters {
+		dir := masters[i].dir
+		if slices.ContainsFunc(dir, func(s segment) bool { return s.level == LevelOrphan }) {
+			continue
+		}
+		at := root
+		for _, seg := range dir {
+			name := wspath.ToLibrary(seg.name)
+			next := at.kids[name]
+			if next == nil {
+				next = &folder{node: Node{Name: name, Level: seg.level}, kids: map[string]*folder{}}
+				at.kids[name] = next
+			}
+			next.node.FileCount++
+			at = next
+		}
+	}
+	var nodes func(f *folder) []Node
+	nodes = func(f *folder) []Node {
+		out := make([]Node, 0, len(f.kids))
+		for _, name := range slices.Sorted(maps.Keys(f.kids)) {
+			kid := f.kids[name]
+			kid.node.Children = nodes(kid)
+			out = append(out, kid.node)
+		}
+		return out
+	}
+	return nodes(root)
+}
+
+// LibraryPhotos is up to n copied photos, one per folder, as library-relative
+// paths: year folders newest first, then the rest.
+func LibraryPhotos(ctx context.Context, database *db.DB, n int) ([]string, error) {
+	if n <= 0 {
+		return nil, nil
+	}
+	// only year folders are four digits: SendToFolder refuses such a name
+	rows, err := database.SQL.QueryContext(ctx, `
+		SELECT vfe.target_path FROM virtual_fs_entries vfe
+		JOIN file_registry fr ON fr.id = vfe.file_id
+		WHERE fr.placed = 1 AND fr.media_type = ?
+		ORDER BY vfe.target_path GLOB '[0-9][0-9][0-9][0-9]/*' DESC, vfe.target_path DESC`, classifier.MediaTypeImage)
+	if err != nil {
+		return nil, fmt.Errorf("load library photos: %w", err)
+	}
+	defer rows.Close()
+	out, seen := []string{}, map[string]bool{}
+	for len(out) < n && rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, fmt.Errorf("load library photos: %w", err)
+		}
+		// target paths are "/"-separated on every OS
+		dir := p[:max(strings.LastIndex(p, "/"), 0)]
+		if !seen[dir] {
+			seen[dir] = true
+			out = append(out, p)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("load library photos: %w", err)
+	}
+	return out, nil
 }
 
 // IgnoringStrandsDuplicates reports whether ignoring the folders ignored

@@ -259,27 +259,40 @@ func TestExtractor(t *testing.T) {
 				t.Errorf("state = %s, want %s", got, stateFailed)
 			}
 		}},
-		// a file that fails still counts toward progress, so a front end's
-		// bar reaches its total
+		// failed files count toward progress; only a photo read is named
 		{"RunProgressReachesTotalPastAFailedFile", func(t *testing.T) {
 			d := dbtest.New(t)
 			root := t.TempDir()
-			for _, name := range []string{"a.jpg", "b.mov"} {
+			for _, name := range []string{"a.jpg", "b.mov", "c.jpg", "d.mov"} {
 				if err := os.WriteFile(filepath.Join(root, name), []byte("bytes"), 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}
 			dbtest.SeedFile(t, d, 1, root, "a.jpg", 5)
 			dbtest.SeedFile(t, d, 2, root, "b.mov", 3) // changed since the scan: fails
+			dbtest.SeedFile(t, d, 3, root, "c.jpg", 3) // a photo that fails
+			dbtest.SeedFile(t, d, 4, root, "d.mov", 5)
+			if _, err := d.SQL.Exec(`UPDATE file_registry SET media_type = 'VIDEO' WHERE id IN (2, 4)`); err != nil {
+				t.Fatal(err)
+			}
 
 			e := mustNew(t, d, installtest.Exiftool(t), 1)
 			var last, total int
-			e.Progress = func(handled, of int) { last, total = handled, of }
+			var photos []string
+			e.Progress = func(handled, of int, photo string) {
+				last, total = handled, of
+				if photo != "" {
+					photos = append(photos, photo)
+				}
+			}
 			if _, err := e.Run(context.Background()); err != nil {
 				t.Fatalf("Run: %v", err)
 			}
-			if total != 2 || last != total {
-				t.Errorf("progress ended at %d of %d, want 2 of 2", last, total)
+			if total != 4 || last != total {
+				t.Errorf("progress ended at %d of %d, want 4 of 4", last, total)
+			}
+			if want := []string{filepath.Join(root, "a.jpg")}; !slices.Equal(photos, want) {
+				t.Errorf("photos heard = %v, want %v", photos, want)
 			}
 		}},
 		// without exiftool every file would be stored with empty metadata and
