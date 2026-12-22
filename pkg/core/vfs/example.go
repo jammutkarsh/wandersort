@@ -11,8 +11,8 @@ import (
 )
 
 // ExampleHome is the town the examples name for a saved home town as typed or
-// stored ("Pune, Maharashtra, India" is Pune): a stand-in when there is none,
-// so an example is never blank.
+// stored ("<city>, <state>, <country>" is <city>): a stand-in when there is
+// none, so an example is never blank.
 func ExampleHome(home string) string {
 	if city, _, _ := strings.Cut(home, ","); strings.TrimSpace(city) != "" {
 		return strings.TrimSpace(city)
@@ -20,10 +20,9 @@ func ExampleHome(home string) string {
 	return "Indore"
 }
 
-// ExampleSamples is the made-up August every settings example shows, the CLI's
-// wizard and the Mac app's previews alike: two days at home (ExampleHome), a
-// weekend in Goa, and a week in Jaipur that runs into September, all from one
-// camera.
+// ExampleSamples is the made-up August every settings example shows, in any
+// front end: two days at home (ExampleHome), a weekend trip, and a week's trip
+// that runs into September, all from one camera.
 func ExampleSamples(home string) []Sample {
 	home = ExampleHome(home)
 	// a trip to the home town is no trip

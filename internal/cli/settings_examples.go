@@ -27,8 +27,8 @@ func (e *settingsExamples) cfg() vfs.Config {
 // homeTown is what the saved-place examples name (vfs.ExampleHome).
 func (e *settingsExamples) homeTown() string { return vfs.ExampleHome(e.answers().HomeTown) }
 
-// example is the shared example files (vfs.ExampleSamples, which the Mac app's
-// previews show too) laid out by cfg, as folders.
+// example is the example files every front end shares (vfs.ExampleSamples) laid
+// out by cfg, as folders.
 func (e *settingsExamples) example(cfg vfs.Config) string {
 	var dirs []string
 	for _, p := range vfs.PreviewPaths(cfg, vfs.ExampleSamples(e.homeTown())) {

@@ -55,10 +55,10 @@ func CopyAsIs(s *config.Settings, r *wspath.Resolver, dir string) (config.Folder
 	return s.Decide(r, dir, name)
 }
 
-// checkFolderRules refuses a rule whose folder is not a full path
+// CheckFolderRules refuses a rule whose folder is not a full path
 // (Settings.CheckRuleFolders), and a copy-as-is rule whose library folder no
 // front end cleaned: one SendToFolder would not give back as it is.
-func checkFolderRules(s config.Settings) error {
+func CheckFolderRules(s config.Settings) error {
 	if err := s.CheckRuleFolders(); err != nil {
 		return err
 	}

@@ -258,12 +258,20 @@ func TestPreviewExampleOnlyLooks(t *testing.T) {
 		t.Errorf("settings after a preview = %+v, want them as saved: %+v", s.Settings(), saved)
 	}
 
-	_, err = s.PreviewExample(ctx, func(edit *config.Settings) error {
-		edit.FolderRules = []config.FolderRule{{Source: "wallpapers", SendTo: "Walls"}}
-		return nil
-	})
-	if refused := (*config.FolderRuleError)(nil); !errors.As(err, &refused) {
-		t.Errorf("a rule with a relative folder = %v, want a FolderRuleError", err)
+	source := saved.FolderRules[0].Source
+	for _, rule := range []config.FolderRule{
+		{Source: "wallpapers", SendTo: "Walls"},
+		{Source: source, SendTo: "2024"},
+		{Source: source, SendTo: "a/b"},
+		{Source: source, SendTo: "Unsorted"},
+	} {
+		_, err := s.PreviewExample(ctx, func(edit *config.Settings) error {
+			edit.FolderRules = []config.FolderRule{rule}
+			return nil
+		})
+		if refused := (*config.FolderRuleError)(nil); !errors.As(err, &refused) {
+			t.Errorf("rule %+v = %v, want a FolderRuleError", rule, err)
+		}
 	}
 }
 

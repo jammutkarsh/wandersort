@@ -48,7 +48,7 @@ func New(db *db.DB, resolver *location.Resolver, log logger.Logger, cfg Config) 
 // (config.Settings.Resolved), the ones the plan matches files by; the
 // settings are written as given.
 func Propose(ctx context.Context, database *db.DB, resolver *location.Resolver, appCfg *config.Configuration, rules []config.FolderRule, log logger.Logger) (int, error) {
-	if err := checkFolderRules(appCfg.Settings); err != nil {
+	if err := CheckFolderRules(appCfg.Settings); err != nil {
 		return 0, err
 	}
 	// a new proposal has new folder IDs, so old review edits are void
@@ -129,7 +129,7 @@ func (v *VFS) plan(ctx context.Context) ([]masterFile, error) {
 // PreviewTree is the tree Propose would make from appCfg, never written. rules
 // are appCfg's folder rules, resolved. Folders carry no IDs.
 func PreviewTree(ctx context.Context, database *db.DB, resolver *location.Resolver, appCfg *config.Configuration, rules []config.FolderRule) ([]Node, error) {
-	if err := checkFolderRules(appCfg.Settings); err != nil {
+	if err := CheckFolderRules(appCfg.Settings); err != nil {
 		return nil, err
 	}
 	planCfg := *appCfg
