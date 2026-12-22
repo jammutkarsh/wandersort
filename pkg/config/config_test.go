@@ -486,6 +486,7 @@ func TestUnreadableHistoryIsKept(t *testing.T) {
 			if err := os.Chmod(file, 0); err != nil {
 				t.Fatal(err)
 			}
+			t.Cleanup(func() { os.Chmod(file, 0o644) }) // on Windows it is only read-only, which stops the next step's write
 			if _, err := os.ReadFile(file); err == nil {
 				t.Skip("this user can read any file")
 			}
