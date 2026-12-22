@@ -243,10 +243,12 @@ func confirm(ctx context.Context, tx *sqlx.Tx, roots []Node) error {
 		NodeID     int64  `db:"node_id"`
 		TargetPath string `db:"target_path"`
 		SourcePath string `db:"source_path"`
+		VolumeUUID string `db:"volume_uuid"`
 	}
 	if err := tx.SelectContext(ctx, &entries,
-		`SELECT id, node_id, target_path, source_path FROM virtual_fs_entries WHERE `+
-			db.PendingTransfer("file_id")+` ORDER BY id`); err != nil {
+		`SELECT vfe.id, vfe.node_id, vfe.target_path, vfe.source_path, fr.volume_uuid
+			FROM virtual_fs_entries vfe JOIN file_registry fr ON fr.id = vfe.file_id WHERE `+
+			db.PendingTransfer("vfe.file_id")+` ORDER BY vfe.id`); err != nil {
 		return err
 	}
 	// a rescan replaces the proposal set wholesale; if it won the race the
@@ -291,9 +293,8 @@ func confirm(ctx context.Context, tx *sqlx.Tx, roots []Node) error {
 		taken[nameKey(p)] = true
 	}
 	type move struct {
-		id   int64
-		dir  string
-		base string
+		id int64
+		captureFile
 	}
 	groups := map[string][]move{}
 	var keys []string
@@ -313,14 +314,12 @@ func confirm(ctx context.Context, tx *sqlx.Tx, roots []Node) error {
 		if groups[key] == nil {
 			keys = append(keys, key)
 		}
-		groups[key] = append(groups[key], move{e.ID, newDir, path.Base(e.TargetPath)})
+		groups[key] = append(groups[key], move{e.ID, captureFile{newDir + "/" + path.Base(e.TargetPath), e.VolumeUUID}})
 	}
 	for _, key := range keys {
 		members := groups[key]
 		paths := make([]string, len(members))
-		assignSuffix(taken, paths, func(k int) (string, string) {
-			return members[k].dir, members[k].base
-		})
+		assignSuffix(taken, paths, func(k int) captureFile { return members[k].captureFile })
 		for k, mv := range members {
 			if _, err := tx.ExecContext(ctx,
 				`UPDATE virtual_fs_entries SET target_path = ? WHERE id = ?`,

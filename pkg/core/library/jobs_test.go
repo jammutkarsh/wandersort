@@ -3,9 +3,14 @@ package library
 import (
 	"context"
 	"errors"
+	"image"
+	"image/jpeg"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -303,4 +308,111 @@ func TestPreviewSettingsReplansOnlyWhenTheSaveWould(t *testing.T) {
 	if !s.Settings().Equal(saved) || !onDisk.Equal(saved) {
 		t.Error("PreviewSettings changed the library's settings")
 	}
+}
+
+// Two memory cards mounted in turn at one path, each with a photo of one name
+// taken within minutes and its own edit: the plan ends, and every file is
+// copied in whole, each edit beside its own photo. Only the volume the first
+// card's files were read from is made up.
+func TestTwoCardsAtOnePathAreAllCopied(t *testing.T) {
+	ctx := context.Background()
+	exiftool := installtest.Exiftool(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	cfg, err := config.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// no t.Cleanup(Close): if the plan never ends, a cleanup would wait on it
+	s := New(cfg, logger.NewNoopLogger(), nil)
+	mount, err := path.New().RealPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	insert := func(card string) {
+		t.Helper()
+		photo := filepath.Join(mount, "IMG_0001.JPG")
+		if err := os.RemoveAll(photo); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Create(photo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := jpeg.Encode(f, image.NewGray(image.Rect(0, 0, 8, 8)), nil); err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+		taken := map[string]string{"a": "2024:06:03 10:00:00", "b": "2024:06:03 10:02:00"}[card]
+		if out, err := exec.Command(exiftool, "-overwrite_original", "-Model=<device>", "-Artist=card "+card, "-DateTimeOriginal="+taken, photo).CombinedOutput(); err != nil {
+			t.Fatalf("tag the test photo: %v: %s", err, out)
+		}
+		if err := os.WriteFile(filepath.Join(mount, "IMG_0001.AAE"), []byte("edit of card "+card), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deps := workflow.Deps{
+		Exiftool: func(context.Context) (string, error) { return exiftool, nil },
+		Location: noPlaces,
+	}
+	scan := func() {
+		t.Helper()
+		scanned := make(chan error, 1)
+		go func() {
+			_, err := s.Scan(ctx, []string{mount}, false, deps)
+			scanned <- err
+		}()
+		select {
+		case err := <-scanned:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatal("the plan never ends")
+		}
+	}
+	read := func(p string) string {
+		t.Helper()
+		data, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+
+	want := map[string]string{} // each edit → its photo
+	insert("a")
+	want["edit of card a"] = read(filepath.Join(mount, "IMG_0001.JPG"))
+	scan()
+	if _, err := s.DB().SQL.ExecContext(ctx, `UPDATE file_registry SET volume_uuid = 'card-a'`); err != nil {
+		t.Fatal(err)
+	}
+	insert("b")
+	want["edit of card b"] = read(filepath.Join(mount, "IMG_0001.JPG"))
+	scan()
+
+	if _, err := s.Copy(ctx, execute.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{"IMG_0001.JPG": want["edit of card a"], "IMG_0001.AAE": "edit of card a"} {
+		if err := os.WriteFile(filepath.Join(mount, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Copy(ctx, execute.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	photos, err := filepath.Glob(filepath.Join(s.OutputDir(), "2024", "*", "*", "*.JPG"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, photo := range photos {
+		got[read(strings.TrimSuffix(photo, ".JPG")+".AAE")] = read(photo)
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("the library holds %d photos with their edits (%v), want both cards', each with its own", len(got), photos)
+	}
+	s.Close()
 }

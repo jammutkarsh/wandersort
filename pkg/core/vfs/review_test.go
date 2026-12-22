@@ -467,6 +467,48 @@ func TestReviewConfirmKeepsPairSuffix(t *testing.T) {
 	}
 }
 
+// Two cards mounted in turn at one path each hold an IMG_0001.JPG: folders
+// holding them renamed to one name give each photo its own _N, and the second
+// card's RAW keeps its own photo's.
+func TestReviewConfirmPartsPhotosOfOneName(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	fromCard := func(volume, name, mediaType, taken string) int64 {
+		id := h.addFile(t, "card/"+name, mediaType, metaWith(taken, 0, 0, 3024, 4032))
+		if _, err := h.d.SQL.ExecContext(ctx, `UPDATE file_registry SET volume_uuid = ? WHERE id = ?`, volume, id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	want := map[int64]string{
+		fromCard("card-a", "IMG_0001.JPG", classifier.MediaTypeImage, "2024:06:03 14:00:00"): "2024/06_June/Trip/IMG_0001.JPG",
+		fromCard("card-b", "IMG_0001.JPG", classifier.MediaTypeImage, "2024:06:20 14:00:00"): "2024/06_June/Trip/IMG_0001_2.JPG",
+		fromCard("card-b", "IMG_0001.CR3", classifier.MediaTypeRaw, "2024:06:20 14:00:00"):   "2024/06_June/Trip/IMG_0001_2.CR3",
+	}
+	h.build(t, DefaultConfig(), nil)
+	tree, err := BuildTree(ctx, h.d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, day := range leafNodes(tree) {
+		day.Name = "Trip"
+	}
+	finishes(t, "applying the edits", func() {
+		if err := Confirm(ctx, h.d, tree); err != nil {
+			t.Error(err)
+		}
+	})
+	for id, path := range want {
+		var got string
+		if err := h.d.SQL.Get(&got, `SELECT target_path FROM virtual_fs_entries WHERE file_id = ?`, id); err != nil {
+			t.Fatal(err)
+		}
+		if got != path {
+			t.Errorf("file %d: target_path = %q, want %q", id, got, path)
+		}
+	}
+}
+
 // Day folders either side of a year end merge into the earlier month, and
 // Confirm files both days there.
 func TestReviewConfirmMergesAcrossYearEnd(t *testing.T) {

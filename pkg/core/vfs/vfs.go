@@ -290,7 +290,7 @@ func splitLast(p string) (dir, last string) {
 
 // masterColumns is what loadMasters and placedTimes read of a file.
 const masterColumns = `
-	SELECT fr.id, fr.file_dir, fr.file_name, fm.file_hash, fm.file_sha256, fr.media_type, fr.file_extension, fr.file_modified_at,
+	SELECT fr.id, fr.volume_uuid, fr.file_dir, fr.file_name, fm.file_hash, fm.file_sha256, fr.media_type, fr.file_extension, fr.file_modified_at,
 		fm.exif_image_width, fm.exif_image_height, fm.exif_orientation,
 		fm.exif_gps_latitude, fm.exif_gps_longitude,
 		fm.exif_make, fm.exif_model, fm.exif_date_time_original, fm.exif_create_date,
@@ -319,7 +319,7 @@ func (v *VFS) placedTimes(ctx context.Context) ([]time.Time, error) {
 // loadMasters reads every live, unplaced file with its metadata, but those
 // under an ignored folder, and elects one copy per hash. A hash group with a
 // placed member is dropped in SQL: the placed file is that hash's master, so a
-// re-imported card isn't copied again. Ordered by (file_dir, file_name) so
+// re-imported card isn't copied again. Ordered by (file_dir, file_name, volume_uuid) so
 // election, clustering and suffixes are deterministic.
 func (v *VFS) loadMasters(ctx context.Context) ([]masterFile, error) {
 	ignored, args := db.UnderAny("fr.file_dir", v.cfg.Ignored)
@@ -329,7 +329,7 @@ func (v *VFS) loadMasters(ctx context.Context) ([]masterFile, error) {
 			SELECT fm2.file_hash, fm2.file_sha256 FROM file_metadata fm2
 			JOIN file_registry fr2 ON fr2.id = fm2.file_id
 			WHERE fr2.placed = 1)
-		ORDER BY fr.file_dir, fr.file_name`, args...); err != nil {
+		ORDER BY fr.file_dir, fr.file_name, fr.volume_uuid`, args...); err != nil {
 		return nil, fmt.Errorf("query master files: %w", err)
 	}
 	for i := range rows {

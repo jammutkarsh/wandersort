@@ -165,6 +165,7 @@ type masterFile struct {
 	DBCreateDate      *string  `db:"exif_create_date"`
 	DBCreationDate    *string  `db:"exif_creation_date"`
 	DBMediaCreateDate *string  `db:"exif_media_create_date"`
+	VolumeUUID        string   `db:"volume_uuid"`
 	FileDir           string   `db:"file_dir"`
 	FileName          string   `db:"file_name"`
 	FileHash          string   `db:"file_hash"`
@@ -177,9 +178,12 @@ type masterFile struct {
 	orderHash string
 	// pairKey names the capture group this file shares one _N suffix with
 	// (captureDirs, pairLiveVideos); "" = a group of one.
-	pairKey  string
-	device   string
-	location string // resolved city; "" when unknown
+	pairKey string
+	// nameClash: other photos of this file's capture group wanted its names, so
+	// captureDirs parted them
+	nameClash bool
+	device    string
+	location  string // resolved city; "" when unknown
 	// city is the geonames city before a saved place's folder name replaced
 	// it — the anchor-folded cities a saved-place folder's Bounds list
 	city         string
