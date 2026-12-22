@@ -847,6 +847,53 @@ func TestOpenRefusesAMissingRememberedLibrary(t *testing.T) {
 	}
 }
 
+// With the library history unreadable, a library that is there still opens and
+// remembering its scanned folders stops nothing; a missing one is not started
+// afresh, and is refused as missing again once the history can be read.
+func TestUnreadableHistoryStopsNoLibraryThatIsThere(t *testing.T) {
+	ctx := context.Background()
+	s := testSession(t)
+	gone := filepath.Join(t.TempDir(), "on-a-drive")
+	if err := s.Switch(ctx, gone); err != nil {
+		t.Fatal(err)
+	}
+	here := filepath.Join(t.TempDir(), "here")
+	if err := s.Switch(ctx, here); err != nil {
+		t.Fatal(err)
+	}
+	s.RememberSources([]string{here})
+	s.Close()
+	if err := os.RemoveAll(gone); err != nil {
+		t.Fatal(err)
+	}
+	appDir := filepath.Join(os.Getenv("HOME"), ".wandersort")
+	lists := []string{filepath.Join(appDir, "libraries"), filepath.Join(appDir, "sources")}
+	for _, list := range lists {
+		if err := os.Chmod(list, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.ReadFile(lists[0]); err == nil {
+		t.Skip("this user can read any file")
+	}
+
+	if err := s.Open(ctx); err != nil {
+		t.Errorf("Open of a library that is there = %v, want it open", err)
+	}
+	s.RememberSources([]string{gone})
+	if err := s.Switch(ctx, gone); !errors.Is(err, config.ErrHistoryUnreadable) {
+		t.Errorf("Switch to the missing library = %v, want ErrHistoryUnreadable", err)
+	}
+	for _, list := range lists {
+		if err := os.Chmod(list, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Switch(ctx, gone); !errors.Is(err, config.ErrLibraryMissing) {
+		t.Errorf("Switch once the history can be read = %v, want ErrLibraryMissing", err)
+	}
+}
+
 // A plan rewrite reads the settings and the library while it waits or runs,
 // so neither changes under it.
 func TestRewriteRefusesSettingsAndSwitch(t *testing.T) {

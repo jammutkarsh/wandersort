@@ -76,7 +76,9 @@ func NewAt(appDir string) (*Configuration, error) {
 	}
 
 	out := filepath.Join(home, DefaultLibrary)
-	if recent := cfg.readHistory(historyFileName); len(recent) > 0 {
+	// a list that can't be read stops no start: an existing library still
+	// opens, and CheckRemembered refuses to make a new one
+	if recent, err := cfg.readHistory(historyFileName); err == nil && len(recent) > 0 {
 		out = recent[0]
 	}
 	cfg.SetOutput(out)

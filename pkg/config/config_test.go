@@ -186,7 +186,7 @@ func TestRememberNeverRewritesTheHistoryInPlace(t *testing.T) {
 	if string(got) != first+"\n" {
 		t.Errorf("the old history file now reads %q, want it untouched: %q", got, first+"\n")
 	}
-	if h := cfg.readHistory(historyFileName); !slices.Equal(h, []string{second, first}) {
+	if h, err := cfg.readHistory(historyFileName); err != nil || !slices.Equal(h, []string{second, first}) {
 		t.Errorf("history = %v, want [second first]", h)
 	}
 }
@@ -392,8 +392,8 @@ func TestRememberAtOnceLosesNoLibrary(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if got := cfg.readHistory(historyFileName); len(got) != libraries {
-		t.Errorf("history holds %d libraries, want %d: %v", len(got), libraries, got)
+	if got, err := cfg.readHistory(historyFileName); err != nil || len(got) != libraries {
+		t.Errorf("history holds %d libraries, want %d: %v, %v", len(got), libraries, got, err)
 	}
 }
 
@@ -457,5 +457,48 @@ func TestForgetSource(t *testing.T) {
 	}
 	if got, want := cfg.SourceHistory(), []string{dirs[2], dirs[0]}; !slices.Equal(got, want) {
 		t.Errorf("source history = %v, want %v", got, want)
+	}
+}
+
+// A history that can't be read is no empty one: nothing is written over it, and
+// a folder without a library is refused, since it may be a missing one.
+func TestUnreadableHistoryIsKept(t *testing.T) {
+	cfg, err := NewAt(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone := filepath.Join(t.TempDir(), "photos")
+	for _, step := range []struct {
+		name    string
+		file    string
+		history func() error
+	}{
+		{"forget a source", sourceHistoryFileName, func() error { return cfg.ForgetSource(gone) }},
+		{"remember a source", sourceHistoryFileName, func() error { return cfg.RememberSource("/other") }},
+		{"remember a library", historyFileName, func() error { return cfg.Remember("/other") }},
+		{"check a library", historyFileName, func() error { return cfg.CheckRemembered(gone) }},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			file := filepath.Join(cfg.appDir, step.file)
+			if err := os.WriteFile(file, []byte(gone+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(file, 0); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.ReadFile(file); err == nil {
+				t.Skip("this user can read any file")
+			}
+			err := step.history()
+			if !errors.Is(err, ErrHistoryUnreadable) {
+				t.Errorf("error = %v, want ErrHistoryUnreadable", err)
+			}
+			if err := os.Chmod(file, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if data, err := os.ReadFile(file); err != nil || string(data) != gone+"\n" {
+				t.Errorf("history = %q, %v; want it as it was", data, err)
+			}
+		})
 	}
 }
