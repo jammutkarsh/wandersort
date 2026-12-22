@@ -3,6 +3,7 @@ package vfs
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,6 +26,9 @@ func ExampleHome(home string) string {
 // camera.
 func ExampleSamples(home string) []Sample {
 	home = ExampleHome(home)
+	// a trip to the home town is no trip
+	trips := slices.DeleteFunc([]string{"Goa", "Jaipur", "Shimla"}, func(town string) bool { return strings.EqualFold(town, home) })
+	weekend, week := trips[0], trips[1]
 	n := 0
 	at := func(month time.Month, day, hour int, place string, atHome bool) Sample {
 		n++
@@ -35,10 +39,10 @@ func ExampleSamples(home string) []Sample {
 	}
 	return []Sample{
 		at(time.August, 3, 10, home, true), at(time.August, 3, 18, home, true),
-		at(time.August, 10, 9, "Goa", false), at(time.August, 10, 17, "Goa", false), at(time.August, 11, 11, "Goa", false),
+		at(time.August, 10, 9, weekend, false), at(time.August, 10, 17, weekend, false), at(time.August, 11, 11, weekend, false),
 		at(time.August, 17, 12, home, true),
-		at(time.August, 28, 8, "Jaipur", false), at(time.August, 29, 13, "Jaipur", false), at(time.August, 30, 11, "Jaipur", false), at(time.August, 31, 19, "Jaipur", false),
-		at(time.September, 1, 10, "Jaipur", false), at(time.September, 2, 16, "Jaipur", false),
+		at(time.August, 28, 8, week, false), at(time.August, 29, 13, week, false), at(time.August, 30, 11, week, false), at(time.August, 31, 19, week, false),
+		at(time.September, 1, 10, week, false), at(time.September, 2, 16, week, false),
 	}
 }
 
