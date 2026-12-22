@@ -1,0 +1,51 @@
+package vfs
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jammutkarsh/wandersort/pkg/classifier"
+)
+
+// ExampleHome is the town the examples name for a saved home town as typed or
+// stored ("Pune, Maharashtra, India" is Pune): a stand-in when there is none,
+// so an example is never blank.
+func ExampleHome(home string) string {
+	if city, _, _ := strings.Cut(home, ","); strings.TrimSpace(city) != "" {
+		return strings.TrimSpace(city)
+	}
+	return "Indore"
+}
+
+// ExampleSamples is the made-up August every settings example shows, the CLI's
+// wizard and the Mac app's previews alike: two days at home (ExampleHome), a
+// weekend in Goa, and a week in Jaipur that runs into September, all from one
+// camera.
+func ExampleSamples(home string) []Sample {
+	home = ExampleHome(home)
+	n := 0
+	at := func(month time.Month, day, hour int, place string, atHome bool) Sample {
+		n++
+		return Sample{
+			TakenAt: time.Date(2024, month, day, hour, 0, 0, 0, time.UTC), Location: place, AtSavedPlace: atHome,
+			Device: "iPhone 13", Width: 4032, Height: 3024, MediaType: classifier.MediaTypeImage, FileName: fmt.Sprintf("IMG_%d.jpg", 1200+n),
+		}
+	}
+	return []Sample{
+		at(time.August, 3, 10, home, true), at(time.August, 3, 18, home, true),
+		at(time.August, 10, 9, "Goa", false), at(time.August, 10, 17, "Goa", false), at(time.August, 11, 11, "Goa", false),
+		at(time.August, 17, 12, home, true),
+		at(time.August, 28, 8, "Jaipur", false), at(time.August, 29, 13, "Jaipur", false), at(time.August, 30, 11, "Jaipur", false), at(time.August, 31, 19, "Jaipur", false),
+		at(time.September, 1, 10, "Jaipur", false), at(time.September, 2, 16, "Jaipur", false),
+	}
+}
+
+// ExampleTree is the folder tree cfg makes of ExampleSamples(home): what a
+// settings preview shows before a library has files waiting.
+func ExampleTree(cfg Config, home string) []Node {
+	masters := mastersOf(ExampleSamples(home))
+	assignTargetPaths(context.Background(), masters, cfg)
+	return treeOf(masters)
+}

@@ -6,11 +6,12 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
+	"slices"
 	"testing"
 
 	"github.com/jammutkarsh/wandersort/pkg/config"
 	"github.com/jammutkarsh/wandersort/pkg/core/library"
+	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
 	"github.com/jammutkarsh/wandersort/pkg/install"
 	"github.com/jammutkarsh/wandersort/pkg/install/installtest"
 	"github.com/jammutkarsh/wandersort/pkg/location"
@@ -165,11 +166,7 @@ func TestConfig(t *testing.T) {
 
 			fields, _ := rows[3].Edit()
 			group := fields[0]
-			// the collapse example shows all three collapsible levels when off
 			*group.Subs[0].BoolValue = false
-			if ex := group.Subs[0].Example(); !strings.Contains(ex, "iPhone-13") || !strings.Contains(ex, "Portrait") {
-				t.Errorf("collapse-off example must show the collapsible levels, got %q", ex)
-			}
 			// edited but never saved: the next edit starts from the saved settings
 			again, save := rows[3].Edit()
 			if !*again[0].Subs[0].BoolValue {
@@ -286,27 +283,35 @@ func TestConfig(t *testing.T) {
 				t.Errorf("handed-over settings = %+v, want the canonical geonames spelling of home", g)
 			}
 		}},
-		// TestTreeExample covers the wizard's example renderer: sibling paths must
-		// fold their shared prefix into one branch point (the merge-days "no"
-		// example), and the note lands on the last line only.
-		{"TreeExample", func(t *testing.T) {
-			got := treeExample("(note)",
-				"2024/08_August/02/IMG_1.jpg",
-				"2024/08_August/03/IMG_2.jpg")
-			want := "2024\n" +
-				"└─ 08_August\n" +
-				"   ├─ 02\n" +
-				"   │  └─ IMG_1.jpg\n" +
-				"   └─ 03\n" +
-				"      └─ IMG_2.jpg\n" +
-				"\n" +
-				"(note)"
-			if got != want {
-				t.Errorf("treeExample:\n%s\nwant:\n%s", got, want)
-			}
-		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, tt.fn)
+	}
+}
+
+// treeExample folds sibling paths' shared prefix into one branch point and puts the note on the last line only.
+func TestTreeExample(t *testing.T) {
+	got := treeExample("(note)", "2024/08_August/02", "2024/08_August/03/Goa")
+	want := "2024\n" +
+		"└─ 08_August\n" +
+		"   ├─ 02\n" +
+		"   └─ 03\n" +
+		"      └─ Goa\n" +
+		"\n" +
+		"(note)"
+	if got != want {
+		t.Errorf("treeExample:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// previewRules is the question's own levels plus the collapsible ones the answers include, in folder order.
+func TestPreviewRulesOnlyAddsCollapsibleLevels(t *testing.T) {
+	selected := []string{vfs.RuleDevice, vfs.RuleMedia}
+	no, home := false, ""
+	e := newSettingsExamples(func() []string { return selected }, &no, &no, &no, &home)
+	got := e.previewRules(vfs.RuleDate, vfs.RuleLocation)
+	want := []string{vfs.RuleDate, vfs.RuleLocation, vfs.RuleDevice, vfs.RuleMedia}
+	if !slices.Equal(got, want) {
+		t.Errorf("previewRules() = %v, want %v", got, want)
 	}
 }

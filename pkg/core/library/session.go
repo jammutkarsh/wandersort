@@ -453,6 +453,21 @@ func (s *Session) PreviewSettings(ctx context.Context, edit func(*config.Setting
 	return SettingsPreview{Replans: true, Tree: tree}, nil
 }
 
+// PreviewExample is the tree edit's folder settings make of vfs.ExampleSamples,
+// named for the home town: a settings preview before a library has files waiting.
+func (s *Session) PreviewExample(ctx context.Context, edit func(*config.Settings) error) ([]vfs.Node, error) {
+	cfg := s.Configuration()
+	cfg.Settings = copySettings(cfg.Settings)
+	if err := config.WithinBudget(ctx, func() error { return edit(&cfg.Settings) }); err != nil {
+		return nil, err
+	}
+	// refused as the save refuses it, as PreviewSettings does
+	if err := cfg.Settings.CheckRuleFolders(); err != nil {
+		return nil, err
+	}
+	return vfs.ExampleTree(vfs.ConfigFor(cfg), cfg.HomeTown), nil
+}
+
 // Switch makes dir the session's library. A library there opens with its own
 // settings; a new one takes the current ones. New means no settings saved and
 // nothing recorded, not "no database yet", so a library a failed switch left

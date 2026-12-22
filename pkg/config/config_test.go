@@ -434,3 +434,28 @@ func TestCheckRememberedThroughASymlink(t *testing.T) {
 		t.Errorf("CheckRemembered(through a link) = %v, want ErrLibraryMissing", err)
 	}
 }
+
+// Forgetting a scanned folder takes only that one off the list; the rest keep their order.
+func TestForgetSource(t *testing.T) {
+	cfg, err := NewAt(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dirs []string
+	for _, name := range []string{"a", "b", "c"} {
+		dir := filepath.Join(t.TempDir(), name)
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.RememberSource(dir); err != nil {
+			t.Fatal(err)
+		}
+		dirs = append(dirs, dir)
+	}
+	if err := cfg.ForgetSource(dirs[1]); err != nil {
+		t.Fatalf("ForgetSource: %v", err)
+	}
+	if got, want := cfg.SourceHistory(), []string{dirs[2], dirs[0]}; !slices.Equal(got, want) {
+		t.Errorf("source history = %v, want %v", got, want)
+	}
+}

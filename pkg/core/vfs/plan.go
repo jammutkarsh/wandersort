@@ -387,6 +387,17 @@ type Sample struct {
 // PreviewPaths runs assignTargetPaths over made-up files, so a settings example
 // is the real proposal. Paths come back in capture-time order.
 func PreviewPaths(cfg Config, samples []Sample) []string {
+	masters := mastersOf(samples)
+	assignTargetPaths(context.Background(), masters, cfg)
+	paths := make([]string, len(masters))
+	for i := range masters {
+		paths[i] = masters[i].targetPath
+	}
+	return paths
+}
+
+// mastersOf is samples as masters past Plan's first half, ready for assignTargetPaths.
+func mastersOf(samples []Sample) []masterFile {
 	masters := make([]masterFile, len(samples))
 	for i, s := range samples {
 		masters[i] = masterFile{
@@ -400,12 +411,7 @@ func PreviewPaths(cfg Config, samples []Sample) []string {
 			height:       s.Height,
 		}
 	}
-	assignTargetPaths(context.Background(), masters, cfg)
-	paths := make([]string, len(masters))
-	for i := range masters {
-		paths[i] = masters[i].targetPath
-	}
-	return paths
+	return masters
 }
 
 // forEachMaster runs fn over every master on `workers` goroutines (<= 1 runs

@@ -70,6 +70,23 @@ func (cfg *Configuration) RememberSource(dir string) error {
 	return cfg.remember(sourceHistoryFileName, dir)
 }
 
+// ForgetSource takes dir off the scanned-folder history, as a front end's list
+// of folders shows it; its files and any plan made from them stay as they are.
+func (cfg *Configuration) ForgetSource(dir string) error {
+	l, err := lock.AcquireHistory(cfg.appDir)
+	if err != nil {
+		return fmt.Errorf("lock the history: %w", err)
+	}
+	defer l.Unlock()
+	var list []string
+	for _, d := range cfg.readHistoryHeld(sourceHistoryFileName) {
+		if d != dir {
+			list = append(list, d)
+		}
+	}
+	return cfg.writeHistory(sourceHistoryFileName, list)
+}
+
 // present is a history's folders that exist now. Missing ones (an unplugged
 // drive) stay in the file and come back when the folder does.
 func (cfg *Configuration) present(name string) []string {
@@ -150,6 +167,11 @@ func (cfg *Configuration) remember(name, dir string) error {
 	if len(list) > maxHistory {
 		list = list[:maxHistory]
 	}
+	return cfg.writeHistory(name, list)
+}
+
+// writeHistory replaces a history file whole with list; the caller holds the history lock.
+func (cfg *Configuration) writeHistory(name string, list []string) error {
 	path := filepath.Join(cfg.appDir, name)
 	// replaced whole: an emptied history would let a missing library start afresh
 	if err := atomicfile.WriteFile(path, []byte(strings.Join(list, "\n")+"\n"), 0o644); err != nil {
