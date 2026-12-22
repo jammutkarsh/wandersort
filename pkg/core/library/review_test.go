@@ -312,6 +312,9 @@ func TestReadsOpenAnExistingLibraryOnly(t *testing.T) {
 	if _, err := s.CopyPlan(ctx); !errors.Is(err, ErrNotOpen) {
 		t.Errorf("copy plan with no library = %v, want ErrNotOpen", err)
 	}
+	if _, _, err := s.KnownFiles(ctx); !errors.Is(err, ErrNotOpen) {
+		t.Errorf("known files with no library = %v, want ErrNotOpen", err)
+	}
 	if s.LibraryExists() {
 		t.Fatal("reading a copy plan created a library")
 	}
@@ -325,6 +328,13 @@ func TestReadsOpenAnExistingLibraryOnly(t *testing.T) {
 	p, err := s.CopyPlan(ctx)
 	if err != nil || p.Files != 1 {
 		t.Errorf("copy plan of a closed library = %+v, %v; want it opened and 1 file", p, err)
+	}
+	s.Close()
+	if _, err := s.LibrarySize(ctx); !errors.Is(err, ErrNotOpen) || s.DB() != nil {
+		t.Errorf("size of a closed library = %v, want ErrNotOpen and it left closed", err)
+	}
+	if _, _, err := s.KnownFiles(ctx); err != nil {
+		t.Errorf("known files of a closed library: %v", err)
 	}
 	s.Close()
 	if _, err := s.Review(ctx, nil); err != nil {
