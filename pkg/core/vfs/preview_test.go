@@ -70,3 +70,18 @@ func TestExampleShowsTheHomeTownOptionForAnyHome(t *testing.T) {
 		}
 	}
 }
+
+// An example names the town alone, not its state and country, and a stand-in
+// when no home is set.
+func TestExampleHomeIsTheTownAlone(t *testing.T) {
+	for home, want := range map[string]string{
+		"Pune, Maharashtra, India": "Pune",
+		" Pune ":                   "Pune",
+		"  ":                       ExampleHome(""),
+		", India":                  ExampleHome(""),
+	} {
+		if got := ExampleHome(home); got != want || got == "" {
+			t.Errorf("ExampleHome(%q) = %q, want %q", home, got, want)
+		}
+	}
+}

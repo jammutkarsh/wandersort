@@ -236,6 +236,37 @@ func TestSaveSettingsRefusesARuleWithoutAFullPath(t *testing.T) {
 	}
 }
 
+// A preview on example files changes no setting the session holds, and refuses
+// a folder rule a save would refuse.
+func TestPreviewExampleOnlyLooks(t *testing.T) {
+	ctx := context.Background()
+	s := testSession(t)
+	saved := config.DefaultSettings()
+	saved.HomeTown = "Pune"
+	saved.FolderRules = []config.FolderRule{{Source: path.ToSourcePath(t.TempDir())}}
+	s.cfg.Settings = copySettings(saved)
+
+	tree, err := s.PreviewExample(ctx, func(edit *config.Settings) error {
+		edit.Rules, edit.HomeTown, edit.CollapseLevels = []string{vfs.RuleDevice}, "Goa", false
+		edit.FolderRules[0].SendTo = "Walls"
+		return nil
+	})
+	if err != nil || len(tree) != 1 || tree[0].Children[0].Children[0].Level != vfs.RuleDevice {
+		t.Fatalf("PreviewExample = %+v, %v; want the example under the edited layout", tree, err)
+	}
+	if !s.Settings().Equal(saved) {
+		t.Errorf("settings after a preview = %+v, want them as saved: %+v", s.Settings(), saved)
+	}
+
+	_, err = s.PreviewExample(ctx, func(edit *config.Settings) error {
+		edit.FolderRules = []config.FolderRule{{Source: "wallpapers", SendTo: "Walls"}}
+		return nil
+	})
+	if refused := (*config.FolderRuleError)(nil); !errors.As(err, &refused) {
+		t.Errorf("a rule with a relative folder = %v, want a FolderRuleError", err)
+	}
+}
+
 // gatedPlaces is a places func that says when it is asked, then waits for
 // release: a save asked for is then not yet holding the library.
 func gatedPlaces() (places func(context.Context) (*location.Resolver, error), asked <-chan struct{}, release func()) {

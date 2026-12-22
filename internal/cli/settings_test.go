@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jammutkarsh/wandersort/pkg/config"
@@ -355,6 +356,30 @@ func TestWizardExamplesAreThePreview(t *testing.T) {
 				if got, want := f.ex.Collapse(), preview(collapse, layout); got != want {
 					t.Errorf("layout %v, skip %v: the skip folders example is\n%s\nthe preview is\n%s", layout, collapse, got, want)
 				}
+			}
+		}
+	}
+}
+
+// Each extra option changes its own example, and only what it is about.
+func TestEachExtraOptionChangesItsExample(t *testing.T) {
+	a := &app{Session: library.New(&config.Configuration{Settings: config.DefaultSettings()}, logger.NewNoopLogger(), nil)}
+	const home = "Pune"
+	// shows reports whether an example looks as it should with the option on
+	shows := map[string]func(example string) bool{
+		"Skip folders":        func(ex string) bool { return !strings.Contains(ex, "iPhone") },
+		"No home town folder": func(ex string) bool { return !strings.Contains(ex, home) },
+		"One folder per trip": func(ex string) bool { return strings.Contains(ex, "10_11") },
+	}
+	for turnedOff := range shows {
+		f := a.newSettingsForm(context.Background(), func() (*location.Resolver, error) { return nil, install.ErrPending })
+		f.home = home
+		option := fieldByTitle(t, f.fineTuning().Subs, turnedOff)
+		*option.BoolValue = false
+		ex := option.Example()
+		for title, on := range shows {
+			if on(ex) == (title == turnedOff) {
+				t.Errorf("only %q off: its example shows %q on = %v\n%s", turnedOff, title, on(ex), ex)
 			}
 		}
 	}
