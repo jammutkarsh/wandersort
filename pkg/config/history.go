@@ -24,7 +24,8 @@ const (
 	maxHistory = 100
 )
 
-// History is the output folders this machine has opened, newest first.
+// History is the output folders this machine has opened, newest first; none when
+// the list can't be read.
 func (cfg *Configuration) History() []string { return cfg.present(historyFileName) }
 
 // ErrLibraryMissing refuses a library this machine opened before that is no
@@ -32,10 +33,15 @@ func (cfg *Configuration) History() []string { return cfg.present(historyFileNam
 // library there would scatter one collection over two.
 var ErrLibraryMissing = errors.New("this library is missing; plug in its drive, or pick another library")
 
+// ErrHistoryUnreadable is a folder list that is there but can't be read. It is
+// never taken for an empty one, nor written over.
+var ErrHistoryUnreadable = errors.New("can't read the list of folders used before")
+
 // CheckRemembered refuses dir if it is a library this machine opened before
 // and neither its database nor its backup is there. The folder alone proves
 // nothing: an unplugged drive's mount point can stay behind, empty. A folder
-// never opened is free to become one.
+// never opened is free to become one, unless the list can't be read: then dir may
+// be a missing library, and only a folder already holding one is let through.
 func (cfg *Configuration) CheckRemembered(dir string) error {
 	for _, name := range []string{defaultDBFileName, db.BackupFileName} {
 		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
@@ -50,7 +56,11 @@ func (cfg *Configuration) CheckRemembered(dir string) error {
 		}
 		return dir
 	}
-	for _, d := range cfg.readHistory(historyFileName) {
+	libraries, err := cfg.readHistory(historyFileName)
+	if err != nil {
+		return err
+	}
+	for _, d := range libraries {
 		if sameSpelling(d, dir) || sameSpelling(planned(d), planned(dir)) {
 			return fmt.Errorf("%s: %w", path.New().Friendly(dir), ErrLibraryMissing)
 		}
@@ -62,7 +72,8 @@ func (cfg *Configuration) CheckRemembered(dir string) error {
 // is really opened.
 func (cfg *Configuration) Remember(dir string) error { return cfg.remember(historyFileName, dir) }
 
-// SourceHistory is the folders this machine has scanned, newest first.
+// SourceHistory is the folders this machine has scanned, newest first; none when
+// the list can't be read.
 func (cfg *Configuration) SourceHistory() []string { return cfg.present(sourceHistoryFileName) }
 
 // RememberSource puts dir at the front of the scanned-folder history.
@@ -78,8 +89,12 @@ func (cfg *Configuration) ForgetSource(dir string) error {
 		return fmt.Errorf("lock the history: %w", err)
 	}
 	defer l.Unlock()
+	sources, err := cfg.readHistoryHeld(sourceHistoryFileName)
+	if err != nil {
+		return err
+	}
 	var list []string
-	for _, d := range cfg.readHistoryHeld(sourceHistoryFileName) {
+	for _, d := range sources {
 		if d != dir {
 			list = append(list, d)
 		}
@@ -90,8 +105,9 @@ func (cfg *Configuration) ForgetSource(dir string) error {
 // present is a history's folders that exist now. Missing ones (an unplugged
 // drive) stay in the file and come back when the folder does.
 func (cfg *Configuration) present(name string) []string {
+	dirs, _ := cfg.readHistory(name) // a list to pick from; the write that follows reports the error
 	var out []string
-	for _, dir := range cfg.readHistory(name) {
+	for _, dir := range dirs {
 		if st, err := os.Stat(dir); err == nil && st.IsDir() {
 			out = append(out, dir)
 		}
@@ -116,9 +132,9 @@ func sameSpelling(a, b string) bool {
 // It waits for a history being replaced; with no lock to be had (an app
 // folder it can't write), it reads anyway: a history unread would let a
 // missing library start afresh.
-func (cfg *Configuration) readHistory(name string) []string {
+func (cfg *Configuration) readHistory(name string) ([]string, error) {
 	if _, err := os.Stat(filepath.Join(cfg.appDir, name)); errors.Is(err, fs.ErrNotExist) {
-		return nil // a session that only looks around writes nothing, the lock included
+		return nil, nil // a session that only looks around writes nothing, the lock included
 	}
 	if l, err := lock.AcquireHistory(cfg.appDir); err == nil {
 		defer l.Unlock()
@@ -126,11 +142,15 @@ func (cfg *Configuration) readHistory(name string) []string {
 	return cfg.readHistoryHeld(name)
 }
 
-// readHistoryHeld is readHistory for a caller holding the history lock.
-func (cfg *Configuration) readHistoryHeld(name string) []string {
+// readHistoryHeld is readHistory for a caller holding the history lock. Only a
+// file that isn't there is an empty list.
+func (cfg *Configuration) readHistoryHeld(name string) ([]string, error) {
 	data, err := os.ReadFile(filepath.Join(cfg.appDir, name))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("%w: %w", ErrHistoryUnreadable, err)
 	}
 	var out []string
 	seen := map[string]bool{}
@@ -145,7 +165,7 @@ func (cfg *Configuration) readHistoryHeld(name string) []string {
 			break
 		}
 	}
-	return out
+	return out, nil
 }
 
 // remember moves dir to the front of a history file, capped at maxHistory. It
@@ -158,8 +178,12 @@ func (cfg *Configuration) remember(name, dir string) error {
 		return fmt.Errorf("lock the history: %w", err)
 	}
 	defer l.Unlock()
+	remembered, err := cfg.readHistoryHeld(name)
+	if err != nil {
+		return err
+	}
 	list := []string{dir}
-	for _, d := range cfg.readHistoryHeld(name) {
+	for _, d := range remembered {
 		if d != dir {
 			list = append(list, d)
 		}

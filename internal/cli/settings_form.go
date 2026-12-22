@@ -94,7 +94,11 @@ func (a *app) newSettingsForm(ctx context.Context, geonames func() (*location.Re
 		Description: "Tick the folders to make, top to bottom.",
 		Skip:        func() bool { return f.layout != customLayout },
 	}
-	f.ex = newSettingsExamples(f.rules, &f.collapse, &f.mergeDays, &f.dateOnly, &f.home)
+	f.ex = &settingsExamples{answers: func() config.Settings {
+		answered := f.base
+		f.answer(f.home)(&answered)
+		return answered
+	}}
 	f.rulesField.Example = f.ex.Rules
 	return f
 }
@@ -217,6 +221,17 @@ func (f *settingsForm) validateTown(s string) error {
 	return install.CheckTown(f.ctx, s, f.geonames)
 }
 
+// answer is the edit that sets the answers as they are now, home spelled as
+// given, and nothing else.
+func (f *settingsForm) answer(home string) func(*config.Settings) {
+	rules, collapse, dateOnly, mergeDays := f.rules(), f.collapse, f.dateOnly, f.mergeDays
+	return func(s *config.Settings) {
+		s.Rules = slices.Clone(rules)
+		s.CollapseLevels, s.SavedPlacesDateOnly, s.MergeSameLocationDays = collapse, dateOnly, mergeDays
+		s.SetHome(home)
+	}
+}
+
 // save hands the answers to the shell, which sets them, and nothing else,
 // on the settings of the library the form was opened on.
 func (f *settingsForm) save() error {
@@ -225,17 +240,12 @@ func (f *settingsForm) save() error {
 	if err != nil {
 		return err
 	}
-	rules, collapse, dateOnly, mergeDays := f.rules(), f.collapse, f.dateOnly, f.mergeDays
-	edit := func(s *config.Settings) error {
-		s.Rules = slices.Clone(rules)
-		s.CollapseLevels, s.SavedPlacesDateOnly, s.MergeSameLocationDays = collapse, dateOnly, mergeDays
-		s.SetHome(home)
-		return nil
-	}
+	answer := f.answer(home)
+	edit := func(s *config.Settings) error { answer(s); return nil }
 	// shown while it saves: the library's settings now with the answers
 	// set, as the save will make them (a rule saved since included)
 	shown := f.a.Settings()
-	_ = edit(&shown)
+	answer(&shown)
 	f.a.settingsToSave, f.a.saveEdit, f.a.saveDir = &shown, edit, f.dir
 	return nil
 }

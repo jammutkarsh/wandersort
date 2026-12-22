@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jammutkarsh/wandersort/pkg/config"
@@ -304,14 +305,82 @@ func TestTreeExample(t *testing.T) {
 	}
 }
 
-// previewRules is the question's own levels plus the collapsible ones the answers include, in folder order.
-func TestPreviewRulesOnlyAddsCollapsibleLevels(t *testing.T) {
-	selected := []string{vfs.RuleDevice, vfs.RuleMedia}
-	no, home := false, ""
-	e := newSettingsExamples(func() []string { return selected }, &no, &no, &no, &home)
-	got := e.previewRules(vfs.RuleDate, vfs.RuleLocation)
-	want := []string{vfs.RuleDate, vfs.RuleLocation, vfs.RuleDevice, vfs.RuleMedia}
-	if !slices.Equal(got, want) {
-		t.Errorf("previewRules() = %v, want %v", got, want)
+// The wizard's examples are the tree Session.PreviewExample makes of the same
+// settings, whatever was answered before the question shown.
+func TestWizardExamplesAreThePreview(t *testing.T) {
+	a := &app{Session: library.New(&config.Configuration{Settings: config.DefaultSettings()}, logger.NewNoopLogger(), nil)}
+	layouts := append(vfs.Layouts(), []string{vfs.RuleNone}, []string{vfs.RuleLocation, vfs.RuleDevice}, vfs.RuleOrder())
+	for _, layout := range layouts {
+		for n := range 8 {
+			collapse, dateOnly, mergeDays := n&1 == 0, n&2 == 0, n&4 == 0
+			f := a.newSettingsForm(context.Background(), func() (*location.Resolver, error) { return nil, install.ErrPending })
+			f.layout = layoutChoice(layout)
+			for _, r := range vfs.RuleOrder() {
+				f.rulesField.Selected[ruleNames[r]] = slices.Contains(layout, r)
+			}
+			f.collapse, f.dateOnly, f.mergeDays, f.home = collapse, dateOnly, mergeDays, "Pune, Maharashtra, India"
+
+			// preview is PreviewExample of the answers, drawn as the wizard draws one
+			preview := func(collapse bool, layout []string) string {
+				tree, err := a.PreviewExample(context.Background(), func(s *config.Settings) error {
+					s.Rules, s.HomeTown = layout, f.home
+					s.CollapseLevels, s.SavedPlacesDateOnly, s.MergeSameLocationDays = collapse, dateOnly, mergeDays
+					return nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var dirs []string
+				var walk func(nodes []vfs.Node, dir string)
+				walk = func(nodes []vfs.Node, dir string) {
+					for _, node := range nodes {
+						dirs = append(dirs, dir+node.Name)
+						walk(node.Children, dir+node.Name+"/")
+					}
+				}
+				walk(tree, "")
+				return treeExample("", dirs...)
+			}
+			for _, question := range []struct{ name, got, want string }{
+				// skipping is off so a level every photo shares still shows
+				{"layout", f.ex.Rules(), preview(false, layout)},
+				{"no home town folder", f.ex.DateOnly(), preview(collapse, layout)},
+				{"one folder per trip", f.ex.MergeDays(), preview(collapse, layout)},
+			} {
+				if question.got != question.want {
+					t.Errorf("layout %v, skip %v, date only %v, merge %v: the %s example is\n%s\nthe preview is\n%s",
+						layout, collapse, dateOnly, mergeDays, question.name, question.got, question.want)
+				}
+			}
+			if slices.ContainsFunc(collapsible, func(r string) bool { return slices.Contains(layout, r) }) {
+				if got, want := f.ex.Collapse(), preview(collapse, layout); got != want {
+					t.Errorf("layout %v, skip %v: the skip folders example is\n%s\nthe preview is\n%s", layout, collapse, got, want)
+				}
+			}
+		}
+	}
+}
+
+// Each extra option changes its own example, and only what it is about.
+func TestEachExtraOptionChangesItsExample(t *testing.T) {
+	a := &app{Session: library.New(&config.Configuration{Settings: config.DefaultSettings()}, logger.NewNoopLogger(), nil)}
+	const home = "Pune"
+	// shows reports whether an example looks as it should with the option on
+	shows := map[string]func(example string) bool{
+		"Skip folders":        func(ex string) bool { return !strings.Contains(ex, "iPhone") },
+		"No home town folder": func(ex string) bool { return !strings.Contains(ex, home) },
+		"One folder per trip": func(ex string) bool { return strings.Contains(ex, "10_11") },
+	}
+	for turnedOff := range shows {
+		f := a.newSettingsForm(context.Background(), func() (*location.Resolver, error) { return nil, install.ErrPending })
+		f.home = home
+		option := fieldByTitle(t, f.fineTuning().Subs, turnedOff)
+		*option.BoolValue = false
+		ex := option.Example()
+		for title, on := range shows {
+			if on(ex) == (title == turnedOff) {
+				t.Errorf("only %q off: its example shows %q on = %v\n%s", turnedOff, title, on(ex), ex)
+			}
+		}
 	}
 }

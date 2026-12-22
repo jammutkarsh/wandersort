@@ -461,8 +461,8 @@ func (s *Session) PreviewExample(ctx context.Context, edit func(*config.Settings
 	if err := config.WithinBudget(ctx, func() error { return edit(&cfg.Settings) }); err != nil {
 		return nil, err
 	}
-	// refused as the save refuses it, as PreviewSettings does
-	if err := cfg.Settings.CheckRuleFolders(); err != nil {
+	// refused as the save refuses it
+	if err := vfs.CheckFolderRules(cfg.Settings); err != nil {
 		return nil, err
 	}
 	return vfs.ExampleTree(vfs.ConfigFor(cfg), cfg.HomeTown), nil

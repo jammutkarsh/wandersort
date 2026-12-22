@@ -5,43 +5,30 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jammutkarsh/wandersort/pkg/config"
 	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
 	"github.com/jammutkarsh/wandersort/pkg/tui"
 )
 
 // settingsExamples renders the wizard's live tree previews and their paired description text.
 type settingsExamples struct {
-	rules     func() []string // the folder levels the answers so far stand for
-	collapse  *bool
-	mergeDays *bool
-	dateOnly  *bool
-	home      *string
+	answers func() config.Settings // the settings the answers so far make
 }
 
-func newSettingsExamples(rules func() []string, collapse, mergeDays, dateOnly *bool, home *string) *settingsExamples {
-	return &settingsExamples{rules, collapse, mergeDays, dateOnly, home}
-}
+// collapsible is the levels the "Skip folders" question can leave out.
+var collapsible = []string{vfs.RuleDevice, vfs.RuleOrientation, vfs.RuleMedia}
 
-// has reports whether the answers so far include folder level rule.
-func (e *settingsExamples) has(rule string) bool { return slices.Contains(e.rules(), rule) }
-
-// previewRules is lead plus the ticked collapsible levels, so each example
-// shows its own question.
-func (e *settingsExamples) previewRules(lead ...string) []string {
-	rules := append([]string{}, lead...)
-	for _, r := range []string{vfs.RuleDevice, vfs.RuleOrientation, vfs.RuleMedia} {
-		if e.has(r) {
-			rules = append(rules, r)
-		}
-	}
-	return rules
+// cfg is the layout every example starts from: all answers so far, as
+// Session.PreviewExample would lay them out.
+func (e *settingsExamples) cfg() vfs.Config {
+	return vfs.ConfigFor(&config.Configuration{Settings: e.answers()})
 }
 
 // homeTown is what the saved-place examples name (vfs.ExampleHome).
-func (e *settingsExamples) homeTown() string { return vfs.ExampleHome(*e.home) }
+func (e *settingsExamples) homeTown() string { return vfs.ExampleHome(e.answers().HomeTown) }
 
-// example is the shared example files (vfs.ExampleSamples, which the Mac app's
-// previews show too) laid out by cfg, as folders.
+// example is the example files every front end shares (vfs.ExampleSamples) laid
+// out by cfg, as folders.
 func (e *settingsExamples) example(cfg vfs.Config) string {
 	var dirs []string
 	for _, p := range vfs.PreviewPaths(cfg, vfs.ExampleSamples(e.homeTown())) {
@@ -49,54 +36,39 @@ func (e *settingsExamples) example(cfg vfs.Config) string {
 			dirs = append(dirs, dir)
 		}
 	}
+	slices.Sort(dirs) // by name, as Organise and Session.PreviewExample list folders
 	return treeExample("", dirs...)
 }
 
-// Rules is the Rules field's own example.
+// Rules is the layout question's example. Every level shows, even one the
+// answers leave out for holding every file, or picking it would change nothing.
 func (e *settingsExamples) Rules() string {
-	cfg := vfs.DefaultConfig()
-	cfg.Rules = e.rules()
-	cfg.CollapseLevels = false // always show every level, to demonstrate the order itself
+	cfg := e.cfg()
+	cfg.CollapseLevels = false
 	return e.example(cfg)
 }
 
-// collapsibleSelected is the camera, orientation and photo/video levels the
-// answers so far include, in folder order.
-func (e *settingsExamples) collapsibleSelected() []string {
-	var levels []string
-	for _, r := range []string{vfs.RuleDevice, vfs.RuleOrientation, vfs.RuleMedia} {
-		if e.has(r) {
-			levels = append(levels, r)
-		}
-	}
-	return levels
+// borrows reports whether the layout has no level the "Skip folders" question
+// is about, so its example adds them all.
+func (e *settingsExamples) borrows() bool {
+	return !slices.ContainsFunc(e.cfg().Rules, func(r string) bool { return slices.Contains(collapsible, r) })
 }
 
-// Collapse shows the example files, all from one camera, with the question's
-// answer applied: on, they sit straight in their day; off, the camera,
-// orientation and photo/video folders are made anyway. A layout with none of
-// those levels borrows all three.
+// Collapse shows the example files, all from one camera: on, they sit straight
+// in their day; off, the camera, orientation and photo/video folders are made
+// anyway.
 func (e *settingsExamples) Collapse() string {
-	cfg := vfs.DefaultConfig()
-	levels := e.collapsibleSelected()
-	if len(levels) == 0 {
-		levels = []string{vfs.RuleDevice, vfs.RuleOrientation, vfs.RuleMedia}
+	cfg := e.cfg()
+	if e.borrows() {
+		cfg.Rules = slices.Concat(cfg.Rules, collapsible)
 	}
-	cfg.Rules = nil
-	for _, r := range []string{vfs.RuleDate, vfs.RuleLocation} {
-		if e.has(r) {
-			cfg.Rules = append(cfg.Rules, r)
-		}
-	}
-	cfg.Rules = append(cfg.Rules, levels...)
-	cfg.CollapseLevels = *e.collapse
 	return e.example(cfg)
 }
 
 // CollapseDescribe says what the question does; the answer does not change it.
 func (e *settingsExamples) CollapseDescribe() string {
 	d := "Leaves out a camera, portrait/landscape or photo/video folder that would hold every file in the library."
-	if len(e.collapsibleSelected()) == 0 {
+	if e.borrows() {
 		d += " Your layout has none of these folders yet, so the example borrows them."
 	}
 	return d
@@ -108,26 +80,14 @@ func (e *settingsExamples) DateOnlyDescribe() string {
 		e.homeTown() + " folder, like any trip."
 }
 
-func (e *settingsExamples) DateOnly() string {
-	cfg := vfs.DefaultConfig()
-	cfg.Rules = e.previewRules(vfs.RuleDate, vfs.RuleLocation)
-	cfg.CollapseLevels = *e.collapse
-	cfg.SavedPlacesDateOnly = *e.dateOnly
-	return e.example(cfg)
-}
+func (e *settingsExamples) DateOnly() string { return e.example(e.cfg()) }
 
 // MergeDaysDescribe says what the question does; the answer does not change it.
 func (e *settingsExamples) MergeDaysDescribe() string {
 	return "Days in a row in one place share one folder. You can merge more folders in Organise."
 }
 
-func (e *settingsExamples) MergeDays() string {
-	cfg := vfs.DefaultConfig()
-	cfg.Rules = e.previewRules(vfs.RuleDate, vfs.RuleLocation)
-	cfg.CollapseLevels = *e.collapse
-	cfg.MergeSameLocationDays = *e.mergeDays
-	return e.example(cfg)
-}
+func (e *settingsExamples) MergeDays() string { return e.example(e.cfg()) }
 
 // treeExample renders slash paths as the same guided tree the review screen
 // draws, shared prefixes folded together

@@ -23,6 +23,7 @@ var explanations = []struct {
 	{lock.ErrHeld, "WanderSort is already open on this library. Close the other window first."},
 	{syscall.ENOSPC, "The drive is full. Free some space, then try again."},
 	{syscall.EROFS, "That drive is read-only. Pick a different folder or drive."},
+	{config.ErrHistoryUnreadable, "WanderSort can't read its own list of the folders you used before, so it stopped rather than guess. Make the files libraries and sources in its app folder (.wandersort) readable, then try again."},
 	{fs.ErrPermission, "WanderSort isn't allowed to use that folder. Check the folder's permissions, then try again."},
 	{fs.ErrNotExist, "That folder or file isn't there. If it is on a drive, check the drive is plugged in."},
 	{syscall.EIO, "The drive stopped answering. Check its cable, then try again."},

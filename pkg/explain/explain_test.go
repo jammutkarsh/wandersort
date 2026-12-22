@@ -8,6 +8,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/jammutkarsh/wandersort/pkg/config"
 	"github.com/jammutkarsh/wandersort/pkg/db"
 )
 
@@ -19,8 +20,10 @@ func TestError(t *testing.T) {
 		err  error
 		want string
 	}{
-		{"permission, wrapped", fmt.Errorf("scan: %w", denied), explanations[4].sentence},
-		{"missing path", missing, explanations[5].sentence},
+		{"permission, wrapped", fmt.Errorf("scan: %w", denied), explanations[5].sentence},
+		// the folder asked for is fine: it is the app's own list that is locked
+		{"unreadable history", fmt.Errorf("%w: %w", config.ErrHistoryUnreadable, denied), explanations[4].sentence},
+		{"missing path", missing, explanations[6].sentence},
 		{"full drive", fmt.Errorf("copy: %w", syscall.ENOSPC), explanations[2].sentence},
 		{
 			"old hashes, wrapped", fmt.Errorf("app db: %w", db.ErrOldHashes),

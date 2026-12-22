@@ -236,6 +236,45 @@ func TestSaveSettingsRefusesARuleWithoutAFullPath(t *testing.T) {
 	}
 }
 
+// A preview on example files changes no setting the session holds, and refuses
+// a folder rule a save would refuse.
+func TestPreviewExampleOnlyLooks(t *testing.T) {
+	ctx := context.Background()
+	s := testSession(t)
+	saved := config.DefaultSettings()
+	saved.HomeTown = "Pune"
+	saved.FolderRules = []config.FolderRule{{Source: path.ToSourcePath(t.TempDir())}}
+	s.cfg.Settings = copySettings(saved)
+
+	tree, err := s.PreviewExample(ctx, func(edit *config.Settings) error {
+		edit.Rules, edit.HomeTown, edit.CollapseLevels = []string{vfs.RuleDevice}, "Goa", false
+		edit.FolderRules[0].SendTo = "Walls"
+		return nil
+	})
+	if err != nil || len(tree) != 1 || tree[0].Children[0].Children[0].Level != vfs.RuleDevice {
+		t.Fatalf("PreviewExample = %+v, %v; want the example under the edited layout", tree, err)
+	}
+	if !s.Settings().Equal(saved) {
+		t.Errorf("settings after a preview = %+v, want them as saved: %+v", s.Settings(), saved)
+	}
+
+	source := saved.FolderRules[0].Source
+	for _, rule := range []config.FolderRule{
+		{Source: "wallpapers", SendTo: "Walls"},
+		{Source: source, SendTo: "2024"},
+		{Source: source, SendTo: "a/b"},
+		{Source: source, SendTo: "Unsorted"},
+	} {
+		_, err := s.PreviewExample(ctx, func(edit *config.Settings) error {
+			edit.FolderRules = []config.FolderRule{rule}
+			return nil
+		})
+		if refused := (*config.FolderRuleError)(nil); !errors.As(err, &refused) {
+			t.Errorf("rule %+v = %v, want a FolderRuleError", rule, err)
+		}
+	}
+}
+
 // gatedPlaces is a places func that says when it is asked, then waits for
 // release: a save asked for is then not yet holding the library.
 func gatedPlaces() (places func(context.Context) (*location.Resolver, error), asked <-chan struct{}, release func()) {
@@ -844,6 +883,53 @@ func TestOpenRefusesAMissingRememberedLibrary(t *testing.T) {
 			}
 			noLibraryStarted("Switch")
 		})
+	}
+}
+
+// With the library history unreadable, a library that is there still opens and
+// remembering its scanned folders stops nothing; a missing one is not started
+// afresh, and is refused as missing again once the history can be read.
+func TestUnreadableHistoryStopsNoLibraryThatIsThere(t *testing.T) {
+	ctx := context.Background()
+	s := testSession(t)
+	gone := filepath.Join(t.TempDir(), "on-a-drive")
+	if err := s.Switch(ctx, gone); err != nil {
+		t.Fatal(err)
+	}
+	here := filepath.Join(t.TempDir(), "here")
+	if err := s.Switch(ctx, here); err != nil {
+		t.Fatal(err)
+	}
+	s.RememberSources([]string{here})
+	s.Close()
+	if err := os.RemoveAll(gone); err != nil {
+		t.Fatal(err)
+	}
+	appDir := filepath.Join(os.Getenv("HOME"), ".wandersort")
+	lists := []string{filepath.Join(appDir, "libraries"), filepath.Join(appDir, "sources")}
+	for _, list := range lists {
+		if err := os.Chmod(list, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.ReadFile(lists[0]); err == nil {
+		t.Skip("this user can read any file")
+	}
+
+	if err := s.Open(ctx); err != nil {
+		t.Errorf("Open of a library that is there = %v, want it open", err)
+	}
+	s.RememberSources([]string{gone})
+	if err := s.Switch(ctx, gone); !errors.Is(err, config.ErrHistoryUnreadable) {
+		t.Errorf("Switch to the missing library = %v, want ErrHistoryUnreadable", err)
+	}
+	for _, list := range lists {
+		if err := os.Chmod(list, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Switch(ctx, gone); !errors.Is(err, config.ErrLibraryMissing) {
+		t.Errorf("Switch once the history can be read = %v, want ErrLibraryMissing", err)
 	}
 }
 

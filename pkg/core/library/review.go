@@ -115,13 +115,11 @@ func (s *Session) Review(ctx context.Context, places func(context.Context) (*loc
 }
 
 // Peek copies a folder's files into its preview copy (see preview.Copy) and
-// returns that copy's folder for a viewer. The files are read from this
-// review's library while it can't be switched; once the plan moved on
-// (another library, a copy) the folder may not exist, so it is ErrStaleReview.
+// returns that copy's folder for a viewer; ErrStaleReview as Files is.
 func (r *Review) Peek(ctx context.Context, node vfs.Node) (string, error) {
 	ctx, cancel := r.s.bound(ctx)
 	defer cancel()
-	files, err := r.nodeFiles(ctx, node)
+	files, err := r.Files(ctx, node)
 	if err != nil {
 		return "", err
 	}
@@ -131,8 +129,13 @@ func (r *Review) Peek(ctx context.Context, node vfs.Node) (string, error) {
 	return preview.Copy(ctx, r.library, files)
 }
 
-// nodeFiles is node's files, read under the library.
-func (r *Review) nodeFiles(ctx context.Context, node vfs.Node) ([]string, error) {
+// Files is every source file planned under node, a folder of this review's
+// tree, as full paths ready to open. They are read while the library can't be
+// switched; once the plan moved on (another library, a scan, a copy) the
+// folder may not exist, so it is ErrStaleReview.
+func (r *Review) Files(ctx context.Context, node vfs.Node) ([]string, error) {
+	ctx, cancel := r.s.bound(ctx)
+	defer cancel()
 	done, err := r.work.StartOnLibrary()
 	if err != nil {
 		return nil, err

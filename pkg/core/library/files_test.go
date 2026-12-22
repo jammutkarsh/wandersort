@@ -1,0 +1,271 @@
+package library
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/jammutkarsh/wandersort/pkg/config"
+	"github.com/jammutkarsh/wandersort/pkg/core/execute"
+	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
+	"github.com/jammutkarsh/wandersort/pkg/core/workflow"
+	"github.com/jammutkarsh/wandersort/pkg/db/dbtest"
+	"github.com/jammutkarsh/wandersort/pkg/install/installtest"
+	"github.com/jammutkarsh/wandersort/pkg/logger"
+	"github.com/jammutkarsh/wandersort/pkg/path"
+)
+
+// Every file the library knows can be opened where KnownFiles says: at its
+// source before a copy, in the library after it, and still once the library
+// folder was moved.
+func TestKnownFilesFollowACopyAndAMove(t *testing.T) {
+	ctx := context.Background()
+	exiftool := installtest.Exiftool(t)
+	s := testSession(t)
+	base, err := path.New().RealPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	day := time.Date(2024, 6, 3, 12, 0, 0, 0, time.UTC)
+	writeSources(t, base, day, "aa/IMG_0001 (1).jpg", "trip/beach.jpg", "trip/hut.jpg")
+	// one photo in two folders: the plan takes the one with the better name
+	twin, planned := filepath.Join(base, "aa", "IMG_0001 (1).jpg"), []string{filepath.Join(base, "trip", "beach.jpg"), filepath.Join(base, "trip", "hut.jpg")}
+	if err := os.WriteFile(twin, []byte("bytes of trip/beach.jpg"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Scan(ctx, []string{base}, false, workflow.Deps{
+		Exiftool: func(context.Context) (string, error) { return exiftool, nil },
+		Location: noPlaces,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.Review(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inReview []string
+	for _, top := range r.Tree() {
+		files, err := r.Files(ctx, top)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inReview = append(inReview, files...)
+	}
+	if slices.Sort(inReview); !slices.Equal(inReview, planned) {
+		t.Errorf("the review's files = %v, want %v", inReview, planned)
+	}
+	dir, before, err := s.KnownFiles(ctx)
+	if err != nil || dir != s.OutputDir() {
+		t.Fatalf("KnownFiles = %q, %v; want those of %q", dir, err, s.OutputDir())
+	}
+	if got := slices.Sorted(maps.Values(before)); !slices.Equal(got, planned) {
+		t.Errorf("before a copy: %v, want the planned %v", got, planned)
+	}
+	if size, err := s.LibrarySize(ctx); err != nil || size != 0 {
+		t.Errorf("size before a copy = %d, %v; want 0", size, err)
+	}
+
+	bytes := map[string]string{} // each content's, read at its source
+	var total int64
+	for content, file := range before {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bytes[content], total = string(b), total+int64(len(b))
+	}
+	if _, err := s.Copy(ctx, execute.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	inLibrary := func(when string, s *Session) {
+		t.Helper()
+		dir, files, err := s.KnownFiles(ctx)
+		if err != nil || dir != s.OutputDir() || len(files) != len(bytes) {
+			t.Fatalf("%s: KnownFiles = %q, %v, %v; want %d files of %q", when, dir, files, err, len(bytes), s.OutputDir())
+		}
+		for content, file := range files {
+			if b, err := os.ReadFile(file); err != nil || string(b) != bytes[content] {
+				t.Errorf("%s: %s holds %q, %v; want %q", when, file, b, err, bytes[content])
+			}
+			if rel, err := filepath.Rel(dir, file); err != nil || !filepath.IsLocal(rel) {
+				t.Errorf("%s: %s isn't in the library", when, file)
+			}
+		}
+		if size, err := s.LibrarySize(ctx); err != nil || size != total {
+			t.Errorf("%s: size = %d, %v; want %d", when, size, err, total)
+		}
+	}
+	inLibrary("after the copy", s)
+
+	s.Close()
+	moved := filepath.Join(t.TempDir(), "another drive")
+	if err := os.Rename(s.OutputDir(), moved); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.SetOutput(moved)
+	again := New(cfg, logger.NewNoopLogger(), nil)
+	t.Cleanup(again.Close)
+	if err := again.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	inLibrary("after the move", again)
+}
+
+// Of the files with one content KnownFiles names the library's copy, else the
+// planned one, else any, and none once the library forgot them all.
+func TestKnownFilesTakesTheBestCopyLeft(t *testing.T) {
+	ctx := context.Background()
+	s := testSession(t)
+	if err := s.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	d := s.DB()
+	dbtest.SeedFile(t, d, 1, "/card", "a.jpg", 1)
+	dbtest.SeedFile(t, d, 2, "/phone", "a.jpg", 1)
+	dbtest.SeedEntry(t, d, 2, "/phone/a.jpg", "2024/a.jpg")
+	dbtest.SeedFile(t, d, 3, "2023", "a.jpg", 1)
+	dbtest.SeedEntry(t, d, 3, "2023/a.jpg", "2023/a.jpg")
+	dbtest.SeedPlaced(t, d, 3)
+	for id := range int64(3) {
+		dbtest.SeedHash(t, d, id+1, "a")
+	}
+	dbtest.SeedFile(t, d, 4, "/card", "unread.jpg", 1)
+
+	for _, want := range []struct {
+		file   string
+		forget int64
+	}{
+		{filepath.Join(s.OutputDir(), "2023", "a.jpg"), 3},
+		{filepath.FromSlash("/phone/a.jpg"), 2},
+		{filepath.FromSlash("/card/a.jpg"), 1},
+		{},
+	} {
+		_, files, err := s.KnownFiles(ctx)
+		if err != nil || files["md5-of-a"] != want.file || len(files) > 1 {
+			t.Errorf("KnownFiles = %v, %v; want only %q", files, err, want.file)
+		}
+		if err := d.Forget(ctx, []int64{want.forget}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// After a switch, KnownFiles names the library it read, and a review of the
+// library left refuses to list files: its folder ids name others there.
+func TestFilesAreOfTheLibraryTheyNameAfterASwitch(t *testing.T) {
+	ctx := context.Background()
+	s, day := reviewSession(t)
+	dbtest.SeedHash(t, s.DB(), 1, "a")
+	r, err := s.Review(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := vfs.Node{ID: day}
+	if files, err := r.Files(ctx, node); err != nil || !slices.Equal(files, []string{filepath.FromSlash("/src/a.jpg")}) {
+		t.Fatalf("files before the switch = %v, %v", files, err)
+	}
+	second := filepath.Join(t.TempDir(), "second")
+	if err := s.Switch(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	if dir, files, err := s.KnownFiles(ctx); err != nil || dir != second || len(files) != 0 {
+		t.Errorf("KnownFiles after the switch = %q, %v, %v; want none, of %q", dir, files, err, second)
+	}
+	if files, err := r.Files(ctx, node); !errors.Is(err, ErrStaleReview) {
+		t.Errorf("files of the review before the switch = %v, %v; want ErrStaleReview", files, err)
+	}
+}
+
+// Each read of the library's files keeps it from being switched meanwhile, is
+// refused while settings are saved, and ends with the session.
+func TestFileReadsHoldTheLibrary(t *testing.T) {
+	ctx := context.Background()
+	for name, read := range map[string]func(*Session, *Review, vfs.Node) error{
+		"Review.Files": func(_ *Session, r *Review, n vfs.Node) error { _, err := r.Files(ctx, n); return err },
+		"KnownFiles":   func(s *Session, _ *Review, _ vfs.Node) error { _, _, err := s.KnownFiles(ctx); return err },
+		"LibrarySize":  func(s *Session, _ *Review, _ vfs.Node) error { _, err := s.LibrarySize(ctx); return err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, day := reviewSession(t)
+			// begin is the read under way, waiting for the one database connection until free
+			begin := func() (result <-chan error, free func()) {
+				t.Helper()
+				r, err := s.Review(ctx, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				conn, err := s.DB().SQL.Conn(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				pool := s.DB().SQL
+				waited := pool.Stats().WaitCount
+				got := make(chan error, 1)
+				go func() { got <- read(s, r, vfs.Node{ID: day}) }()
+				for pool.Stats().WaitCount == waited {
+					time.Sleep(time.Millisecond)
+				}
+				return got, func() { conn.Close() }
+			}
+
+			got, free := begin()
+			held := make(chan struct{})
+			go func() {
+				defer close(held)
+				if release, err := s.Work.HoldLibrary(JobSwitch); err == nil {
+					release()
+				}
+			}()
+			select {
+			case <-held:
+				t.Error("the library could be switched during the read")
+			case <-time.After(50 * time.Millisecond):
+			}
+			free()
+			if err := <-got; err != nil {
+				t.Errorf("read with a switch waiting: %v", err)
+			}
+			<-held
+
+			r, err := s.Review(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			enter, err := s.Work.StartRewrite()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := read(s, r, vfs.Node{ID: day}); !errors.Is(err, ErrReplanning) {
+				t.Errorf("read during a settings save = %v, want ErrReplanning", err)
+			}
+			done, err := enter()
+			if err != nil {
+				t.Fatal(err)
+			}
+			done()
+
+			got, free = begin()
+			shut := make(chan struct{})
+			go func() { s.Shutdown(); close(shut) }()
+			select {
+			case err := <-got:
+				if !errors.Is(err, context.Canceled) {
+					t.Errorf("read as the session shut down = %v, want context.Canceled", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Error("shutdown waited for the read")
+			}
+			free()
+			<-shut
+		})
+	}
+}

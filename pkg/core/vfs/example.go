@@ -3,6 +3,7 @@ package vfs
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -10,8 +11,8 @@ import (
 )
 
 // ExampleHome is the town the examples name for a saved home town as typed or
-// stored ("Pune, Maharashtra, India" is Pune): a stand-in when there is none,
-// so an example is never blank.
+// stored ("<city>, <state>, <country>" is <city>): a stand-in when there is
+// none, so an example is never blank.
 func ExampleHome(home string) string {
 	if city, _, _ := strings.Cut(home, ","); strings.TrimSpace(city) != "" {
 		return strings.TrimSpace(city)
@@ -19,12 +20,14 @@ func ExampleHome(home string) string {
 	return "Indore"
 }
 
-// ExampleSamples is the made-up August every settings example shows, the CLI's
-// wizard and the Mac app's previews alike: two days at home (ExampleHome), a
-// weekend in Goa, and a week in Jaipur that runs into September, all from one
-// camera.
+// ExampleSamples is the made-up August every settings example shows, in any
+// front end: two days at home (ExampleHome), a weekend trip, and a week's trip
+// that runs into September, all from one camera.
 func ExampleSamples(home string) []Sample {
 	home = ExampleHome(home)
+	// a trip to the home town is no trip
+	trips := slices.DeleteFunc([]string{"Goa", "Jaipur", "Shimla"}, func(town string) bool { return strings.EqualFold(town, home) })
+	weekend, week := trips[0], trips[1]
 	n := 0
 	at := func(month time.Month, day, hour int, place string, atHome bool) Sample {
 		n++
@@ -35,10 +38,10 @@ func ExampleSamples(home string) []Sample {
 	}
 	return []Sample{
 		at(time.August, 3, 10, home, true), at(time.August, 3, 18, home, true),
-		at(time.August, 10, 9, "Goa", false), at(time.August, 10, 17, "Goa", false), at(time.August, 11, 11, "Goa", false),
+		at(time.August, 10, 9, weekend, false), at(time.August, 10, 17, weekend, false), at(time.August, 11, 11, weekend, false),
 		at(time.August, 17, 12, home, true),
-		at(time.August, 28, 8, "Jaipur", false), at(time.August, 29, 13, "Jaipur", false), at(time.August, 30, 11, "Jaipur", false), at(time.August, 31, 19, "Jaipur", false),
-		at(time.September, 1, 10, "Jaipur", false), at(time.September, 2, 16, "Jaipur", false),
+		at(time.August, 28, 8, week, false), at(time.August, 29, 13, week, false), at(time.August, 30, 11, week, false), at(time.August, 31, 19, week, false),
+		at(time.September, 1, 10, week, false), at(time.September, 2, 16, week, false),
 	}
 }
 

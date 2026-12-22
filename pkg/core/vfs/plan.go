@@ -361,9 +361,9 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 		for _, j := range members {
 			done[j] = true
 		}
-		assignSuffix(taken, paths, func(k int) (string, string) {
+		assignSuffix(taken, paths, func(k int) captureFile {
 			m := &masters[members[k]]
-			return dirPath(m.dir), path.SanitizeFileName(m.FileName)
+			return captureFile{dirPath(m.dir) + "/" + path.SanitizeFileName(m.FileName), m.VolumeUUID}
 		})
 		for k, j := range members {
 			masters[j].targetPath = paths[k]
@@ -606,40 +606,104 @@ func formatDayRange(lo, hi int) string {
 	return fmt.Sprintf("%02d_%02d", lo, hi)
 }
 
-// assignSuffix fills paths with dir/stem[_N]ext for every member, using the
-// lowest N (1 = no suffix) free for all of them, and marks them taken. Shared
-// by assignTargetPaths and Confirm so both agree on what a collision is.
-func assignSuffix(taken map[string]bool, paths []string, member func(k int) (dir, name string)) {
-	for n := 1; ; n++ {
-		suffix := ""
-		if n > 1 {
-			suffix = fmt.Sprintf("_%d", n)
-		}
-		free := true
-		seen := make(map[string]bool, len(paths))
-		for k := range paths {
-			dir, name := member(k)
-			ext := filepath.Ext(name)
-			paths[k] = dir + "/" + strings.TrimSuffix(name, ext) + suffix + ext
-			key := nameKey(paths[k])
-			if taken[key] || seen[key] {
-				free = false
-				break
+// assignSuffix fills paths with each member's path, _N added before its
+// extension, using the lowest N (1 = no suffix) free for all of them, and marks
+// them taken. Members wanting one path take a suffix per capture. Shared by
+// assignTargetPaths and Confirm so both agree on what a collision is.
+func assignSuffix(taken map[string]bool, paths []string, member func(k int) captureFile) {
+	all := make([]int, len(paths))
+	for k := range all {
+		all[k] = k
+	}
+	for _, capture := range splitCaptures(all, member, byVolume) {
+		// a capture's paths differ from each other, with any suffix, so this
+		// ends once N passes the names taken
+		for n, free := 1, false; !free; n++ {
+			suffix := ""
+			if n > 1 {
+				suffix = fmt.Sprintf("_%d", n)
 			}
-			seen[key] = true
-		}
-		if free {
-			for _, p := range paths {
-				taken[nameKey(p)] = true
+			free = true
+			for _, k := range capture {
+				p := member(k).path
+				ext := filepath.Ext(p)
+				paths[k] = strings.TrimSuffix(p, ext) + suffix + ext
+				if taken[nameKey(paths[k])] {
+					free = false
+					break
+				}
 			}
-			return
+		}
+		for _, k := range capture {
+			taken[nameKey(paths[k])] = true
 		}
 	}
 }
 
+// captureFile is what splitCaptures tells one capture's files from another's by.
+type captureFile struct{ path, volume string }
+
+// upperExt reports whether name's extension is all capitals: one capture's
+// files are named in one style.
+func upperExt(name string) bool {
+	ext := filepath.Ext(name)
+	return ext == strings.ToUpper(ext)
+}
+
+// splitBy is how splitCaptures parts files wanting one path, tried in order.
+type splitBy int
+
+const (
+	byVolume splitBy = iota
+	byExtensionCase
+	byPath // the first file of each path, then the next: always parts them
+)
+
+// splitCaptures parts the files of one capture group until no two in a part
+// want the same path: such files are different captures (two cards mounted in
+// turn at one path, IMG_1.JPG beside IMG_1.jpg). A group with no such files
+// comes back whole, however many volumes it spans.
+func splitCaptures(members []int, file func(i int) captureFile, by splitBy) [][]int {
+	if len(members) == 1 {
+		return [][]int{members}
+	}
+	count := map[string]int{}
+	clash := false
+	parts := map[string][]int{}
+	var order []string
+	for _, i := range members {
+		f := file(i)
+		key := nameKey(f.path)
+		clash = clash || count[key] > 0
+		var part string
+		switch by {
+		case byVolume:
+			part = f.volume
+		case byExtensionCase:
+			part = strconv.FormatBool(upperExt(f.path))
+		case byPath:
+			part = strconv.Itoa(count[key])
+		}
+		count[key]++
+		if parts[part] == nil {
+			order = append(order, part)
+		}
+		parts[part] = append(parts[part], i)
+	}
+	if !clash {
+		return [][]int{members}
+	}
+	var out [][]int
+	for _, part := range order {
+		out = append(out, splitCaptures(parts[part], file, min(by+1, byPath))...)
+	}
+	return out
+}
+
 // pairLiveVideos puts a Live Photo's video in its photo's capture group for
 // the suffix and ordering key only, never the folder (videos stay out of
-// captureDirs). Pairs within liveVideoWindow; closest in time wins.
+// captureDirs). Pairs within liveVideoWindow; closest in time wins, but where
+// photos wanted one name a photo of the video's own volume comes first.
 func pairLiveVideos(masters []masterFile) {
 	photos := map[string][]int{}
 	for i := range masters {
@@ -655,15 +719,23 @@ func pairLiveVideos(masters []masterFile) {
 			continue
 		}
 		var best *masterFile
-		var bestGap time.Duration
+		var bestRank []int
 		for _, j := range photos[captureKey(v.FileDir, v.FileName)] {
 			p := &masters[j]
 			gap := v.takenAt.Sub(p.takenAt).Abs()
 			if gap > liveVideoWindow || (v.device != "" && p.device != "" && v.device != p.device) {
 				continue
 			}
-			if best == nil || cmp.Or(cmp.Compare(gap, bestGap), strings.Compare(p.orderHash, best.orderHash)) < 0 {
-				best, bestGap = p, gap
+			otherVolume, otherCase := 0, 0
+			if p.nameClash && p.VolumeUUID != v.VolumeUUID {
+				otherVolume = 1
+			}
+			if p.nameClash && upperExt(p.FileName) != upperExt(v.FileName) {
+				otherCase = 1
+			}
+			rank := []int{otherVolume, int(gap), otherCase}
+			if best == nil || cmp.Or(slices.Compare(rank, bestRank), strings.Compare(p.orderHash, best.orderHash)) < 0 {
+				best, bestRank = p, rank
 			}
 		}
 		if best == nil {
@@ -744,6 +816,7 @@ func captureDirs(masters []masterFile, skip map[string]bool, cfg Config) map[int
 	}
 
 	grouped := map[int]bool{}
+	captures := map[string]*group{}
 	for key, g := range groups {
 		if len(g.members) < 2 {
 			continue
@@ -780,6 +853,27 @@ func captureDirs(masters []masterFile, skip map[string]bool, cfg Config) map[int
 			continue // can't safely anchor this group — leave members independent
 		}
 
+		parts := splitCaptures(g.members, func(i int) captureFile {
+			return captureFile{path.SanitizeFileName(masters[i].FileName), masters[i].VolumeUUID}
+		}, byVolume)
+		if len(parts) == 1 {
+			captures[key] = g
+			continue
+		}
+		for n, members := range parts {
+			partKey := fmt.Sprintf("%s|%d", key, n)
+			for _, i := range members {
+				masters[i].pairKey, masters[i].nameClash = partKey, true
+			}
+			// sidecars whose own photo is not here follow no other
+			hasPhoto := slices.ContainsFunc(members, func(i int) bool { return masters[i].MediaType != classifier.MediaTypeSidecar })
+			if hasPhoto && len(members) > 1 {
+				captures[partKey] = &group{members}
+			}
+		}
+	}
+
+	for key, g := range captures {
 		// leader: screenshot (Rules don't apply to it), then non-sidecar, then
 		// located over unlocated, then canonical filename, then input order
 		leader, bestScore := g.members[0], -1

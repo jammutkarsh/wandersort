@@ -1,6 +1,7 @@
 package vfs
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -48,6 +49,39 @@ func TestCaseNameKeepsModelNumbersAndShortForms(t *testing.T) {
 	for _, tt := range tests {
 		if got := caseName(tt.in); got != tt.want {
 			t.Errorf("caseName(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
+// Whatever the home town, the example shows what the home-town option does:
+// on, no folder is named after it; off, one is. A trip is never to that town.
+func TestExampleShowsTheHomeTownOptionForAnyHome(t *testing.T) {
+	for _, home := range []string{"", "Pune, Maharashtra, India", "Goa", "goa, India", "Jaipur, Rajasthan, India"} {
+		for _, dateOnly := range []bool{true, false} {
+			cfg := DefaultConfig()
+			cfg.SavedPlacesDateOnly = dateOnly
+			named := false
+			for _, node := range leafNodes(ExampleTree(cfg, home)) {
+				named = named || strings.EqualFold(node.Name, ExampleHome(home))
+			}
+			if named == dateOnly {
+				t.Errorf("home %q, no home town folder %v: a folder named after home = %v", home, dateOnly, named)
+			}
+		}
+	}
+}
+
+// An example names the town alone, not its state and country, and a stand-in
+// when no home is set.
+func TestExampleHomeIsTheTownAlone(t *testing.T) {
+	for home, want := range map[string]string{
+		"Pune, Maharashtra, India": "Pune",
+		" Pune ":                   "Pune",
+		"  ":                       ExampleHome(""),
+		", India":                  ExampleHome(""),
+	} {
+		if got := ExampleHome(home); got != want || got == "" {
+			t.Errorf("ExampleHome(%q) = %q, want %q", home, got, want)
 		}
 	}
 }

@@ -3,6 +3,9 @@ package vfs
 import (
 	"context"
 	"fmt"
+	"maps"
+	"math/rand/v2"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -952,5 +955,119 @@ func TestPlanFilesAnUndatedFileByWallClockFileDate(t *testing.T) {
 	}, DefaultConfig())
 	if want := "2024/01_January/01/a.jpg"; got[0].targetPath != want {
 		t.Errorf("got %q, want %q", got[0].targetPath, want)
+	}
+}
+
+// finishes stops the test run when fn has not returned within a generous wait:
+// work that never ends holds its database, so a cleanup would wait on it.
+func finishes(t *testing.T, what string, fn func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { defer close(done); fn() }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		fmt.Fprintf(os.Stderr, "%s: %s never ends\n", t.Name(), what)
+		os.Exit(1)
+	}
+}
+
+// Photos sharing a folder, name and minute (two cards mounted in turn at one
+// path, IMG_1.JPG beside IMG_1.jpg) are different captures: every file gets a
+// path of its own, a photo's sidecar sits beside it and its Live Photo video
+// has its suffix, never the other photo's. Any reading order or number of
+// workers gives the same plan.
+func TestPlanPartsPhotosOfOneName(t *testing.T) {
+	ctx := context.Background()
+	for seed := range uint64(300) {
+		rng := rand.New(rand.NewPCG(seed, 11))
+		var files []masterFile
+		captureOf := map[string]string{} // content → the photo it belongs to
+		sidecars, videos := rng.IntN(4), rng.IntN(4)
+		for n := range 1 + rng.IntN(3) {
+			for _, volume := range []string{"card-a", "card-b"} {
+				for _, upper := range []bool{true, false} {
+					if rng.IntN(4) == 0 {
+						continue
+					}
+					taken := time.Date(2024, 6, 3+n, 10, 0, rng.IntN(3), 0, time.UTC)
+					if rng.IntN(2) == 0 {
+						taken = taken.Add(time.Duration(rng.IntN(60)) * time.Second)
+					}
+					capture := fmt.Sprintf("%d %s %v", n, volume, upper)
+					add := func(ext, mediaType string) {
+						if !upper {
+							ext = strings.ToLower(ext)
+						}
+						m := masterFile{
+							VolumeUUID: volume, FileDir: "/card/DCIM", FileName: fmt.Sprintf("IMG_%04d%s", n, ext), MediaType: mediaType,
+							FileHash: fmt.Sprintf("%08x %s%s", rng.Uint32(), capture, ext),
+						}
+						m.absPath = m.FileDir + "/" + m.FileName
+						if mediaType == classifier.MediaTypeSidecar {
+							m.ModifiedAt = "2023-01-01T00:00:00Z"
+						} else {
+							m.DBDateTaken = new(taken.Format("2006:01:02 15:04:05"))
+						}
+						captureOf[m.FileHash] = capture
+						files = append(files, m)
+					}
+					add(".JPG", classifier.MediaTypeImage)
+					if rng.IntN(4) < sidecars {
+						add(".AAE", classifier.MediaTypeSidecar)
+					}
+					if rng.IntN(4) < videos {
+						add(".MOV", classifier.MediaTypeVideo)
+					}
+				}
+			}
+		}
+		if len(files) == 0 {
+			continue
+		}
+
+		cfg := DefaultConfig()
+		if rng.IntN(2) == 0 {
+			cfg.Rules = []string{RuleMedia}
+		}
+		plan := func(workers int) map[string]string {
+			ms := slices.Clone(files)
+			cfg := cfg
+			cfg.Workers = workers
+			finishes(t, fmt.Sprintf("seed %d: the plan", seed), func() {
+				if err := Plan(ctx, ms, cfg, nil, logger.NewNoopLogger()); err != nil {
+					t.Error(err)
+				}
+			})
+			return targetsByHash(ms)
+		}
+		got := plan(1)
+
+		at := map[string]string{}
+		photos := map[string]string{}
+		for hash, target := range got {
+			if other, taken := at[nameKey(target)]; taken || target == "" {
+				t.Fatalf("seed %d: %s and %s both planned at %q", seed, hash, other, target)
+			}
+			at[nameKey(target)] = hash
+			if strings.EqualFold(filepath.Ext(target), ".jpg") {
+				photos[captureOf[hash]] = target
+			}
+		}
+		stem := func(p string) string { return strings.TrimSuffix(p, filepath.Ext(p)) }
+		for hash, target := range got {
+			photo := photos[captureOf[hash]]
+			if strings.EqualFold(filepath.Ext(target), ".mov") { // its folder may be Videos
+				photo, target = filepath.Base(photo), filepath.Base(target)
+			}
+			if stem(target) != stem(photo) {
+				t.Fatalf("seed %d: %s planned at %q, its photo at %q", seed, hash, target, photo)
+			}
+		}
+
+		rng.Shuffle(len(files), func(i, j int) { files[i], files[j] = files[j], files[i] })
+		if again := plan(8); !maps.Equal(got, again) {
+			t.Fatalf("seed %d: files read in another order plan as %v, want %v", seed, again, got)
+		}
 	}
 }
