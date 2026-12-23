@@ -836,13 +836,13 @@ func (g *WorkGroup) StartOnLibrary() (done func(), err error) {
 
 // StartRewrite registers work that replaces the library's whole plan: from
 // this call Rewriting is true until the work ends. The work moves Plan on just
-// before it replaces the plan, so one that ends up keeping it stales no review. enter,
-// called where the work runs, registers it with shutdown, waits for the work
-// already on the library, then holds it alone: rewrites run one at a time and
-// nothing else runs beside one. Shutdown waits only for a rewrite that
-// entered, so one never entered can't hang it; both calls refuse once shutdown
-// began (ErrClosing), and StartRewrite refuses while a job runs or holds the
-// library (*BusyError).
+// before it replaces the plan, so work that ends up keeping it stales no
+// review. enter, called where the work runs, registers it with shutdown, waits
+// for the work already on the library, then holds it alone: rewrites run one at
+// a time and nothing else runs beside one. Shutdown waits only for a rewrite
+// that entered, so one never entered can't hang it; both calls refuse once
+// shutdown began (ErrClosing), and StartRewrite refuses while a job runs or
+// holds the library (*BusyError).
 func (g *WorkGroup) StartRewrite() (enter func() (done func(), err error), err error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()

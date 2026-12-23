@@ -415,8 +415,9 @@ func (wf *Workflow) workflowPhases(res *Result, force bool) []workflowPhase {
 	}
 }
 
-// run executes one phase, logging and reporting its start and end. The error names the
-// phase and wraps the cause, so context.Canceled stays visible to errors.Is.
+// run executes one phase, logging and reporting its start and end. The error
+// names the phase and wraps the cause, so context.Canceled stays visible to
+// errors.Is.
 func (wf *Workflow) run(ctx context.Context, phase workflowPhase) (int, error) {
 	report := func(done bool, text string) {
 		if wf.deps.OnStep != nil {
