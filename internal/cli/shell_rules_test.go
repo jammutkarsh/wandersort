@@ -201,14 +201,15 @@ func TestAddTabAsksBeforeEditsStartOver(t *testing.T) {
 	m, yes := answerYes(m)
 	m = settle(t, m, yes)
 	want := []config.FolderRule{{Source: source, SendTo: "walls"}}
-	if v := addTab(m); !slices.Equal(m.a.Settings().FolderRules, want) || edits() != 0 || !strings.Contains(v, "Your Organise edits were for") || !strings.Contains(v, "2023 would sit among the year folders") {
+	// a long path wraps the receipt
+	if v := strings.Join(strings.Fields(addTab(m)), " "); !slices.Equal(m.a.Settings().FolderRules, want) || edits() != 0 || !strings.Contains(v, "Your Organise edits were for") || !strings.Contains(v, "2023 would sit among the year folders") {
 		t.Fatalf("confirmed: rules %+v, %d edits; want %+v saved, the edits gone and the receipt saying so and why 2023 wasn't saved:\n%s", m.a.Settings().FolderRules, edits(), want, v)
 	}
 
 	seedDraft(t, m.a.OutputDir(), vfs.Edit{Seq: 1, Op: vfs.OpDelete})
 	skip, _ := folder(t, "skip")
 	m = settle(t, m, func() tea.Msg { return tui.FolderRuleMsg{Dirs: []string{skip}, Mode: tui.ModeIgnore} })
-	if v := addTab(m); len(m.a.Settings().FolderRules) != 2 || edits() != 1 || strings.Contains(v, "Your Organise edits") {
+	if v := strings.Join(strings.Fields(addTab(m)), " "); len(m.a.Settings().FolderRules) != 2 || edits() != 1 || strings.Contains(v, "Your Organise edits") {
 		t.Errorf("ignoring: rules %+v, %d edits; want it saved without a question:\n%s", m.a.Settings().FolderRules, edits(), v)
 	}
 }
