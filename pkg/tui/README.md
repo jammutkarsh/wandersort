@@ -50,4 +50,4 @@ Spacing: `Gutter` (2 cells) each side of the terminal. The shell sizes screens t
 
 ## Data flow
 
-The logger is the bus (`pkg/logger/stream.go`); the pipeline never imports `tui`. `UserKey` = milestone (everywhere), `StreamKey` = per-item line (TUI and file log), `PhaseKey`/`EventKey`/`ElapsedKey` = stage routing. The copy screen takes `execute.Options.OnStep`/`OnProgress` callbacks instead. Plain mode (`--plain`, `--json`, non-TTY stderr) prints milestones as sentences, one per stage, and keeps the `warn` tag for warnings.
+The pipeline never imports `tui`. A screen draws a run from its typed callbacks: `workflow.Deps.OnStep`/`OnProgress` for a scan, `execute.Options.OnStep`/`OnProgress` for a copy. The logger brings a screen warnings and errors only (`pkg/logger/stream.go`, `LogEventMsg`); one logged with `UserKey` is shown as it stands, the rest are counted. Plain mode (`--plain`, `--json`, non-TTY stderr) prints milestones as sentences, one per stage, and keeps the `warn` tag for warnings.

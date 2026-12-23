@@ -66,9 +66,6 @@ func (l *SlogAdapter) Error(msg string, attrs ...any) {
 // console; untagged Info/Debug lines go to the file log only.
 const UserKey = "userFacing"
 
-// consoleHiddenKeys are TUI-only routing attrs the plain console hides.
-var consoleHiddenKeys = []string{PhaseKey, EventKey, ElapsedKey}
-
 // PrettyHandler renders records as human-readable, coloured console lines. It
 // surfaces only user-facing lines (see UserKey) and warnings/errors.
 type PrettyHandler struct {
@@ -102,8 +99,6 @@ func (h *PrettyHandler) Handle(_ context.Context, r slog.Record) error {
 		switch a.Key {
 		case UserKey:
 			userFacing, _ = a.Value.Any().(bool)
-		case StreamKey:
-			// TUI-feed only: never promoted, never shown as a stray stream=true
 		default:
 			attrs[a.Key] = a.Value.Any()
 		}
@@ -111,19 +106,11 @@ func (h *PrettyHandler) Handle(_ context.Context, r slog.Record) error {
 	})
 
 	// in debug mode show everything; otherwise developer detail stays in the
-	// file log and the routing/correlation attrs stay off the line
+	// file log
 	verbose := h.minLevel <= slog.LevelDebug
 	if !verbose {
 		if !userFacing && r.Level < slog.LevelWarn {
 			return nil
-		}
-		// a phase's done line says what its start line would; plain output
-		// keeps one line per stage
-		if r.Level < slog.LevelWarn && attrs[EventKey] == "start" {
-			return nil
-		}
-		for _, k := range consoleHiddenKeys {
-			delete(attrs, k)
 		}
 		// a milestone is a sentence for a person; its attrs are in the file log
 		if r.Level < slog.LevelWarn {

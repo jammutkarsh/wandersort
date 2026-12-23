@@ -31,6 +31,9 @@ type Deps struct {
 	// OnProgress, when set, hears each file walked and read, and the plan
 	// step starting; called from the scan's own goroutines, so it must not block.
 	OnProgress func(Progress)
+	// OnStep, when set, hears each step start and, once it succeeded, end, in
+	// order; the scan waits for it.
+	OnStep func(Step)
 	// Spell looks a rule's folder up on disk (config.Settings.Resolved); nil
 	// is config.DiskSpelling. A test's stub may hang as a network share does.
 	Spell config.Spell
@@ -51,8 +54,19 @@ const (
 type Progress struct {
 	Phase       Phase
 	Done, Total int
-	// Photo is the source path of the photo just read, else ""
+	// File is the source path of the file just found or read, one that could
+	// not be read too
+	File string
+	// Photo is File when it is a photo that was read, else ""
 	Photo string
+}
+
+// Step is a step of a scan starting or, with Done, ended.
+type Step struct {
+	Phase Phase
+	Done  bool
+	// Text says what the step is about to do or, with Done, what it did
+	Text string
 }
 
 // ErrOverlapsLibrary means a folder to scan is, holds, or sits inside the
@@ -87,7 +101,8 @@ type workflowPhase struct {
 	// appended to it
 	summary func(count int) string
 	kind    workflowPhaseKind
-	// starting is the phase's one user-facing start line
+	step    Phase
+	// starting says what the phase is about to do
 	starting string
 }
 
@@ -131,7 +146,7 @@ func NewWorkflow(db *db.DB, log logger.Logger, cfg *config.Configuration, deps D
 func newScanner(db *db.DB, log logger.Logger, workers int, onProgress func(Progress)) *scanner.Scanner {
 	s := scanner.New(db, log, workers)
 	if onProgress != nil {
-		s.Progress = func(found int) { onProgress(Progress{Phase: PhaseWalk, Done: found}) }
+		s.Progress = func(found int, file string) { onProgress(Progress{Phase: PhaseWalk, Done: found, File: file}) }
 	}
 	return s
 }
@@ -300,6 +315,7 @@ func (wf *Workflow) workflowPhases(res *Result, force bool) []workflowPhase {
 	return []workflowPhase{
 		{
 			kind:     workflowPhaseScan,
+			step:     PhaseWalk,
 			starting: "Finding your files…",
 			run: func(ctx context.Context) (int, error) {
 				var mu sync.Mutex // roots are walked at once
@@ -339,6 +355,7 @@ func (wf *Workflow) workflowPhases(res *Result, force bool) []workflowPhase {
 		},
 		{
 			kind:     workflowPhaseMetadata,
+			step:     PhaseRead,
 			starting: "Reading dates and places…",
 			run: func(ctx context.Context) (int, error) {
 				// blocks here (not at construction) if exiftool is still
@@ -352,8 +369,8 @@ func (wf *Workflow) workflowPhases(res *Result, force bool) []workflowPhase {
 					return 0, err
 				}
 				if on := wf.deps.OnProgress; on != nil {
-					extractor.Progress = func(read, total int, photo string) {
-						on(Progress{Phase: PhaseRead, Done: read, Total: total, Photo: photo})
+					extractor.Progress = func(handled, total int, file, photo string) {
+						on(Progress{Phase: PhaseRead, Done: handled, Total: total, File: file, Photo: photo})
 					}
 				}
 				return extractor.Run(ctx)
@@ -362,6 +379,7 @@ func (wf *Workflow) workflowPhases(res *Result, force bool) []workflowPhase {
 		},
 		{
 			kind:     workflowPhaseVFS,
+			step:     PhasePlan,
 			starting: "Sorting into folders…",
 			run: func(ctx context.Context) (int, error) {
 				resolver, err := wf.deps.Location(ctx)
@@ -397,11 +415,16 @@ func (wf *Workflow) workflowPhases(res *Result, force bool) []workflowPhase {
 	}
 }
 
-// run executes one phase and logs its start and end. The error names the
+// run executes one phase, logging and reporting its start and end. The error names the
 // phase and wraps the cause, so context.Canceled stays visible to errors.Is.
 func (wf *Workflow) run(ctx context.Context, phase workflowPhase) (int, error) {
-	wf.log.Info(phase.starting, logger.UserKey, true,
-		logger.PhaseKey, string(phase.kind), logger.EventKey, "start")
+	report := func(done bool, text string) {
+		if wf.deps.OnStep != nil {
+			wf.deps.OnStep(Step{Phase: phase.step, Done: done, Text: text})
+		}
+	}
+	wf.log.Info(phase.starting)
+	report(false, phase.starting)
 	start := time.Now()
 	count, err := phase.run(ctx)
 	elapsed := time.Since(start)
@@ -419,14 +442,13 @@ func (wf *Workflow) run(ctx context.Context, phase workflowPhase) (int, error) {
 
 	// checkpoint after every phase to keep the WAL small; not fatal
 	if cpErr := wf.db.Checkpoint(); cpErr != nil {
-		wf.log.Warn("Database checkpoint failed", "phase", string(phase.kind), "error", cpErr)
+		wf.log.Warn("Database checkpoint failed", "error", cpErr)
 	}
 
 	// one line per phase: what it did and how long it took
-	msg := fmt.Sprintf("%s in %s", phase.summary(count), elapsed.Round(time.Millisecond))
-	wf.log.Info(msg, logger.UserKey, true,
-		logger.PhaseKey, string(phase.kind), logger.EventKey, "done",
-		logger.ElapsedKey, elapsed.Round(time.Millisecond).String())
+	summary := phase.summary(count)
+	wf.log.Info(fmt.Sprintf("%s in %s", summary, elapsed.Round(time.Millisecond)), logger.UserKey, true)
+	report(true, summary)
 
 	return count, nil
 }

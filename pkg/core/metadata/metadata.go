@@ -98,8 +98,8 @@ type fileRecord struct {
 // Extractor hashes discovered files and reads their EXIF in one pass
 type Extractor struct {
 	// Progress, when set, hears each file handled, failed ones included.
-	// photo is the path of a photo read, else "".
-	Progress func(handled, total int, photo string)
+	// photo is file when it is a photo that was read, else "".
+	Progress func(handled, total int, file, photo string)
 
 	ran  atomic.Bool // Run closes the pool, so it runs once
 	log  logger.Logger
@@ -404,9 +404,12 @@ func (e *Extractor) worker(ctx context.Context, toRead <-chan fileRecord, extrac
 		if ctx.Err() != nil {
 			return
 		}
-		stored, keepGoing := e.readOne(ctx, file, extracted, total)
+		stored, keepGoing := e.readOne(ctx, file)
 		if !keepGoing {
 			return
+		}
+		if stored {
+			extracted.Add(1)
 		}
 		// a failed file counts too, or a run with one ends short of its total
 		n := int(handled.Add(1))
@@ -415,7 +418,7 @@ func (e *Extractor) worker(ctx context.Context, toRead <-chan fileRecord, extrac
 			if stored && file.mediaType == classifier.MediaTypeImage {
 				photo = file.absPath
 			}
-			e.Progress(n, total, photo)
+			e.Progress(n, total, file.absPath, photo)
 		}
 	}
 }
@@ -430,7 +433,7 @@ const (
 
 // readOne hashes a file, reads its EXIF and queues one write. stored is false
 // for a failed file; keepGoing is false when the worker should stop.
-func (e *Extractor) readOne(ctx context.Context, file fileRecord, extracted *atomic.Int64, total int) (stored, keepGoing bool) {
+func (e *Extractor) readOne(ctx context.Context, file fileRecord) (stored, keepGoing bool) {
 	op := opHash
 	defer func() {
 		if r := recover(); r != nil {
@@ -484,10 +487,7 @@ func (e *Extractor) readOne(ctx context.Context, file fileRecord, extracted *ato
 	}
 	op = opStore
 
-	// StreamKey: feeds the TUI progress bar, stripped from the plain console.
-	e.log.Info("Reading", logger.StreamKey, true,
-		"file", e.path.RelativeToHome(file.absPath), "extracted", extracted.Add(1), "total", total)
-
+	e.log.Info("Reading", "file", e.path.RelativeToHome(file.absPath))
 	if !e.db.Writer.Write(e.store(file.id, read, meta)) {
 		e.log.Warn("Bulk writer closed; dropping metadata write", "fileId", file.id)
 		return false, false

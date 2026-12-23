@@ -7,8 +7,9 @@ import (
 	"testing"
 
 	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
-	"github.com/jammutkarsh/wandersort/pkg/logger"
+	"github.com/jammutkarsh/wandersort/pkg/core/workflow"
 
+	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -130,18 +131,17 @@ func TestScanModel(t *testing.T) {
 			}
 		}},
 		// The review is built once the scan has returned, not when its plan
-		// phase logs done: until then the scan holds the library and the
+		// step ends: until then the scan holds the library and the
 		// session refuses a review as busy.
 		{"ReviewFetchedOnceTheScanReturns", func(t *testing.T) {
 			m := NewScanModel(ScanConfig{ReviewNext: reviewNext})
-			planned := LogEventMsg{Event: logger.Event{Attrs: map[string]any{
-				logger.PhaseKey: "vfs", logger.EventKey: "done", logger.ElapsedKey: "1s",
-			}}}
-			next, cmd := m.Update(planned)
-			if msgs := flattenCmd(cmd); len(msgs) != 0 {
-				t.Errorf("plan phase done = %#v, want nothing yet", msgs)
+			next, cmd := m.Update(scanStepMsg{workflow.Step{Phase: workflow.PhasePlan, Done: true}})
+			m.events <- scanDoneMsg{}
+			msg := cmd()
+			if _, ok := msg.(scanDoneMsg); !ok {
+				t.Fatalf("plan step done = %#v, want only the wait for the scan's end", msg)
 			}
-			_, cmd = next.(ScanModel).Update(scanDoneMsg{})
+			_, cmd = next.(ScanModel).Update(msg)
 			msgs := flattenCmd(cmd)
 			if len(msgs) != 1 {
 				t.Fatalf("scan returned = %#v, want the review fetched", msgs)
@@ -243,7 +243,47 @@ func TestScanModelStagesMatchWorkflowPhases(t *testing.T) {
 	for _, s := range NewScanModel(ScanConfig{}).sl.stages {
 		keys = append(keys, s.Key)
 	}
-	if want := []string{"scan", "metadata", "vfs"}; !slices.Equal(keys, want) {
+	if want := []string{string(workflow.PhaseWalk), string(workflow.PhaseRead), string(workflow.PhasePlan)}; !slices.Equal(keys, want) {
 		t.Errorf("stages = %v, want %v", keys, want)
 	}
+}
+
+// A running scan shows the step's own words, then the file it is on and a bar
+// that counts files that failed too, and each finished step what it did.
+func TestScanModelDrawsTheScansProgress(t *testing.T) {
+	var onStep func(workflow.Step)
+	var onProgress func(workflow.Progress)
+	var m tea.Model = NewScanModel(ScanConfig{Pipeline: func(step func(workflow.Step), progress func(workflow.Progress)) error {
+		onStep, onProgress = step, progress
+		return nil
+	}})
+	m, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	run := m.Init()().(tea.BatchMsg)[1]
+	run()
+	next := m.(ScanModel).next
+	next() // the end, already reached: the steps below are what it would have said
+	step := func(s workflow.Step) {
+		onStep(s)
+		m, _ = m.Update(next())
+	}
+	shows := func(when string, want ...string) {
+		t.Helper()
+		m, _ = m.Update(spinner.TickMsg{})
+		v := viewText(m.View())
+		for _, w := range want {
+			if !strings.Contains(v, w) {
+				t.Errorf("%s: want %q shown:\n%s", when, w, v)
+			}
+		}
+	}
+
+	step(workflow.Step{Phase: workflow.PhaseWalk, Text: "Finding your files…"})
+	shows("walking", "Finding your files…")
+	onProgress(workflow.Progress{Phase: workflow.PhaseWalk, Done: 2, File: "/card/b.jpg"})
+	shows("a file found", "Finding your files…", "/card/b.jpg")
+	step(workflow.Step{Phase: workflow.PhaseWalk, Done: true, Text: "Found 2 files"})
+	step(workflow.Step{Phase: workflow.PhaseRead, Text: "Reading dates and places…"})
+	shows("reading", "✓ Found 2 files", "Reading dates and places…")
+	onProgress(workflow.Progress{Phase: workflow.PhaseRead, Done: 2, Total: 2, File: "/card/failed.jpg"})
+	shows("the last file failed", "2 / 2", "/card/failed.jpg")
 }

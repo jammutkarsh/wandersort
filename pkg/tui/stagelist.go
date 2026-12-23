@@ -19,8 +19,7 @@ type StageList struct {
 	sb        spinnerBar
 }
 
-// Stage is one row in a StageList. Key must match the logger.PhaseKey value
-// the pipeline emits for it.
+// Stage is one row in a StageList.
 type Stage struct {
 	start time.Time
 	Key   string
@@ -88,8 +87,7 @@ func (sl *StageList) Start(key, label string) {
 	}
 }
 
-// Done collapses a stage to its summary. elapsed is the pipeline's own
-// measurement (logger.ElapsedKey); empty falls back to the time since Start.
+// Done collapses a stage to its summary. An empty elapsed is the time since Start.
 func (sl *StageList) Done(key, summary, elapsed string) {
 	if s := sl.get(key); s != nil {
 		s.state = stateDone

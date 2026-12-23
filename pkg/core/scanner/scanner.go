@@ -35,8 +35,8 @@ type Scanner struct {
 	device   func(fs.FileInfo) (uint64, bool)
 	workers  int
 
-	// Progress, when set, hears each file the walk finds, with the run's count so far.
-	Progress func(found int)
+	// Progress, when set, hears the path of each file the walk finds, with the run's count so far.
+	Progress func(found int, file string)
 	// Unseen, when set, hears each folder the walk could not list and each
 	// file it could not stat: they may hold photos no one was told about.
 	Unseen func(path string)
@@ -352,10 +352,9 @@ func (s *Scanner) walkRoot(ctx context.Context, absRoot, volumeUUID string, sett
 			on.seen++
 		}
 
-		// StreamKey: feeds the TUI progress line, stripped from the plain console.
-		s.log.Info("Scanning", logger.StreamKey, true, "file", s.path.RelativeToHome(p))
+		s.log.Info("Scanning", "file", s.path.RelativeToHome(p))
 		if s.Progress != nil {
-			s.Progress(int(found.Add(1)))
+			s.Progress(int(found.Add(1)), p)
 		}
 
 		// Send to processing channel

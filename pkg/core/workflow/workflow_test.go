@@ -11,6 +11,7 @@ import (
 	"github.com/jammutkarsh/wandersort/pkg/config"
 	"github.com/jammutkarsh/wandersort/pkg/db"
 	"github.com/jammutkarsh/wandersort/pkg/db/dbtest"
+	"github.com/jammutkarsh/wandersort/pkg/install/installtest"
 	"github.com/jammutkarsh/wandersort/pkg/location"
 	"github.com/jammutkarsh/wandersort/pkg/logger"
 	"github.com/jammutkarsh/wandersort/pkg/path"
@@ -364,5 +365,32 @@ func TestFolderRuleSurvivesARescan(t *testing.T) {
 	want := []string{"Wallpapers/IMG_0001.JPG", "Wallpapers/2019/IMG_0002.JPG"}
 	if !slices.Equal(targets, want) {
 		t.Errorf("targets after a re-scan = %v, want %v", targets, want)
+	}
+}
+
+// A caller hears every step start and end, in order, with what to say.
+func TestScanReportsItsSteps(t *testing.T) {
+	exiftool := installtest.Exiftool(t)
+	wf, _ := newTestWorkflow(t)
+	var phases []Phase
+	var texts []string
+	wf.deps = Deps{
+		Exiftool: func(context.Context) (string, error) { return exiftool, nil },
+		Location: func(context.Context) (*location.Resolver, error) { return nil, nil },
+		OnStep: func(s Step) {
+			if s.Done != (len(phases)%2 == 1) {
+				t.Errorf("step %d = %+v, want each to start, then end", len(phases), s)
+			}
+			phases, texts = append(phases, s.Phase), append(texts, s.Text)
+		},
+	}
+	if _, err := wf.RunScan(context.Background(), []string{t.TempDir()}, false); err != nil {
+		t.Fatal(err)
+	}
+	if want := []Phase{PhaseWalk, PhaseWalk, PhaseRead, PhaseRead, PhasePlan, PhasePlan}; !slices.Equal(phases, want) {
+		t.Errorf("steps = %v, want %v", phases, want)
+	}
+	if slices.Contains(texts, "") {
+		t.Errorf("a step says nothing: %q", texts)
 	}
 }

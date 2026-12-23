@@ -33,10 +33,10 @@ func New(file *File) Logger {
 }
 
 // NewTUI builds a Logger for full-screen mode: no console handler (it would
-// corrupt the alt-screen); records go to sink and the file log. Pass the
+// corrupt the alt-screen); warnings and errors go to sink, every record to the file log. Pass the
 // startup logger's File so one process keeps one log.
 func NewTUI(file *File, sink Sink) Logger {
-	handlers := []slog.Handler{&teaHandler{sink: sink, minLevel: consoleLevel}}
+	handlers := []slog.Handler{&teaHandler{sink: sink}}
 	if file != nil {
 		handlers = append(handlers, fileHandler(file))
 	}

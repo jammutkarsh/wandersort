@@ -279,7 +279,7 @@ func TestExtractor(t *testing.T) {
 			e := mustNew(t, d, installtest.Exiftool(t), 1)
 			var last, total int
 			var photos []string
-			e.Progress = func(handled, of int, photo string) {
+			e.Progress = func(handled, of int, _, photo string) {
 				last, total = handled, of
 				if photo != "" {
 					photos = append(photos, photo)

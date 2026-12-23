@@ -1244,8 +1244,10 @@ func (a *app) newScanScreen(session context.Context, paths []string, force bool)
 	return tui.NewScanModel(tui.ScanConfig{
 		Paths:   paths,
 		LogPath: path.New().Friendly(a.LogFile().Path()),
-		Pipeline: func() error {
-			_, err := a.Scan(ctx, paths, force, a.workflowDeps())
+		Pipeline: func(onStep func(workflow.Step), onProgress func(workflow.Progress)) error {
+			deps := a.workflowDeps()
+			deps.OnStep, deps.OnProgress = onStep, onProgress
+			_, err := a.Scan(ctx, paths, force, deps)
 			if errors.Is(err, library.ErrClosing) {
 				return context.Canceled // quitting: the screen is going too
 			}

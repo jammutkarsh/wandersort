@@ -404,8 +404,7 @@ func run(ctx context.Context, database *db.DB, log logger.Logger, outputDir stri
 	}
 
 	elapsed := time.Since(start).Round(time.Millisecond)
-	log.Info(summary(o, rep, elapsed), logger.UserKey, true,
-		logger.PhaseKey, "execute", logger.EventKey, "done", logger.ElapsedKey, elapsed.String())
+	log.Info(summary(o, rep, elapsed), logger.UserKey, true)
 	return rep, nil
 }
 

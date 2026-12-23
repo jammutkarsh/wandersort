@@ -87,7 +87,7 @@ func TestPrettyHandlerShowsOnlyUserFacingAndWarnings(t *testing.T) {
 	}
 }
 
-// A milestone prints alone, a phase's start line waits for its done line, a warning keeps its tag and attrs.
+// A milestone prints alone, a warning keeps its tag and attrs.
 func TestPrettyHandlerPlainLines(t *testing.T) {
 	h := NewPrettyHandler(&slog.HandlerOptions{Level: slog.LevelInfo})
 	tests := []struct {
@@ -96,9 +96,7 @@ func TestPrettyHandlerPlainLines(t *testing.T) {
 		want string
 	}{
 		{"milestone is the sentence", newRecord(slog.LevelInfo, "Found 3 files in 1ms",
-			slog.Bool(UserKey, true), slog.String(EventKey, "done"), slog.String("paths", "/a")), "Found 3 files in 1ms\n"},
-		{"phase start hidden", newRecord(slog.LevelInfo, "Finding your files…",
-			slog.Bool(UserKey, true), slog.String(EventKey, "start")), ""},
+			slog.Bool(UserKey, true), slog.String("paths", "/a")), "Found 3 files in 1ms\n"},
 		{"warning tagged with attrs", newRecord(slog.LevelWarn, "low disk", slog.String("free", "1 GB")), "warn  low disk free=1 GB\n"},
 	}
 	for _, tt := range tests {
@@ -115,37 +113,12 @@ func TestPrettyHandlerPlainLines(t *testing.T) {
 	}
 }
 
-func TestPrettyHandlerHidesRoutingKeysInNonVerboseMode(t *testing.T) {
-	h := NewPrettyHandler(&slog.HandlerOptions{Level: slog.LevelInfo})
-	rec := newRecord(slog.LevelWarn, "phase transition",
-		slog.String(PhaseKey, "scan"),
-		slog.String(EventKey, "start"),
-		slog.String(ElapsedKey, "1s"),
-		slog.String("visible", "yes"),
-	)
-
-	out := captureStderr(t, func() {
-		if err := h.Handle(context.Background(), rec); err != nil {
-			t.Fatalf("Handle: %v", err)
-		}
-	})
-
-	for _, hidden := range []string{PhaseKey, EventKey, ElapsedKey} {
-		if strings.Contains(out, hidden+"=") {
-			t.Errorf("hidden key %q leaked into console output: %q", hidden, out)
-		}
-	}
-	if !strings.Contains(out, "visible=yes") {
-		t.Errorf("non-hidden attr missing from console output: %q", out)
-	}
-}
-
-func TestPrettyHandlerVerboseModeShowsRoutingKeys(t *testing.T) {
+func TestPrettyHandlerVerboseModeShowsEverything(t *testing.T) {
 	// minLevel <= Debug puts the handler in verbose mode, where nothing is
-	// filtered and routing keys are not stripped.
+	// filtered.
 	h := NewPrettyHandler(&slog.HandlerOptions{Level: slog.LevelDebug})
 	rec := newRecord(slog.LevelInfo, "untagged but visible in debug",
-		slog.String(PhaseKey, "hash"),
+		slog.String("step", "hash"),
 	)
 
 	out := captureStderr(t, func() {
@@ -157,23 +130,8 @@ func TestPrettyHandlerVerboseModeShowsRoutingKeys(t *testing.T) {
 	if !strings.Contains(out, rec.Message) {
 		t.Errorf("verbose mode should show untagged info lines, got: %q", out)
 	}
-	if !strings.Contains(out, PhaseKey+"=hash") {
-		t.Errorf("verbose mode should not strip routing keys, got: %q", out)
-	}
-}
-
-func TestPrettyHandlerNeverShowsStreamKey(t *testing.T) {
-	h := NewPrettyHandler(&slog.HandlerOptions{Level: slog.LevelDebug})
-	rec := newRecord(slog.LevelInfo, "per-file line", slog.Bool(StreamKey, true))
-
-	out := captureStderr(t, func() {
-		if err := h.Handle(context.Background(), rec); err != nil {
-			t.Fatalf("Handle: %v", err)
-		}
-	})
-
-	if strings.Contains(out, StreamKey+"=") {
-		t.Errorf("stream=true leaked onto the console line: %q", out)
+	if !strings.Contains(out, "step=hash") {
+		t.Errorf("verbose mode should show every attr, got: %q", out)
 	}
 }
 

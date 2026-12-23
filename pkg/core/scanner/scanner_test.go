@@ -826,7 +826,7 @@ func TestRunProgressCountsEachRunFromZero(t *testing.T) {
 		}
 	}
 	var last atomic.Int64
-	sc.Progress = func(found int) { last.Store(int64(found)) }
+	sc.Progress = func(found int, _ string) { last.Store(int64(found)) }
 	for run := 1; run <= 2; run++ {
 		if _, err := sc.Run(context.Background(), []string{root}, false, stored(t, sc)); err != nil {
 			t.Fatal(err)

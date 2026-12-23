@@ -17,6 +17,7 @@ import (
 	"github.com/jammutkarsh/wandersort/pkg/config"
 	"github.com/jammutkarsh/wandersort/pkg/core/library"
 	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
+	"github.com/jammutkarsh/wandersort/pkg/core/workflow"
 	"github.com/jammutkarsh/wandersort/pkg/db"
 	"github.com/jammutkarsh/wandersort/pkg/db/dbtest"
 	"github.com/jammutkarsh/wandersort/pkg/location"
@@ -72,7 +73,7 @@ func fakeProposal(t *testing.T, a *app) {
 // this runs the real path rather than faking one. A non-nil err fails the run.
 func finishedScan(t *testing.T, err error) tui.ScanModel {
 	t.Helper()
-	m := tui.NewScanModel(tui.ScanConfig{Pipeline: func() error { return err }})
+	m := tui.NewScanModel(tui.ScanConfig{Pipeline: func(func(workflow.Step), func(workflow.Progress)) error { return err }})
 	for _, msg := range flattenTeaCmd(m.Init()) {
 		next, _ := m.Update(msg)
 		m = next.(tui.ScanModel)
@@ -127,7 +128,7 @@ func TestShellModel(t *testing.T) {
 			m.screens[tabScan], m.screens[tabSettings] = scan, cfg
 			m.tab = tabSettings
 
-			event := tui.LogEventMsg{Event: logger.Event{Message: "hashing"}}
+			event := tui.LogEventMsg{Event: logger.Event{Message: "low disk"}}
 			m.Update(event)
 			if !scan.got(event) || !cfg.got(event) {
 				t.Errorf("log events must reach every live screen: scan=%v config=%v",
@@ -314,7 +315,7 @@ func TestShellModel(t *testing.T) {
 		// esc on a failed run goes back to its folders, listed again to fix.
 		{"EscFromAFailedScanKeepsItsFolders", func(t *testing.T) {
 			m := testShell(t)
-			scan := tui.NewScanModel(tui.ScanConfig{Paths: []string{"/pics"}, Pipeline: func() error { return errors.New("disk went away") }})
+			scan := tui.NewScanModel(tui.ScanConfig{Paths: []string{"/pics"}, Pipeline: func(func(workflow.Step), func(workflow.Progress)) error { return errors.New("disk went away") }})
 			for _, msg := range flattenTeaCmd(scan.Init()) {
 				next, _ := scan.Update(msg)
 				scan = next.(tui.ScanModel)
