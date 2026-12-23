@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 
 	"github.com/jammutkarsh/wandersort/pkg/classifier"
+	"github.com/jammutkarsh/wandersort/pkg/config"
+	"github.com/jammutkarsh/wandersort/pkg/db"
 	"github.com/jammutkarsh/wandersort/pkg/path"
 )
 
@@ -24,7 +26,9 @@ type LibraryFile struct {
 // folder read: compare it before writing the answer anywhere, since a switch
 // may have come before or after.
 func (s *Session) KnownFiles(ctx context.Context) (dir string, files map[string]string, err error) {
-	dir, known, err := s.contents(ctx, `ORDER BY fr.placed DESC, vfe.id IS NULL, fr.id`)
+	dir, known, err := s.contents(ctx, func(config.Settings) (string, []any) {
+		return `ORDER BY fr.placed DESC, vfe.id IS NULL, fr.id`, nil
+	})
 	if err != nil {
 		return "", nil, err
 	}
@@ -38,15 +42,21 @@ func (s *Session) KnownFiles(ctx context.Context) (dir string, files map[string]
 // PlannedAndCopied is every image planned (one whose copy failed too) or
 // copied, one for each content, opening the library first: those planned in
 // the order they are copied, then those copied, the last added first. No
-// video, raw photo or sidecar. dir is as KnownFiles gives it.
+// video, raw photo or sidecar, and none planned from a folder the library
+// ignores now, which no copy brings in (see execute.Pending). dir is as
+// KnownFiles gives it.
 func (s *Session) PlannedAndCopied(ctx context.Context) (dir string, files []LibraryFile, err error) {
-	return s.contents(ctx, `WHERE fr.media_type = ? AND (fr.placed = 1 OR vfe.id IS NOT NULL)
-		ORDER BY fr.placed, CASE fr.placed WHEN 1 THEN -fr.id ELSE vfe.id END`, classifier.MediaTypeImage)
+	return s.contents(ctx, func(settings config.Settings) (string, []any) {
+		ignored, args := db.UnderAny("fr.file_dir", settings.IgnoredFolders())
+		return `WHERE fr.media_type = ? AND (fr.placed = 1 OR (vfe.id IS NOT NULL AND NOT ` + ignored + `))
+		ORDER BY fr.placed, CASE fr.placed WHEN 1 THEN -fr.id ELSE vfe.id END`, append([]any{classifier.MediaTypeImage}, args...)
+	})
 }
 
-// contents reads the files the library knows that rest, an SQL tail, picks:
-// the first of each content in its order, with the library folder read.
-func (s *Session) contents(ctx context.Context, rest string, args ...any) (dir string, files []LibraryFile, err error) {
+// contents reads the files the library knows that rest, an SQL tail made from
+// the library's settings, picks: the first of each content in its order, with
+// the library folder read.
+func (s *Session) contents(ctx context.Context, rest func(config.Settings) (tail string, args []any)) (dir string, files []LibraryFile, err error) {
 	ctx, cancel := s.bound(ctx)
 	defer cancel()
 	done, err := s.Work.StartOnLibrary()
@@ -57,11 +67,12 @@ func (s *Session) contents(ctx context.Context, rest string, args ...any) (dir s
 	if err := s.openExisting(ctx); err != nil {
 		return "", nil, err
 	}
+	tail, args := rest(s.Settings()) // held: no save lands before the read ends
 	rows, err := s.DB().SQL.QueryxContext(ctx, `
 		SELECT fm.file_hash, fr.file_dir, fr.file_name, fr.placed, fr.file_size, fr.file_mtime_ns, fr.file_modified_at
 		FROM file_registry fr
 		JOIN file_metadata fm ON fm.file_id = fr.id
-		LEFT JOIN virtual_fs_entries vfe ON vfe.file_id = fr.id `+rest, args...)
+		LEFT JOIN virtual_fs_entries vfe ON vfe.file_id = fr.id `+tail, args...)
 	if err != nil {
 		return "", nil, fmt.Errorf("list the library's files: %w", err)
 	}

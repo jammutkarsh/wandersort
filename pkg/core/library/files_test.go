@@ -221,6 +221,56 @@ func TestPlannedAndCopiedOrder(t *testing.T) {
 	}
 }
 
+// A file planned from a folder ignored since is no copy's to bring in, so
+// PlannedAndCopied leaves it out; a copied one stays, its twin planned there
+// or not. KnownFiles still says where every file is.
+func TestPlannedAndCopiedLeavesOutIgnoredFolders(t *testing.T) {
+	ctx := context.Background()
+	s := testSession(t)
+	if err := s.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	d := s.DB()
+	junk := t.TempDir()
+	settings := s.Settings()
+	rule, err := settings.IgnoreFolder(path.New(), junk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, dir := range map[int64]string{1: rule.Source, 2: rule.Source + "/deeper", 3: rule.Source + "-not"} {
+		dbtest.SeedFile(t, d, id, dir, "a.jpg", 1)
+		dbtest.SeedEntry(t, d, id, dir+"/a.jpg", fmt.Sprintf("2024/%d.jpg", id))
+		dbtest.SeedHash(t, d, id, fmt.Sprint(id))
+	}
+	dbtest.SeedFile(t, d, 4, "2023", "twin.jpg", 1)
+	dbtest.SeedPlaced(t, d, 4)
+	dbtest.SeedHash(t, d, 4, "2")
+	contents := func() (got []string) {
+		t.Helper()
+		_, files, err := s.PlannedAndCopied(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range files {
+			got = append(got, f.Content+" "+filepath.Base(f.Path))
+		}
+		slices.Sort(got)
+		return got
+	}
+	if got, want := contents(), []string{"md5-of-1 a.jpg", "md5-of-2 a.jpg", "md5-of-3 a.jpg"}; !slices.Equal(got, want) {
+		t.Fatalf("before ignoring = %v, want %v", got, want)
+	}
+	if err := s.UpdateSettings(ctx, s.OutputDir(), ignoring(junk), noPlaces, false); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := contents(), []string{"md5-of-2 twin.jpg", "md5-of-3 a.jpg"}; !slices.Equal(got, want) {
+		t.Errorf("after ignoring = %v, want %v", got, want)
+	}
+	if _, known, err := s.KnownFiles(ctx); err != nil || len(known) != 3 {
+		t.Errorf("KnownFiles = %v, %v; want all 3 contents", known, err)
+	}
+}
+
 // After a switch, KnownFiles names the library it read, and a review of the
 // library left refuses to list files: its folder ids name others there.
 func TestFilesAreOfTheLibraryTheyNameAfterASwitch(t *testing.T) {
