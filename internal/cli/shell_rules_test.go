@@ -248,6 +248,96 @@ func TestSettingsAskBeforeEditsStartOver(t *testing.T) {
 	}
 }
 
+// A row opened while another's save is on its way shows that save, but once it
+// is declined the row saves only what was changed in it.
+func TestSettingsRowLeavesADeclinedAnswerOut(t *testing.T) {
+	noTowns := func() (*location.Resolver, error) { return nil, nil }
+	answers := map[string]struct {
+		give func(*settingsForm)
+		want func(*config.Settings)
+	}{
+		"layout": {
+			func(f *settingsForm) { f.layout = layoutName([]string{vfs.RuleLocation}, " › ") },
+			func(s *config.Settings) { s.Rules = []string{vfs.RuleLocation} },
+		},
+		"home":       {func(f *settingsForm) { f.home = "<town>" }, func(s *config.Settings) { s.SetHome("<town>") }},
+		"skip":       {func(f *settingsForm) { f.collapse = false }, func(s *config.Settings) { s.CollapseLevels = false }},
+		"date only":  {func(f *settingsForm) { f.dateOnly = false }, func(s *config.Settings) { s.SavedPlacesDateOnly = false }},
+		"merge days": {func(f *settingsForm) { f.mergeDays = false }, func(s *config.Settings) { s.MergeSameLocationDays = false }},
+	}
+	for declined, then := range map[string]string{
+		"layout": "home", "home": "layout", "skip": "merge days", "date only": "layout", "merge days": "home",
+	} {
+		t.Run(declined+" declined, then "+then, func(t *testing.T) {
+			m := savingShell(t)
+			want := m.a.Settings()
+			answers[then].want(&want)
+			m.openSettings()
+			first := m.a.newSettingsForm(m.ctx, noTowns)
+			answers[declined].give(first)
+			if err := first.save(); err != nil {
+				t.Fatal(err)
+			}
+			saving := m.settingsSaved("")
+			second := m.a.newSettingsForm(m.ctx, noTowns)
+			m = settle(t, m, saving)
+			no, _ := m.Update(tui.KeyMsgFor("esc"))
+			m = no.(shellModel)
+
+			answers[then].give(second)
+			if err := second.save(); err != nil {
+				t.Fatal(err)
+			}
+			m = settle(t, m, m.settingsSaved(""))
+			m, yes := answerYes(m)
+			m = settle(t, m, yes)
+			if got := m.a.Settings(); !got.Equal(want) {
+				t.Errorf("saved %+v, want only the second answer: %+v", got, want)
+			}
+		})
+	}
+}
+
+// A library with no folders inside its months keeps them out when another row
+// is saved; the layout row suggests some, and saving those ticks makes them.
+func TestSettingsRowKeepsNoLevels(t *testing.T) {
+	m := rulesShell(t)
+	noPlaces := func(context.Context) (*location.Resolver, error) { return nil, nil }
+	flat := func(s *config.Settings) error { s.Rules = []string{vfs.RuleNone}; return nil }
+	if err := m.a.Session.UpdateSettings(m.ctx, m.a.OutputDir(), flat, noPlaces, false); err != nil {
+		t.Fatal(err)
+	}
+	for row, want := range map[string][]string{"Home": {vfs.RuleNone}, "Folder layout": vfs.DefaultConfig().Rules} {
+		for _, r := range m.a.settingsRows(m.ctx, func() (*location.Resolver, error) { return nil, nil })() {
+			if r.Label != row {
+				continue
+			}
+			_, save := r.Edit()
+			if err := save(); err != nil {
+				t.Fatal(err)
+			}
+			if got := m.a.settingsToSave.Rules; !slices.Equal(got, want) {
+				t.Errorf("%s saved as it opened: rules %v, want %v", row, got, want)
+			}
+			m.a.settingsToSave = nil
+		}
+	}
+}
+
+// The save that makes a library records its settings even if every answer was
+// left as offered, so it opens with them later.
+func TestFirstSettingsSaveRecordsTheAnswers(t *testing.T) {
+	m := testShell(t)
+	m.a.Deps = installtest.Location(t)
+	if err := m.a.newSettingsForm(m.ctx, func() (*location.Resolver, error) { return nil, nil }).save(); err != nil {
+		t.Fatal(err)
+	}
+	m = settle(t, m, m.settingsSaved(""))
+	if saved, err := config.SettingsSaved(m.ctx, m.a.DB()); err != nil || !saved {
+		t.Errorf("settings recorded = %v, %v; want them in the new library", saved, err)
+	}
+}
+
 // Yes to a question left up while another save runs starts no second save: the
 // tab asked on says why, and the save running still shows and lands.
 func TestYesBesideARunningSaveIsRefused(t *testing.T) {
