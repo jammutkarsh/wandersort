@@ -3,6 +3,7 @@ package library
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jammutkarsh/wandersort/pkg/classifier"
 	"github.com/jammutkarsh/wandersort/pkg/config"
 	"github.com/jammutkarsh/wandersort/pkg/core/execute"
 	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
@@ -159,6 +161,66 @@ func TestKnownFilesTakesTheBestCopyLeft(t *testing.T) {
 	}
 }
 
+// PlannedAndCopied is one image for each content: planned ones in the order
+// they are copied, one whose copy failed too, then copied ones, the last added
+// first; nothing else the library knows.
+func TestPlannedAndCopiedOrder(t *testing.T) {
+	ctx := context.Background()
+	s := testSession(t)
+	if err := s.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	d := s.DB()
+	planned := func(id int64, name string) {
+		dbtest.SeedFile(t, d, id, "/card", name, id)
+		dbtest.SeedEntry(t, d, id, "/card/"+name, "2024/"+name)
+	}
+	copied := func(id int64, name string) {
+		dbtest.SeedFile(t, d, id, "2023", name, id)
+		dbtest.SeedPlaced(t, d, id)
+	}
+	copied(1, "first.jpg")
+	copied(2, "last.jpg")
+	planned(9, "copied-first.jpg")
+	planned(3, "failed.jpg")
+	dbtest.SeedTransferError(t, d, 3, "disk full")
+	planned(4, "twin.jpg") // planned and copied: the planned one
+	copied(5, "twin-copied.jpg")
+	dbtest.SeedFile(t, d, 6, "/card", "duplicate.jpg", 6) // known, not planned
+	planned(7, "clip.mov")
+	planned(8, "photo.dng")
+	planned(10, "edit.aae")
+	planned(11, "unread.jpg")
+	for id := range int64(10) {
+		hash := fmt.Sprint(id + 1)
+		if id+1 == 5 {
+			hash = "4"
+		}
+		dbtest.SeedHash(t, d, id+1, hash)
+	}
+	for id, media := range map[int64]string{7: classifier.MediaTypeVideo, 8: classifier.MediaTypeRaw, 10: classifier.MediaTypeSidecar} {
+		if _, err := d.SQL.ExecContext(ctx, `UPDATE file_registry SET media_type = ? WHERE id = ?`, media, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.SQL.ExecContext(ctx, `UPDATE file_registry SET file_mtime_ns = id * 100, file_modified_at = 'day ' || id`); err != nil {
+		t.Fatal(err)
+	}
+
+	file := func(id int64, folder, name string) LibraryFile {
+		return LibraryFile{Content: fmt.Sprint("md5-of-", id), Path: filepath.Join(filepath.FromSlash(folder), name), Size: id, ModifiedNs: id * 100, Modified: fmt.Sprint("day ", id)}
+	}
+	inLibrary := filepath.Join(s.OutputDir(), "2023")
+	want := []LibraryFile{
+		file(9, "/card", "copied-first.jpg"), file(3, "/card", "failed.jpg"), file(4, "/card", "twin.jpg"),
+		file(2, inLibrary, "last.jpg"), file(1, inLibrary, "first.jpg"),
+	}
+	dir, got, err := s.PlannedAndCopied(ctx)
+	if err != nil || dir != s.OutputDir() || !slices.Equal(got, want) {
+		t.Errorf("PlannedAndCopied = %q, %v\n%+v\nwant\n%+v", dir, err, got, want)
+	}
+}
+
 // After a switch, KnownFiles names the library it read, and a review of the
 // library left refuses to list files: its folder ids name others there.
 func TestFilesAreOfTheLibraryTheyNameAfterASwitch(t *testing.T) {
@@ -190,9 +252,10 @@ func TestFilesAreOfTheLibraryTheyNameAfterASwitch(t *testing.T) {
 func TestFileReadsHoldTheLibrary(t *testing.T) {
 	ctx := context.Background()
 	for name, read := range map[string]func(*Session, *Review, vfs.Node) error{
-		"Review.Files": func(_ *Session, r *Review, n vfs.Node) error { _, err := r.Files(ctx, n); return err },
-		"KnownFiles":   func(s *Session, _ *Review, _ vfs.Node) error { _, _, err := s.KnownFiles(ctx); return err },
-		"LibrarySize":  func(s *Session, _ *Review, _ vfs.Node) error { _, err := s.LibrarySize(ctx); return err },
+		"Review.Files":     func(_ *Session, r *Review, n vfs.Node) error { _, err := r.Files(ctx, n); return err },
+		"KnownFiles":       func(s *Session, _ *Review, _ vfs.Node) error { _, _, err := s.KnownFiles(ctx); return err },
+		"PlannedAndCopied": func(s *Session, _ *Review, _ vfs.Node) error { _, _, err := s.PlannedAndCopied(ctx); return err },
+		"LibrarySize":      func(s *Session, _ *Review, _ vfs.Node) error { _, err := s.LibrarySize(ctx); return err },
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, day := reviewSession(t)
