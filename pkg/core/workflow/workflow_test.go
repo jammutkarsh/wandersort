@@ -394,3 +394,35 @@ func TestScanReportsItsSteps(t *testing.T) {
 		t.Errorf("a step says nothing: %q", texts)
 	}
 }
+
+// A stop once the plan is made comes too late: the scan finished, and its
+// result counts what waits.
+func TestAStopAfterThePlanStillFinishes(t *testing.T) {
+	exiftool := installtest.Exiftool(t)
+	wf, d := newTestWorkflow(t)
+	photos := t.TempDir()
+	for _, name := range []string{"IMG_0001.JPG", "IMG_0001.AAE"} {
+		if err := os.WriteFile(filepath.Join(photos, name), []byte("bytes of "+name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dbtest.SeedFile(t, d, 1, "/unplugged", "IMG_0002.JPG", 1) // from an earlier scan, never read
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	wf.deps = Deps{
+		Exiftool: func(context.Context) (string, error) { return exiftool, nil },
+		Location: func(context.Context) (*location.Resolver, error) { return nil, nil },
+		OnStep: func(s Step) {
+			if s.Phase == PhasePlan && s.Done {
+				stop()
+			}
+		},
+	}
+	res, err := wf.RunScan(ctx, []string{photos}, false)
+	if err != nil || ctx.Err() == nil {
+		t.Fatalf("scan stopped (%v) once its plan was made = %v, want it finished", ctx.Err(), err)
+	}
+	if res.Pending != 2 || res.Sidecars != 1 || res.LeftBehind != 1 {
+		t.Errorf("pending %d, sidecars %d, left behind %d; want 2, 1 and 1", res.Pending, res.Sidecars, res.LeftBehind)
+	}
+}

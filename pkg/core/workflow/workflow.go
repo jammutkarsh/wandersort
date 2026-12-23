@@ -215,7 +215,8 @@ func (wf *Workflow) RunScan(ctx context.Context, paths []string, force bool) (Re
 	res := Result{Roots: roots}
 	err = wf.runPhases(ctx, &res, force)
 	if err == nil {
-		err = wf.countWaiting(ctx, &res)
+		// the plan is made and reported: a stop from here on comes too late to undo it
+		err = wf.countWaiting(context.WithoutCancel(ctx), &res)
 	}
 	// a stopped scan's ctx is over, and its last failures may still be queued
 	flushErr := wf.db.Writer.Flush()
