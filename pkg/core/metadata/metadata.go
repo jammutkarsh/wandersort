@@ -59,6 +59,28 @@ const unreadFiles = `
 	FROM file_registry f
 	WHERE NOT EXISTS (SELECT 1 FROM file_metadata m WHERE m.file_id = f.id)`
 
+// NotRead lists, as full source paths, the files found by scans after scan
+// number since that could not be read, in this run or an earlier one. A file a
+// stopped run never reached has no failure recorded and is not listed.
+func NotRead(ctx context.Context, database *db.DB, since int64) ([]string, error) {
+	var rows []struct {
+		Dir  string `db:"file_dir"`
+		Name string `db:"file_name"`
+	}
+	if err := database.SQL.SelectContext(ctx, &rows, `
+		SELECT f.file_dir, f.file_name `+unreadFiles+`
+		  AND f.last_seen_scan > ?
+		  AND EXISTS (SELECT 1 FROM errors e WHERE e.file_id = f.id AND e.stage = ?)
+		ORDER BY f.file_dir, f.file_name`, since, db.StageRead); err != nil {
+		return nil, fmt.Errorf("list files not read: %w", err)
+	}
+	paths := make([]string, len(rows))
+	for i, r := range rows {
+		paths[i] = filepath.Join(wspath.FromSourcePath(r.Dir), r.Name)
+	}
+	return paths, nil
+}
+
 // readBatchSize is how many unread files one page asks for. 256 keeps the
 // worker channel (2*workers) fed without holding a long-running statement open.
 const readBatchSize = 256

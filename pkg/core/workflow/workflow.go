@@ -136,7 +136,7 @@ func newScanner(db *db.DB, log logger.Logger, workers int, onProgress func(Progr
 	return s
 }
 
-// Result is what one scan did: the roots walked and each phase's count.
+// Result is what one scan did, and what waits in the library once it ended.
 type Result struct {
 	Roots   []string
 	Found   int // files the walk saw
@@ -148,6 +148,17 @@ type Result struct {
 	// Ignored is every folder the walk skipped because the library ignores
 	// it: nothing in them was added.
 	Ignored []string
+	// NotRead is every file found under Roots that could not be read, one that
+	// already failed in an earlier scan too, as full paths: not in the plan. A
+	// stopped scan lists those it knows of.
+	NotRead []string
+
+	// The counts below are of the whole library, whatever folder each file
+	// came from; zero unless the scan finished.
+
+	Pending    int // files a copy would bring in now, Sidecars included
+	Sidecars   int // how many of Pending are edit files travelling with a photo
+	LeftBehind int // files no scan could read (execute.LeftBehind)
 }
 
 // RunScan runs the pipeline over paths (nested roots pruned); a stop wraps
@@ -180,13 +191,46 @@ func (wf *Workflow) RunScan(ctx context.Context, paths []string, force bool) (Re
 	}
 	wf.log.Info("Starting scan", "paths", storedPaths)
 
+	// the walk stamps every file it finds with a higher number
+	var lastScan int64
+	if err := wf.db.QueryRowContext(ctx,
+		`SELECT COALESCE(MAX(last_seen_scan), 0) FROM file_registry`).Scan(&lastScan); err != nil {
+		return Result{}, fmt.Errorf("number of the last scan: %w", err)
+	}
 	res := Result{Roots: roots}
-	if err := wf.runPhases(ctx, &res, force); err != nil {
+	err = wf.runPhases(ctx, &res, force)
+	if err == nil {
+		err = wf.countWaiting(ctx, &res)
+	}
+	// a stopped scan's ctx is over, and its last failures may still be queued
+	flushErr := wf.db.Writer.Flush()
+	notRead, listErr := metadata.NotRead(context.WithoutCancel(ctx), wf.db, lastScan)
+	res.NotRead = notRead
+	if err != nil {
+		if missed := errors.Join(flushErr, listErr); missed != nil {
+			wf.log.Warn("Could not list every file that wasn't read", "error", missed)
+		}
 		wf.log.Error("Pipeline finished", "error", err)
+		return res, err
+	}
+	if err := errors.Join(flushErr, listErr); err != nil {
 		return res, err
 	}
 	wf.log.Info("Pipeline finished")
 	return res, nil
+}
+
+// countWaiting fills in res's counts of the whole library.
+func (wf *Workflow) countWaiting(ctx context.Context, res *Result) (err error) {
+	if res.Pending, _, err = execute.Pending(ctx, wf.db); err != nil {
+		return err
+	}
+	if res.Sidecars, err = execute.PendingSidecars(ctx, wf.db); err != nil {
+		return err
+	}
+	left, err := execute.LeftBehind(ctx, wf.db)
+	res.LeftBehind = len(left)
+	return err
 }
 
 // CheckRoots is the folders a scan of paths walks (nested ones pruned), or why

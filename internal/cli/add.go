@@ -9,7 +9,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/jammutkarsh/wandersort/pkg/core/execute"
 	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
 	"github.com/jammutkarsh/wandersort/pkg/core/workflow"
 	"github.com/jammutkarsh/wandersort/pkg/human"
@@ -173,25 +172,14 @@ func (a *app) addPlain(paths []string, force bool, res *addResult) error {
 		return fmt.Errorf("scan: %w", err)
 	}
 
-	left, err := execute.LeftBehind(ctx, a.DB())
-	if err != nil {
-		return err
-	}
-	res.Unreadable = len(left)
-	pending, _, err := execute.Pending(ctx, a.DB())
-	if err != nil {
-		return err
-	}
-	if res.Sidecars, err = execute.PendingSidecars(ctx, a.DB()); err != nil {
-		return err
-	}
-	if pending == 0 {
+	res.Unreadable, res.Sidecars = scan.LeftBehind, scan.Sidecars
+	if scan.Pending == 0 {
 		a.Log().Info(vfs.ErrNothingNew.Error(), logger.UserKey, true)
 	} else {
 		a.Log().Info("next: wandersort organise to correct the plan, or wandersort copy to copy it in", logger.UserKey, true)
 	}
-	if len(left) > 0 {
-		return withCode(exitPartial, fmt.Errorf("%s not be read; the next add tries again", human.Plural(len(left), "file could", "files could")))
+	if scan.LeftBehind > 0 {
+		return withCode(exitPartial, fmt.Errorf("%s not be read; the next add tries again", human.Plural(scan.LeftBehind, "file could", "files could")))
 	}
 	if len(scan.Unseen) > 0 {
 		return withCode(exitPartial, fmt.Errorf("%s not be opened; nothing in there was added", human.Plural(len(scan.Unseen), "folder or file could", "folders and files could")))

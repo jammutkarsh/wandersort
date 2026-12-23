@@ -97,7 +97,7 @@ Settings and the plan are written together: a library never holds settings its p
 17. `[A]` mixed-case extensions (`.JPG`, `.HeIc`), no-extension files, `.txt` → media classified, others skipped, no crash.
 18. `[A]` same file copied 3× → one duplicate group, one master; the copy in a descriptively named folder wins.
 19. `[A]` 0-byte file → skipped like a file that is not a photo; a >1 GB file → hashed; every `file_hash` is `md5:<32 hex>` and every `file_sha256` is `sha256:<64 hex>`.
-20. `[A]` an unreadable file (`chmod 000`) → run finishes with `1 file could not be read`; `admin report` ships a `READ/open/permission-denied` row; fixed and re-added → read, error row gone.
+20. `[A]` an unreadable file (`chmod 000`) → run finishes with `1 file could not be read` and exit 3, again on a second add; `admin report` ships a `READ/open/permission-denied` row; fixed and re-added → read, error row gone.
 21. `[A]` `.AAE` sidecars → no exiftool call, still a metadata row, no error row.
 22. `[H]` `esc` during Metadata, then add again → only unread files are read.
 23. `[H]` external spinning disk → `Storage detected … class=rotational concurrentReads=1`; SSD files read first in a mixed library.
