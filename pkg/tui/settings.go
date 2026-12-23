@@ -15,7 +15,8 @@ type SettingRow struct {
 	Label, Value string
 }
 
-// SettingsSavedMsg tells the shell a setting was saved.
+// SettingsSavedMsg tells the shell a setting was saved; the shell sends it
+// back when one it asked about is.
 type SettingsSavedMsg struct{}
 
 // SettingsFailedMsg tells the settings list its last save did not land.
@@ -28,6 +29,7 @@ type SettingsModel struct {
 	err      error
 	rows     func() []SettingRow
 	edit     *FormModel
+	ask      *Ask // a full-screen question about the last save
 	note     string
 	list     []SettingRow
 	cursor   int
@@ -63,8 +65,8 @@ func (m SettingsModel) firstEditable() int {
 
 func (m SettingsModel) Busy() bool { return false }
 
-// Nested reports a setting open for editing or the key list up.
-func (m SettingsModel) Nested() bool { return m.edit != nil || m.showKeys }
+// Nested reports a question, a setting open for editing or the key list up.
+func (m SettingsModel) Nested() bool { return m.ask != nil || m.edit != nil || m.showKeys }
 
 func (m SettingsModel) Init() tea.Cmd { return nil }
 
@@ -74,6 +76,14 @@ func (m SettingsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.w, m.h = msg.Width, msg.Height
 	case SettingsFailedMsg:
 		m.err, m.saved = msg.Err, false
+		return m, nil
+	case AskMsg:
+		m.ask, m.saved = &msg.Ask, false
+		m.list = m.rows() // nothing is saved until the answer
+		return m, nil
+	case SettingsSavedMsg:
+		m.err, m.saved = nil, true
+		m.list = m.rows()
 		return m, nil
 	case settingsEditDoneMsg:
 		m.edit = nil
@@ -88,6 +98,13 @@ func (m SettingsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, func() tea.Msg { return SettingsSavedMsg{} }
 		}
 		return m, nil
+	}
+	if k, ok := msg.(tea.KeyMsg); ok && m.ask != nil {
+		done, cmd := m.ask.Key(k)
+		if done {
+			m.ask = nil
+		}
+		return m, cmd
 	}
 	if m.edit != nil {
 		next, cmd := m.edit.Update(msg)
@@ -147,6 +164,9 @@ func (m SettingsModel) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m SettingsModel) View() string {
+	if m.ask != nil {
+		return m.ask.View(m.w, m.h)
+	}
 	if m.edit != nil {
 		return m.edit.View()
 	}

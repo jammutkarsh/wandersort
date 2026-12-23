@@ -16,6 +16,7 @@ import (
 	"github.com/jammutkarsh/wandersort/pkg/config"
 	"github.com/jammutkarsh/wandersort/pkg/core/library"
 	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
+	"github.com/jammutkarsh/wandersort/pkg/install/installtest"
 	"github.com/jammutkarsh/wandersort/pkg/location"
 	"github.com/jammutkarsh/wandersort/pkg/path"
 	"github.com/jammutkarsh/wandersort/pkg/tui"
@@ -53,7 +54,7 @@ func folder(t *testing.T, name string) (dir, source string) {
 func landSave(t *testing.T, m shellModel) shellModel {
 	t.Helper()
 	noPlaces := func(context.Context) (*location.Resolver, error) { return nil, nil }
-	if err := m.a.Session.UpdateSettings(context.Background(), m.a.saveDir, m.a.saveEdit, noPlaces); err != nil {
+	if err := m.a.Session.UpdateSettings(context.Background(), m.a.saveDir, m.a.saveEdit, noPlaces, false); err != nil {
 		t.Fatal(err)
 	}
 	next, _ := m.Update(replanDoneMsg{})
@@ -124,37 +125,125 @@ func TestAddTabSavesFolderRules(t *testing.T) {
 	}
 }
 
-// A rule that re-plans over Organise edits asks first and hands nothing over
-// until confirmed; ignoring a folder re-plans nothing, so it doesn't ask.
-func TestAddTabAsksBeforeEditsStartOver(t *testing.T) {
+// savingShell is rulesShell with one Organise edit waiting, able to save
+// settings as the program does.
+func savingShell(t *testing.T) shellModel {
+	t.Helper()
+	deps := installtest.Location(t)
 	m := rulesShell(t)
-	draft := filepath.Join(m.a.OutputDir(), vfs.DraftFileName)
-	if err := os.WriteFile(draft, []byte(`{"seq":1,"op":"drop"}`+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	walls, _ := folder(t, "walls")
+	m.a.Deps = deps
+	seedDraft(t, m.a.OutputDir(), vfs.Edit{Seq: 1, Op: vfs.OpDelete})
+	return m
+}
 
-	m = ruleAsked(m, tui.FolderRuleMsg{Dirs: []string{walls}, Mode: tui.ModeCopyAsIs})
-	if m.a.settingsToSave != nil || !strings.Contains(addTab(m), "Organise edits") {
-		t.Fatalf("handed over %+v; want nothing yet and a question:\n%s", m.a.settingsToSave, addTab(m))
+// settle is m once cmd ran as the program runs it, up to a settings save ending.
+func settle(t *testing.T, m shellModel, cmd tea.Cmd) shellModel {
+	t.Helper()
+	msgs := make(chan tea.Msg, 64) // room for the notes' timers, which outlive the test
+	run := func(c tea.Cmd) {
+		if c != nil {
+			go func() { msgs <- c() }()
+		}
 	}
-	next, _ := m.Update(tui.KeyMsgFor("left")) // yes
-	m = next.(shellModel)
-	next, cmd := m.Update(tui.KeyMsgFor("enter"))
-	m = next.(shellModel)
-	if cmd == nil {
-		t.Fatal("yes sent nothing")
+	run(cmd)
+	for {
+		select {
+		case msg := <-msgs:
+			if batch, ok := msg.(tea.BatchMsg); ok {
+				for _, c := range batch {
+					run(c)
+				}
+				continue
+			}
+			next, cmd := m.Update(msg)
+			m = next.(shellModel)
+			if _, ended := msg.(replanDoneMsg); ended {
+				return listed(m)
+			}
+			run(cmd)
+		case <-time.After(20 * time.Second):
+			t.Fatal("no settings save ended")
+		}
 	}
-	m = ruleAsked(m, cmd().(tui.FolderRuleMsg))
-	if m.a.settingsToSave == nil || !strings.Contains(addTab(m), "start over") {
-		t.Fatalf("confirmed: handed over %+v; want it saved and the receipt saying the edits start over:\n%s", m.a.settingsToSave, addTab(m))
-	}
-	m.a.settingsToSave = nil
+}
 
+// answerYes presses yes on the question up on the tab shown.
+func answerYes(m shellModel) (shellModel, tea.Cmd) {
+	next, _ := m.Update(tui.KeyMsgFor("left"))
+	next, cmd := next.(shellModel).Update(tui.KeyMsgFor("enter"))
+	return next.(shellModel), cmd
+}
+
+// A rule that re-plans over Organise edits asks and saves nothing until
+// confirmed, then the receipt names the folders of the drop it refused too;
+// ignoring a folder re-plans nothing, so it doesn't ask.
+func TestAddTabAsksBeforeEditsStartOver(t *testing.T) {
+	m := savingShell(t)
+	walls, source := folder(t, "walls")
+	year, _ := folder(t, "2023")
+	edits := func() int {
+		n, err := vfs.CountEdits(m.a.OutputDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	m = settle(t, m, func() tea.Msg { return tui.FolderRuleMsg{Dirs: []string{walls, year}, Mode: tui.ModeCopyAsIs} })
+	if v := addTab(m); m.replanning() || len(m.a.Settings().FolderRules) != 0 || edits() != 1 || !strings.Contains(v, "Start your Organise edits over?") {
+		t.Fatalf("rules %+v, %d edits; want nothing saved and a question:\n%s", m.a.Settings().FolderRules, edits(), v)
+	}
+	no, _ := m.Update(tui.KeyMsgFor("esc"))
+	if v := addTab(no.(shellModel)); strings.Contains(v, "Copying") || strings.Contains(v, "→ walls/") {
+		t.Errorf("answered no, yet the tab says it was saved:\n%s", v)
+	}
+
+	m, yes := answerYes(m)
+	m = settle(t, m, yes)
+	want := []config.FolderRule{{Source: source, SendTo: "walls"}}
+	if v := addTab(m); !slices.Equal(m.a.Settings().FolderRules, want) || edits() != 0 || !strings.Contains(v, "Your Organise edits were for") || !strings.Contains(v, "2023 would sit among the year folders") {
+		t.Fatalf("confirmed: rules %+v, %d edits; want %+v saved, the edits gone and the receipt saying so and why 2023 wasn't saved:\n%s", m.a.Settings().FolderRules, edits(), want, v)
+	}
+
+	seedDraft(t, m.a.OutputDir(), vfs.Edit{Seq: 1, Op: vfs.OpDelete})
 	skip, _ := folder(t, "skip")
-	m = ruleAsked(m, tui.FolderRuleMsg{Dirs: []string{skip}, Mode: tui.ModeIgnore})
-	if m.a.settingsToSave == nil || strings.Contains(addTab(m), "start over") {
-		t.Errorf("ignoring: handed over %+v; want it saved without a question:\n%s", m.a.settingsToSave, addTab(m))
+	m = settle(t, m, func() tea.Msg { return tui.FolderRuleMsg{Dirs: []string{skip}, Mode: tui.ModeIgnore} })
+	if v := addTab(m); len(m.a.Settings().FolderRules) != 2 || edits() != 1 || strings.Contains(v, "Your Organise edits") {
+		t.Errorf("ignoring: rules %+v, %d edits; want it saved without a question:\n%s", m.a.Settings().FolderRules, edits(), v)
+	}
+}
+
+// A setting that re-plans over Organise edits asks on the Settings tab and
+// saves nothing until confirmed, also when the tab was left while it saved.
+func TestSettingsAskBeforeEditsStartOver(t *testing.T) {
+	for _, left := range []bool{false, true} {
+		m := savingShell(t)
+		m.openSettings()
+		was := ansi.Strip(m.screens[tabSettings].View())
+		byDevice := func(s *config.Settings) error { s.Rules = []string{vfs.RuleDevice}; return nil }
+		shown := m.a.Settings()
+		if err := byDevice(&shown); err != nil {
+			t.Fatal(err)
+		}
+		m.a.settingsToSave, m.a.saveEdit, m.a.saveDir = &shown, byDevice, m.a.OutputDir()
+		saving := m.settingsSaved("Settings saved.")
+		if left {
+			m.screens[tabSettings], m.tab = nil, tabScan
+		}
+		m = settle(t, m, saving)
+		if v := ansi.Strip(m.View()); m.tab != tabSettings || len(m.a.Settings().Rules) != 0 || !strings.Contains(v, "Start your Organise edits over?") {
+			t.Fatalf("left %v: tab %d, rules %v; want nothing saved and a question on Settings:\n%s", left, m.tab, m.a.Settings().Rules, v)
+		}
+		no, _ := m.Update(tui.KeyMsgFor("esc"))
+		if v := ansi.Strip(no.(shellModel).screens[tabSettings].View()); v != was {
+			t.Errorf("left %v: answered no, Settings shows\n%s\nwant it as it was:\n%s", left, v, was)
+		}
+
+		m, yes := answerYes(m)
+		m = settle(t, m, yes)
+		if v := ansi.Strip(m.View()); !slices.Equal(m.a.Settings().Rules, []string{vfs.RuleDevice}) || !strings.Contains(v, "Camera") || !strings.Contains(v, "Saved.") {
+			t.Errorf("left %v: confirmed: rules %v; want them saved and listed:\n%s", left, m.a.Settings().Rules, v)
+		}
 	}
 }
 
@@ -188,7 +277,7 @@ func TestAddTabListsTheLibrarysRulesOnceOpen(t *testing.T) {
 	saved := config.DefaultSettings()
 	saved.FolderRules = []config.FolderRule{{Source: source, SendTo: "walls"}}
 	noPlaces := func(context.Context) (*location.Resolver, error) { return nil, nil }
-	if err := m.a.Session.SaveSettings(context.Background(), m.a.OutputDir(), m.a.Settings(), saved, noPlaces); err != nil {
+	if err := m.a.Session.SaveSettings(context.Background(), m.a.OutputDir(), m.a.Settings(), saved, noPlaces, false); err != nil {
 		t.Fatal(err)
 	}
 	next, _ := m.Update(m.refresh()())
@@ -208,7 +297,7 @@ func TestAddTabListsRulesOffTheUIGoroutine(t *testing.T) {
 	_, source := folder(t, "walls")
 	saved := m.a.Settings()
 	saved.FolderRules = []config.FolderRule{{Source: source, SendTo: "walls"}}
-	if err := m.a.Session.SaveSettings(ctx, m.a.OutputDir(), m.a.Settings(), saved, noPlaces); err != nil {
+	if err := m.a.Session.SaveSettings(ctx, m.a.OutputDir(), m.a.Settings(), saved, noPlaces, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -371,7 +460,7 @@ func TestSettingsRowSavesOnlyItsOwnFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	noPlaces := func(context.Context) (*location.Resolver, error) { return nil, nil }
-	if err := m.a.Session.UpdateSettings(m.ctx, m.a.saveDir, m.a.saveEdit, noPlaces); !errors.Is(err, library.ErrLibraryChanged) {
+	if err := m.a.Session.UpdateSettings(m.ctx, m.a.saveDir, m.a.saveEdit, noPlaces, false); !errors.Is(err, library.ErrLibraryChanged) {
 		t.Errorf("a row opened on %s saved into %s: %v, want ErrLibraryChanged", before, m.a.OutputDir(), err)
 	}
 	if !m.a.Settings().CollapseLevels {
@@ -529,7 +618,7 @@ func TestSettingsRowShowsTheLibrarysSettings(t *testing.T) {
 	m := rulesShell(t)
 	noPlaces := func(context.Context) (*location.Resolver, error) { return nil, nil }
 	layout := func(s *config.Settings) error { s.Rules = []string{"date", "location"}; return nil }
-	if err := m.a.Session.UpdateSettings(m.ctx, m.a.OutputDir(), layout, noPlaces); err != nil {
+	if err := m.a.Session.UpdateSettings(m.ctx, m.a.OutputDir(), layout, noPlaces, false); err != nil {
 		t.Fatal(err)
 	}
 	form := m.a.newSettingsForm(m.ctx, func() (*location.Resolver, error) { return nil, nil })
@@ -545,23 +634,5 @@ func TestSettingsRowShowsTheLibrarysSettings(t *testing.T) {
 	m.settingsSaved("Settings saved.")
 	if v := addTab(m); strings.Contains(v, "start over") || !strings.Contains(v, "→ walls/") {
 		t.Errorf("an unchanged row should change nothing and keep walls listed (handed over %+v):\n%s", m.a.settingsToSave, v)
-	}
-}
-
-// A drop that asks first still names, once saved, the folders it refused.
-func TestAddTabNamesRefusedFoldersAfterTheQuestion(t *testing.T) {
-	m := rulesShell(t)
-	if err := os.WriteFile(filepath.Join(m.a.OutputDir(), vfs.DraftFileName), []byte(`{"seq":1,"op":"drop"}`+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	walls, _ := folder(t, "walls")
-	year, _ := folder(t, "2023")
-	m = ruleAsked(m, tui.FolderRuleMsg{Dirs: []string{walls, year}, Mode: tui.ModeCopyAsIs})
-	next, _ := m.Update(tui.KeyMsgFor("left")) // yes
-	m = next.(shellModel)
-	next, yes := m.Update(tui.KeyMsgFor("enter"))
-	m = ruleAsked(next.(shellModel), yes().(tui.FolderRuleMsg))
-	if v := addTab(m); !strings.Contains(v, "Copying") || !strings.Contains(v, "2023 would sit among the year folders") {
-		t.Errorf("the receipt after the question should name walls and say why 2023 wasn't saved:\n%s", v)
 	}
 }

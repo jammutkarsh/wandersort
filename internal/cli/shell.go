@@ -452,11 +452,21 @@ func (m shellModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.forward(tabScan, homeMsg(m.lib))
 		return m, tea.Batch(cmd, rules, m.forward(tabScan, tui.HomeNoteMsg{Text: msg.note}))
 
+	case settingsSave: // yes to the question askOverEdits put up
+		cmd := m.startSave(msg)
+		if msg.tab == tabSettings {
+			cmd = tea.Batch(cmd, m.forward(tabSettings, tui.SettingsSavedMsg{}))
+		}
+		return m, cmd
+
 	case replanDoneMsg:
 		m.a.settingsToSave, m.a.saveEdit = nil, nil // landed or not, the library's own settings are the ones to show
 		rules := m.refresh()                        // the plan was just rewritten
 		if msg.err == nil {
 			return m, rules
+		}
+		if errors.Is(msg.err, library.ErrDiscardsEdits) {
+			return m, tea.Batch(rules, m.askOverEdits(msg.save))
 		}
 		unsaved := errors.New("settings not saved, the old ones still apply: " + explain.Error(msg.err))
 		cmd := tea.Batch(rules, m.forward(tabScan, tui.HomeErrMsg{Err: unsaved}))
@@ -673,22 +683,69 @@ func (m shellModel) handleLeave(l tui.Leave) (tea.Model, tea.Cmd) {
 // screen, built over the plan before the save. Neither is reachable during a
 // scan, so no workflow is retargeted.
 func (m *shellModel) settingsSaved(receipt string) tea.Cmd {
-	// only the home screen shows the receipt, so it is lost if a
-	// finished scan screen still holds the tab
-	cmd := m.forward(tabScan, tui.HomeNoteMsg{Text: receipt})
-
 	s := m.a.settingsToSave
 	if s == nil || (m.a.DB() != nil && s.Equal(m.a.Settings())) {
 		m.a.settingsToSave = nil
-		return cmd // a visit that changed nothing throws no plan away
+		return m.forward(tabScan, tui.HomeNoteMsg{Text: receipt}) // a visit that changed nothing throws no plan away
 	}
+	return m.startSave(settingsSave{shown: *s, edit: m.a.saveEdit, dir: m.a.saveDir, receipt: receipt, tab: tabSettings})
+}
+
+// settingsSave is a settings change handed over: edit, made on the settings of
+// the library in dir as they are when it lands (Session.UpdateSettings).
+type settingsSave struct {
+	shown   config.Settings // what the screens show meanwhile
+	edit    func(*config.Settings) error
+	dir     string
+	receipt string // what the Add tab says as it saves
+	tab     int    // where the question about Organise edits goes
+	// overEdits is the user's yes to losing the Organise edits
+	overEdits bool
+}
+
+// startSave saves s off the UI goroutine: shown and counted as saved from now,
+// so nothing else saves meanwhile. Only the folder input shows the receipt, so
+// it is lost if a finished scan screen still holds the tab.
+func (m *shellModel) startSave(s settingsSave) tea.Cmd {
+	m.a.settingsToSave, m.a.saveEdit, m.a.saveDir = &s.shown, s.edit, s.dir
 	m.screens[tabReview] = nil
 	rules := m.refresh()
-	if m.lib.HasEdits() && !s.SamePlan(m.a.Settings()) {
-		cmd = m.forward(tabScan, tui.HomeNoteMsg{Text: receipt + " Your Organise edits were for the old folders, so they start over."})
+	receipt := s.receipt
+	if s.overEdits && m.lib.HasEdits() {
+		receipt += " Your Organise edits were for the old folders, so they start over."
 	}
-	a, dir, edit := m.a, m.a.saveDir, m.a.saveEdit
-	return tea.Batch(cmd, rules, m.save(func(ctx context.Context) error { return a.UpdateSettings(ctx, dir, edit) }))
+	a, ctx := m.a, m.ctx
+	return tea.Batch(rules, m.forward(tabScan, tui.HomeNoteMsg{Text: receipt}), func() tea.Msg {
+		err := a.UpdateSettings(ctx, s.dir, s.edit, s.overEdits)
+		if err != nil && !errors.Is(err, library.ErrDiscardsEdits) {
+			// logged as well as shown: the library keeps the settings its plan was built from
+			a.Log().Warn("Settings not saved; the library keeps its old settings and plan. Save them again.",
+				logger.UserKey, true, "error", err)
+		}
+		return replanDoneMsg{save: s, err: err}
+	})
+}
+
+// askOverEdits asks, on the tab s came from, before saving s over the Organise
+// edits it was refused for; yes sends it back to save.
+func (m *shellModel) askOverEdits(s settingsSave) tea.Cmd {
+	s.overEdits = true
+	sorts := "This sorts the files not copied yet again"
+	var open tea.Cmd
+	if s.tab == tabScan {
+		sorts += " (a folder copied as is, or no longer, or a duplicate's other copy to bring in)"
+	} else if m.screens[s.tab] == nil {
+		open = m.openSettings() // left while the save ran
+	}
+	m.tab = s.tab
+	return tea.Batch(open,
+		m.forward(tabScan, tui.HomeNoteMsg{}), // its receipt: nothing was saved
+		m.forward(s.tab, tui.AskMsg{Ask: tui.Ask{
+			Title:  "Start your Organise edits over?",
+			Detail: sorts + ", so the edits made in Organise are lost.",
+			Action: "go ahead",
+			Msg:    s,
+		}}))
 }
 
 // saveFolderRule works out the folder rules the Add tab asked for off the UI
@@ -702,7 +759,7 @@ func (m *shellModel) saveFolderRule(msg tui.FolderRuleMsg) tea.Cmd {
 	}
 	before := m.a.Settings()
 	m.a.settingsToSave = &before // in flight: shown as it was until the rules are known
-	a, paths, ctx := m.a, path.New(), m.ctx
+	paths, ctx := path.New(), m.ctx
 	ruleEdit := m.a.ruleEdit
 	if ruleEdit == nil {
 		ruleEdit = folderRuleEdit
@@ -711,7 +768,7 @@ func (m *shellModel) saveFolderRule(msg tui.FolderRuleMsg) tea.Cmd {
 		// each folder once ('a' and 'a/' alike); one core refuses, or whose
 		// drive doesn't answer, is named, the rest saved. Every look at disk
 		// is bounded: a hung share never leaves the change in flight.
-		refused := msg.Refused // said before a question about the same drop
+		var refused []string
 		seen := map[string]bool{}
 		dirs := msg.Dirs
 		msg.Dirs = nil
@@ -740,7 +797,7 @@ func (m *shellModel) saveFolderRule(msg tui.FolderRuleMsg) tea.Cmd {
 			msg.Dirs = append(msg.Dirs, dir)
 		}
 		if len(msg.Dirs) == 0 {
-			return ruleCheckedMsg{msg: msg, err: errors.New(strings.Join(refused, " "))}
+			return ruleCheckedMsg{err: errors.New(strings.Join(refused, " "))}
 		}
 		edit := ruleEdit(paths, msg)
 		var after config.Settings
@@ -753,13 +810,9 @@ func (m *shellModel) saveFolderRule(msg tui.FolderRuleMsg) tea.Cmd {
 			receipt = strings.Join(append([]string{ruleReceipt(paths, before, after, msg)}, refused...), " ")
 			return nil
 		}); err != nil {
-			return ruleCheckedMsg{msg: msg, err: err}
+			return ruleCheckedMsg{err: err}
 		}
-		checked := ruleCheckedMsg{msg: msg, edit: edit, after: after, receipt: receipt, refused: refused}
-		if !msg.Confirmed && !after.Equal(before) {
-			checked.ask, checked.err = a.ReplansOverEdits(ctx, edit)
-		}
-		return checked
+		return ruleCheckedMsg{edit: edit, after: after, receipt: receipt}
 	}
 }
 
@@ -770,57 +823,28 @@ func (m *shellModel) nothingSaved() {
 	m.forward(tabScan, tui.HomeRulesMsg{Rules: m.a.rulesHere})
 }
 
-// ruleCheckedMsg is a folder rule change worked out: the settings it makes,
-// what to say, and whether to ask before it re-plans over Organise edits.
+// ruleCheckedMsg is a folder rule change worked out: the settings it makes and
+// what to say.
 type ruleCheckedMsg struct {
-	msg     tui.FolderRuleMsg
 	edit    func(*config.Settings) error
 	after   config.Settings
 	receipt string
-	refused []string // what receipt says about folders not saved
-	ask     bool
 	err     error
 }
 
-// ruleChecked asks first or saves the change worked out (Session.UpdateSettings,
-// made on the library's settings as they are when it lands), and lists the
-// rules again at once.
+// ruleChecked saves the change worked out, and lists the rules again at once.
 func (m *shellModel) ruleChecked(c ruleCheckedMsg) tea.Cmd {
-	before := m.a.Settings()
 	switch {
 	case c.err != nil:
 		m.a.settingsToSave = nil
 		m.nothingSaved()
 		return m.forward(tabScan, tui.HomeErrMsg{Err: c.err})
-	case c.after.Equal(before):
+	case c.after.Equal(m.a.Settings()):
 		m.a.settingsToSave = nil
 		m.nothingSaved()
 		return m.forward(tabScan, tui.HomeNoteMsg{Text: c.receipt})
-	case c.ask:
-		m.a.settingsToSave = nil
-		confirmed := c.msg
-		confirmed.Confirmed, confirmed.Refused = true, c.refused
-		// listed as saved until the answer: a no leaves the folder as it was
-		return tea.Batch(m.listRules(), m.forward(tabScan, tui.HomeAskMsg{Ask: tui.Ask{
-			Title:  "Start your Organise edits over?",
-			Detail: "This sorts the files not copied yet again (a folder copied as is, or no longer, or a duplicate's other copy to bring in), so the edits made in Organise are lost.",
-			Action: "go ahead",
-			Msg:    confirmed,
-		}}))
 	}
-	// handed over: shown and saved from now, and nothing else saves meanwhile
-	after := c.after
-	m.a.settingsToSave, m.a.saveEdit, m.a.saveDir = &after, c.edit, m.a.OutputDir()
-	m.screens[tabReview] = nil
-	rules := m.refresh()
-	receipt := c.receipt
-	// confirmed: it was asked about, so it re-plans, an ignore that strands a duplicate too
-	if m.lib.HasEdits() && (!after.SamePlan(before) || c.msg.Confirmed) {
-		receipt += " Your Organise edits were for the old folders, so they start over."
-	}
-	a, dir, edit := m.a, m.a.saveDir, m.a.saveEdit
-	return tea.Batch(rules, m.forward(tabScan, tui.HomeNoteMsg{Text: receipt}),
-		m.save(func(ctx context.Context) error { return a.UpdateSettings(ctx, dir, edit) }))
+	return m.startSave(settingsSave{shown: c.after, edit: c.edit, dir: m.a.OutputDir(), receipt: c.receipt, tab: tabScan})
 }
 
 // folderRuleEdit is the settings change msg asks for: every folder in it made
@@ -878,20 +902,9 @@ type libraryEmptiedMsg struct {
 }
 
 // replanDoneMsg reports a settings save ending; only a failure says anything.
-type replanDoneMsg struct{ err error }
-
-// save runs a settings save off the UI goroutine and reports how it ended.
-func (m *shellModel) save(run func(context.Context) error) tea.Cmd {
-	a, ctx := m.a, m.ctx
-	return func() tea.Msg {
-		if err := run(ctx); err != nil {
-			// logged as well as shown: the library keeps the settings its plan was built from
-			a.Log().Warn("Settings not saved; the library keeps its old settings and plan. Save them again.",
-				logger.UserKey, true, "error", err)
-			return replanDoneMsg{err: err}
-		}
-		return replanDoneMsg{}
-	}
+type replanDoneMsg struct {
+	save settingsSave
+	err  error
 }
 
 // handleSwitch takes the review screen the scan hands over once its plan is

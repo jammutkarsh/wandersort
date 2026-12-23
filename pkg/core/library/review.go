@@ -52,7 +52,7 @@ func (s *Session) Review(ctx context.Context, places func(context.Context) (*loc
 	defer cancel()
 	s.reviewMu.Lock()
 	defer s.reviewMu.Unlock()
-	if r := s.review; r != nil && !r.Stale() {
+	if r := s.review; r != nil && !r.Stale() && !s.Work.Rewriting() {
 		return r, nil
 	}
 	var resolver *location.Resolver

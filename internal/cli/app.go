@@ -168,9 +168,9 @@ func (a *app) Restore(ctx context.Context) error {
 	return explainBusy(a.Session.Restore(ctx))
 }
 
-func (a *app) UpdateSettings(ctx context.Context, dir string, edit func(*config.Settings) error) error {
+func (a *app) UpdateSettings(ctx context.Context, dir string, edit func(*config.Settings) error, overEdits bool) error {
 	places := func(ctx context.Context) (*location.Resolver, error) { return a.Deps.Location(ctx) }
-	return explainBusy(a.Session.UpdateSettings(ctx, dir, edit, places))
+	return explainBusy(a.Session.UpdateSettings(ctx, dir, edit, places, overEdits))
 }
 
 // shownSettings is what the settings screens show: a save on its way, else the library's.
