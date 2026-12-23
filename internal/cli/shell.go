@@ -1122,9 +1122,7 @@ func (m shellModel) scanRunning() bool {
 	return s != nil && s.Busy()
 }
 
-// replanning reports a settings save handed over or running: the plan is about
-// to be replaced. Set on the UI goroutine, so the very next message finds it.
-func (m shellModel) replanning() bool { return m.a.settingsToSave != nil || m.a.Work.Rewriting() }
+func (m shellModel) replanning() bool { return m.a.replanning() }
 
 // place installs a new screen, sized to the current window, and inits it.
 func (m *shellModel) place(tab int, s tui.Tab) tea.Cmd {

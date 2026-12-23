@@ -378,6 +378,35 @@ func TestYesBesideARunningSaveIsRefused(t *testing.T) {
 	}
 }
 
+// A row finished while another's save runs is refused, and the save running
+// still shows and lands.
+func TestSettingsRowBesideARunningSaveIsRefused(t *testing.T) {
+	m := rulesShell(t)
+	m.a.Deps = installtest.Location(t)
+	noTowns := func() (*location.Resolver, error) { return nil, nil }
+	m.openSettings()
+	first := m.a.newSettingsForm(m.ctx, noTowns)
+	first.collapse = false
+	if err := first.save(); err != nil {
+		t.Fatal(err)
+	}
+	saving := m.settingsSaved("")
+	want := *m.a.settingsToSave
+
+	second := m.a.newSettingsForm(m.ctx, noTowns)
+	second.mergeDays = false
+	if err := second.save(); !errors.Is(err, library.ErrReplanning) {
+		t.Errorf("a second row saved beside a running save = %v, want ErrReplanning", err)
+	}
+	if got := m.a.shownSettings(); !got.Equal(want) {
+		t.Errorf("shown %+v, want the save running: %+v", got, want)
+	}
+	m = settle(t, m, saving)
+	if got := m.a.Settings(); !got.Equal(want) {
+		t.Errorf("settings %+v, want the first row's %+v", got, want)
+	}
+}
+
 // Folders dropped together are one change, saved in one go with both rules
 // and one receipt naming each.
 func TestAddTabSavesFoldersDroppedTogether(t *testing.T) {

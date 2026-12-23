@@ -71,7 +71,7 @@ Run the binary with `HOME` pointed at a scratch folder: `--output-path` becomes 
 
 Settings and the plan are written together: a library never holds settings its plan was not built from. Use a library of a few thousand files so a re-plan lasts long enough to act during it; close the app before any `sqlite3` step (the app holds the database exclusively).
 
-9d. `[H]` change Folder layout → Add says "Settings saved."; until the re-plan lands, `shift+tab` skips Organise, Copy and Settings, and a new scan answers "still saving the new settings; try again in a moment"; then Organise shows the new layout.
+9d. `[H]` change Folder layout → Add says "Settings saved."; until the re-plan lands, `shift+tab` skips Organise, Copy and Settings, and a new scan, or another Settings row finished meanwhile, answers "still saving the new settings; try again in a moment"; then Organise shows the new layout.
 9d.1. `[H]` rename a folder in Organise, then change Folder layout → Settings asks "Start your Organise edits over?"; cancel → the list shows the old layout, Organise the rename; again and go ahead → Settings lists the new layout with "Saved.", Add's receipt says the edits start over.
 9d.2. `[H]` with Organise edits waiting, change Folder layout and at once open the Home row; when the question comes up cancel it, then save a home town and go ahead → Settings lists the home town and still the old layout.
 9e. `[H]` change Folder layout, then `esc esc` mid re-plan → the first esc warns "esc again to quit — stops the re-plan, the settings stay as they were", the second quits at once; relaunch → Settings shows the old layout, Organise the old folders. `ctrl+c` instead of `esc esc` → same.

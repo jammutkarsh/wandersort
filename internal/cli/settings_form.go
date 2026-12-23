@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/jammutkarsh/wandersort/pkg/config"
+	"github.com/jammutkarsh/wandersort/pkg/core/library"
 	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
 	"github.com/jammutkarsh/wandersort/pkg/install"
 	"github.com/jammutkarsh/wandersort/pkg/location"
@@ -259,6 +260,9 @@ func (f *settingsForm) answer(home string) func(*config.Settings) {
 // save hands the changed answers to the shell, which sets them, and nothing else,
 // on the settings of the library the form was opened on.
 func (f *settingsForm) save() error {
+	if f.a.replanning() { // another row's save: its state stays its own
+		return library.ErrReplanning
+	}
 	resolver, _ := f.geonames() // none: the typed town is kept as typed
 	home, err := resolver.TownName(f.ctx, f.home)
 	if err != nil {
