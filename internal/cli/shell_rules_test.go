@@ -248,6 +248,46 @@ func TestSettingsAskBeforeEditsStartOver(t *testing.T) {
 	}
 }
 
+// Yes to a question left up while another save runs starts no second save: the
+// tab asked on says why, and the save running still shows and lands.
+func TestYesBesideARunningSaveIsRefused(t *testing.T) {
+	for name, tab := range map[string]int{"Add": tabScan, "Settings": tabSettings} {
+		t.Run(name, func(t *testing.T) {
+			m := savingShell(t)
+			m.openSettings()
+			dir := m.a.OutputDir()
+			byDevice := func(s *config.Settings) error { s.Rules = []string{vfs.RuleDevice}; return nil }
+			m = settle(t, m, m.startSave(settingsSave{shown: m.a.Settings(), edit: byDevice, dir: dir, tab: tab}))
+
+			eachDay := func(s *config.Settings) error { s.MergeSameLocationDays = false; return nil }
+			first := m.a.Settings()
+			if err := eachDay(&first); err != nil {
+				t.Fatal(err)
+			}
+			saving := m.startSave(settingsSave{shown: first, edit: eachDay, dir: dir, tab: tab, overEdits: true})
+			running := m.a.settingsToSave
+
+			m, yes := answerYes(m)
+			answer, ok := yes().(settingsSave)
+			if !ok {
+				t.Fatal("no question was up to answer")
+			}
+			next, _ := m.Update(answer)
+			m = next.(shellModel)
+			if m.a.settingsToSave != running {
+				t.Errorf("the save running is shown as %+v, want its own %+v", m.a.settingsToSave, first)
+			}
+			if v := strings.Join(strings.Fields(ansi.Strip(m.screens[tab].View())), " "); !strings.Contains(v, library.ErrReplanning.Error()) {
+				t.Errorf("the tab asked on doesn't say why nothing was saved:\n%s", v)
+			}
+			m = settle(t, m, saving)
+			if got := m.a.Settings(); !got.Equal(first) {
+				t.Errorf("settings %+v, want the first save's %+v", got, first)
+			}
+		})
+	}
+}
+
 // Folders dropped together are one change, saved in one go with both rules
 // and one receipt naming each.
 func TestAddTabSavesFoldersDroppedTogether(t *testing.T) {

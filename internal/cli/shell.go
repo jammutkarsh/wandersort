@@ -453,6 +453,12 @@ func (m shellModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmd, rules, m.forward(tabScan, tui.HomeNoteMsg{Text: msg.note}))
 
 	case settingsSave: // yes to the question askOverEdits put up
+		if m.replanning() { // another save started since: its state stays its own
+			if msg.tab == tabSettings {
+				return m, m.forward(tabSettings, tui.SettingsFailedMsg{Err: library.ErrReplanning})
+			}
+			return m, m.forward(tabScan, tui.HomeErrMsg{Err: library.ErrReplanning})
+		}
 		cmd := m.startSave(msg)
 		if msg.tab == tabSettings {
 			cmd = tea.Batch(cmd, m.forward(tabSettings, tui.SettingsSavedMsg{}))
