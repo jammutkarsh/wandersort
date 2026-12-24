@@ -91,7 +91,7 @@ func TestIgnoreFolder(t *testing.T) {
 	}
 }
 
-// Ignored folders change what a scan records, not how the plan is laid out.
+// Folder rules wait for the next scan; everything else is the plan's now.
 func TestSamePlan(t *testing.T) {
 	base := Settings{Rules: []string{"date"}, FolderRules: []FolderRule{{Source: "/a"}, {Source: "/t", SendTo: "T"}}}
 	tests := []struct {
@@ -101,7 +101,8 @@ func TestSamePlan(t *testing.T) {
 	}{
 		{"another ignored folder", Settings{Rules: []string{"date"}, FolderRules: []FolderRule{{Source: "/t", SendTo: "T"}, {Source: "/b"}}}, true},
 		{"another layout", Settings{Rules: []string{"location"}, FolderRules: base.FolderRules}, false},
-		{"a folder sent elsewhere", Settings{Rules: []string{"date"}, FolderRules: []FolderRule{{Source: "/a"}, {Source: "/t", SendTo: "U"}}}, false},
+		{"a folder sent elsewhere", Settings{Rules: []string{"date"}, FolderRules: []FolderRule{{Source: "/a"}, {Source: "/t", SendTo: "U"}}}, true},
+		{"no rules", Settings{Rules: []string{"date"}}, true},
 	}
 	for _, tt := range tests {
 		if got := base.SamePlan(tt.other); got != tt.same {

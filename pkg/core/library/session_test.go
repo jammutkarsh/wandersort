@@ -13,9 +13,12 @@ import (
 	"github.com/jammutkarsh/wandersort/pkg/core/verify"
 
 	"github.com/jammutkarsh/wandersort/pkg/config"
+	"github.com/jammutkarsh/wandersort/pkg/core/execute"
 	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
+	"github.com/jammutkarsh/wandersort/pkg/core/workflow"
 	"github.com/jammutkarsh/wandersort/pkg/db"
 	"github.com/jammutkarsh/wandersort/pkg/db/dbtest"
+	"github.com/jammutkarsh/wandersort/pkg/install/installtest"
 	"github.com/jammutkarsh/wandersort/pkg/location"
 	"github.com/jammutkarsh/wandersort/pkg/lock"
 	"github.com/jammutkarsh/wandersort/pkg/logger"
@@ -399,11 +402,11 @@ func TestSaveSettingsRefusesSettingsReadBefore(t *testing.T) {
 	}
 }
 
-// Ignoring a folder whose planned file has a twin elsewhere that the plan
-// never elected re-plans, so the twin is copied: the ignore alone would leave
-// that photo copied by nobody while every count says nothing is left. The
-// question before it is asked too.
-func TestIgnoringAPlannedDuplicateReplans(t *testing.T) {
+// A folder rule waits for the next scan: saving it plans nothing and keeps the
+// Organise edits, and while a copy would go against it, one is refused. A rule
+// that changes nothing planned refuses none, and taking it back ends the wait.
+// The scan, of no folder too, sorts by the rules.
+func TestFolderRulesWaitForAScan(t *testing.T) {
 	ctx := context.Background()
 	s := testSession(t)
 	if err := s.Open(ctx); err != nil {
@@ -414,43 +417,80 @@ func TestIgnoringAPlannedDuplicateReplans(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	card, junk := filepath.Join(base, "card"), filepath.Join(base, "Junk")
-	for _, dir := range []string{card, junk} {
-		if err := os.Mkdir(dir, 0o755); err != nil {
+	dir := func(name string) string {
+		d := filepath.Join(base, name)
+		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
+		return d
 	}
-	// both copies of IMG_2 ignored: nothing to bring in, so no re-plan
-	dbtest.SeedFile(t, s.DB(), 3, path.ToSourcePath(junk), "IMG_2.jpg", 5)
-	dbtest.SeedHash(t, s.DB(), 3, "other")
-	dbtest.SeedFile(t, s.DB(), 4, path.ToSourcePath(filepath.Join(junk, "sub")), "IMG_2.jpg", 5)
-	dbtest.SeedHash(t, s.DB(), 4, "other")
-	dbtest.SeedEntry(t, s.DB(), 3, path.ToSourcePath(filepath.Join(junk, "IMG_2.jpg")), "2024/IMG_2.jpg")
-	if stranded, err := vfs.IgnoringStrandsDuplicates(ctx, s.DB(), []string{path.ToSourcePath(junk)}); err != nil || stranded {
-		t.Errorf("both copies ignored: stranded = %v, %v; want false", stranded, err)
+	card, walls, junk, other := dir("card"), dir("card/walls"), dir("Junk"), dir("other")
+	seed := func(id int64, in, name, hash string) {
+		dbtest.SeedFile(t, s.DB(), id, path.ToSourcePath(in), name, 5)
+		dbtest.SeedHash(t, s.DB(), id, hash)
 	}
-	dbtest.SeedFile(t, s.DB(), 1, path.ToSourcePath(card), "IMG_1.jpg", 5)
-	dbtest.SeedHash(t, s.DB(), 1, "same")
-	dbtest.SeedFile(t, s.DB(), 2, path.ToSourcePath(junk), "IMG_1.jpg", 5)
-	dbtest.SeedHash(t, s.DB(), 2, "same")
-	dbtest.SeedEntry(t, s.DB(), 2, path.ToSourcePath(filepath.Join(junk, "IMG_1.jpg")), "2024/IMG_1.jpg") // the copy elected
-	seedDraft := filepath.Join(s.OutputDir(), vfs.DraftFileName)
-	if err := os.WriteFile(seedDraft, []byte(`{"seq":1,"op":"drop"}`+"\n"), 0o644); err != nil {
+	planned := func(id int64, in, name string) {
+		dbtest.SeedEntry(t, s.DB(), id, path.ToSourcePath(filepath.Join(in, name)), "2024/"+name)
+	}
+	seed(1, card, "IMG_1.jpg", "same") // the twin not planned
+	seed(2, junk, "IMG_1.jpg", "same")
+	planned(2, junk, "IMG_1.jpg")
+	seed(3, walls, "sea.jpg", "sea")
+	planned(3, walls, "sea.jpg")
+	draft := filepath.Join(s.OutputDir(), vfs.DraftFileName)
+	if err := os.WriteFile(draft, []byte(`{"seq":1,"op":"drop"}`+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := s.UpdateSettings(ctx, s.OutputDir(), ignoring(junk), noPlaces, false); !errors.Is(err, ErrDiscardsEdits) {
-		t.Errorf("UpdateSettings = %v; want ErrDiscardsEdits: the ignore re-plans over the edits", err)
+	copyAsIs := func(dir string) func(*config.Settings) error {
+		return func(st *config.Settings) error { _, err := vfs.CopyAsIs(st, r, dir); return err }
 	}
-	if err := s.UpdateSettings(ctx, s.OutputDir(), ignoring(junk), noPlaces, true); err != nil {
+	drop := func(dirs ...string) func(*config.Settings) error {
+		return func(st *config.Settings) error {
+			for _, d := range dirs {
+				st.DropFolderRule(r, d)
+			}
+			return nil
+		}
+	}
+	for _, step := range []struct {
+		name  string
+		edit  func(*config.Settings) error
+		waits bool
+	}{
+		{"a folder with nothing planned copied as is", copyAsIs(other), false},
+		{"a planned folder copied as is", copyAsIs(card), true},
+		{"a folder in it copied on its own", copyAsIs(walls), true},
+		{"those rules taken back", drop(card, walls), false},
+		{"the planned copy of a photo ignored", ignoring(junk), true},
+		{"the ignore taken back", drop(junk), false},
+		{"copied as is again", copyAsIs(card), true},
+	} {
+		if err := s.UpdateSettings(ctx, s.OutputDir(), step.edit, noPlaces, false); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		st := s.State(ctx)
+		_, planErr := s.CopyPlan(ctx)
+		if st.RulesWait != step.waits || st.CanCopy() == step.waits || errors.Is(planErr, ErrRulesWait) != step.waits || st.Edits != 1 {
+			t.Errorf("%s: waits %v, can copy %v, CopyPlan %v, %d edits; want waits %v and the edit kept", step.name, st.RulesWait, st.CanCopy(), planErr, st.Edits, step.waits)
+		}
+	}
+	if _, err := s.Copy(ctx, execute.Options{}); !errors.Is(err, ErrRulesWait) {
+		t.Errorf("Copy = %v, want ErrRulesWait", err)
+	}
+
+	exiftool := installtest.Exiftool(t)
+	if _, err := s.Scan(ctx, nil, false, workflow.Deps{
+		Exiftool: func(context.Context) (string, error) { return exiftool, nil }, Location: noPlaces,
+	}); err != nil {
 		t.Fatal(err)
 	}
-	p, err := s.CopyPlan(ctx)
-	if err != nil {
+	var target string
+	if err := s.DB().SQL.GetContext(ctx, &target, `SELECT target_path FROM virtual_fs_entries WHERE file_id = 3`); err != nil {
 		t.Fatal(err)
 	}
-	if p.Files != 1 {
-		t.Errorf("CopyPlan after ignoring the copy planned: %d files, want the twin outside it planned instead", p.Files)
+	if st := s.State(ctx); st.RulesWait || !st.CanCopy() || target != "card/walls/sea.jpg" {
+		t.Errorf("after the scan: waits %v, can copy %v, sea.jpg goes to %q; want it sorted by the rule", st.RulesWait, st.CanCopy(), target)
 	}
 }
 

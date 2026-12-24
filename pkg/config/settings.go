@@ -95,14 +95,11 @@ func (s Settings) Equal(o Settings) bool {
 	return errA == nil && errB == nil && bytes.Equal(a, b)
 }
 
-// SamePlan reports whether s and o differ at most in their ignored folders,
-// which change what the next scan records, not how the plan is laid out.
+// SamePlan reports whether s and o differ at most in their folder rules, which
+// the next scan sorts by: saving them changes no plan (SaveFolderRules).
 func (s Settings) SamePlan(o Settings) bool {
-	notIgnored := func(s Settings) Settings {
-		s.FolderRules = slices.DeleteFunc(slices.Clone(s.FolderRules), func(r FolderRule) bool { return r.SendTo == "" })
-		return s
-	}
-	return notIgnored(s).Equal(notIgnored(o))
+	s.FolderRules, o.FolderRules = nil, nil
+	return s.Equal(o)
 }
 
 // IgnoredFolders is every folder no scan walks into, in source-path form.
@@ -410,6 +407,46 @@ func SettingsSaved(ctx context.Context, database *db.DB) (bool, error) {
 	return saved, nil
 }
 
+// SaveFolderRules writes s, which differs from before, the library's settings
+// now, in its folder rules alone, and keeps the rules the plan was built from
+// (PlanRules) until a plan is built from s.
+func SaveFolderRules(ctx context.Context, database *db.DB, before, s Settings) error {
+	planned, err := json.Marshal(before.FolderRules, json.Deterministic(true))
+	if err != nil {
+		return fmt.Errorf("save folder rules: %w", err)
+	}
+	encoded, err := json.Marshal(s, json.Deterministic(true))
+	if err != nil {
+		return fmt.Errorf("save folder rules: %w", err)
+	}
+	return database.Writer.WriteSync(ctx, func(ctx context.Context, tx *sqlx.Tx) error {
+		// the first save since the plan names its rules; later ones keep them
+		if _, err := tx.ExecContext(ctx, `INSERT INTO library_settings (id, settings, plan_rules) VALUES (1, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET settings = excluded.settings, plan_rules = COALESCE(plan_rules, excluded.plan_rules)`,
+			string(encoded), string(planned)); err != nil {
+			return fmt.Errorf("save folder rules: %w", err)
+		}
+		return nil
+	})
+}
+
+// PlanRules is the folder rules the plan was built from when rules saved since
+// wait for a scan; waiting is false when it was built from the library's own.
+func PlanRules(ctx context.Context, database *db.DB) (rules []FolderRule, waiting bool, err error) {
+	var stored sql.NullString
+	err = database.SQL.GetContext(ctx, &stored, `SELECT plan_rules FROM library_settings WHERE id = 1`)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && !stored.Valid) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("read the plan's folder rules: %w", err)
+	}
+	if err := json.Unmarshal([]byte(stored.String), &rules); err != nil {
+		return nil, false, fmt.Errorf("read the plan's folder rules: %w", err)
+	}
+	return rules, true, nil
+}
+
 // SaveSettings writes the library's settings, replacing whatever was there:
 // the wizard always submits every setting, so there is nothing to merge.
 func SaveSettings(ctx context.Context, database *db.DB, s Settings) error {
@@ -418,14 +455,15 @@ func SaveSettings(ctx context.Context, database *db.DB, s Settings) error {
 	})
 }
 
-// WriteSettings is SaveSettings inside the caller's transaction.
+// WriteSettings is SaveSettings inside the caller's transaction, for a plan built
+// from s: no rule waits for a scan after it.
 func WriteSettings(ctx context.Context, tx *sqlx.Tx, s Settings) error {
 	encoded, err := json.Marshal(s, json.Deterministic(true))
 	if err != nil {
 		return fmt.Errorf("save library settings: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO library_settings (id, settings) VALUES (1, ?)
-		ON CONFLICT(id) DO UPDATE SET settings = excluded.settings`, string(encoded)); err != nil {
+		ON CONFLICT(id) DO UPDATE SET settings = excluded.settings, plan_rules = NULL`, string(encoded)); err != nil {
 		return fmt.Errorf("save library settings: %w", err)
 	}
 	return nil

@@ -736,11 +736,8 @@ func (m *shellModel) startSave(s settingsSave) tea.Cmd {
 // edits it was refused for; yes sends it back to save.
 func (m *shellModel) askOverEdits(s settingsSave) tea.Cmd {
 	s.overEdits = true
-	sorts := "This sorts the files not copied yet again"
 	var open tea.Cmd
-	if s.tab == tabScan {
-		sorts += " (a folder copied as is, or no longer, or a duplicate's other copy to bring in)"
-	} else if m.screens[s.tab] == nil {
+	if s.tab == tabSettings && m.screens[s.tab] == nil {
 		open = m.openSettings() // left while the save ran
 	}
 	m.tab = s.tab
@@ -748,7 +745,7 @@ func (m *shellModel) askOverEdits(s settingsSave) tea.Cmd {
 		m.forward(tabScan, tui.HomeNoteMsg{}), // its receipt: nothing was saved
 		m.forward(s.tab, tui.AskMsg{Ask: tui.Ask{
 			Title:  "Start your Organise edits over?",
-			Detail: sorts + ", so the edits made in Organise are lost.",
+			Detail: "This sorts the files not copied yet again, so the edits made in Organise are lost.",
 			Action: "go ahead",
 			Msg:    s,
 		}}))
@@ -1038,7 +1035,7 @@ func (m *shellModel) listRules() tea.Cmd {
 
 // homeMsg is the library state as the Add tab shows it.
 func homeMsg(s library.State) tui.HomeLibraryMsg {
-	return tui.HomeLibraryMsg{Planned: s.Planned, Sidecars: s.Sidecars, Placed: s.Placed, Edits: s.Edits}
+	return tui.HomeLibraryMsg{Planned: s.Planned, Sidecars: s.Sidecars, Placed: s.Placed, Edits: s.Edits, RulesWait: s.RulesWait}
 }
 
 // openSettings places the settings wizard, seeded from the library's own

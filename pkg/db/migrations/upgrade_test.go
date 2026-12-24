@@ -20,6 +20,7 @@ var pinned = map[uint]string{
 	4: "8ffa636eb1d1f765b1b559b0944a89fc25e173004c0bcceee2089677f5a90ed4",
 	5: "19856d6266446c2d6aea8906bff4707ac32535780355116d7d0e90aea15e0e39",
 	6: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+	7: "4c97c6e7ba0a6eb2a91bb1c02cb6f841a22cac90318214ecb759f48b895a07bf",
 }
 
 func TestMigrationsNeverChange(t *testing.T) {

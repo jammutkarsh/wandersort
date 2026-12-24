@@ -224,17 +224,16 @@ func LibraryPhotos(ctx context.Context, database *db.DB, n int) ([]string, error
 	return out, nil
 }
 
-// IgnoringStrandsDuplicates reports whether ignoring the folders ignored
-// (source-path form, every spelling) would leave a photo copied by nobody: a
-// planned file under them has a twin outside them, unplaced, that the plan
-// never elected. A copy leaves the ignored file out, so only a new plan, which
-// elects the twin, brings the photo in.
-func IgnoringStrandsDuplicates(ctx context.Context, database *db.DB, ignored []string) (bool, error) {
-	if len(ignored) == 0 {
-		return false, nil
-	}
-	under, args := db.UnderAny("fr.file_dir", ignored)
-	twinUnder, twinArgs := db.UnderAny("fr2.file_dir", ignored)
+// RulesWait reports whether a copy now would go against folder rules saved
+// since the plan was built from the rules planned: a file it would put
+// somewhere else than the library's rules do, or a photo it would leave out,
+// its planned copy ignored since and a twin outside the ignored folders not
+// planned. A scan, which plans again, brings both right. Both are resolved
+// (config.Settings.Resolved) to match files by, or as stored, which looks at
+// no disk.
+func RulesWait(ctx context.Context, database *db.DB, planned, now config.Settings) (bool, error) {
+	ignored, args := db.UnderAny("fr.file_dir", now.IgnoredFolders())
+	twinIgnored, twinArgs := db.UnderAny("fr2.file_dir", now.IgnoredFolders())
 	var stranded bool
 	if err := database.SQL.GetContext(ctx, &stranded, `SELECT EXISTS (
 		SELECT 1 FROM virtual_fs_entries ve
@@ -242,11 +241,23 @@ func IgnoringStrandsDuplicates(ctx context.Context, database *db.DB, ignored []s
 		JOIN file_metadata fm ON fm.file_id = fr.id
 		JOIN file_metadata fm2 ON fm2.file_hash = fm.file_hash AND fm2.file_sha256 = fm.file_sha256 AND fm2.file_id != fr.id
 		JOIN file_registry fr2 ON fr2.id = fm2.file_id AND fr2.placed = 0
-		WHERE `+under+` AND NOT `+twinUnder+`
-		AND fr2.id NOT IN (SELECT file_id FROM virtual_fs_entries))`, append(args, twinArgs...)...); err != nil {
+		WHERE `+ignored+` AND NOT `+twinIgnored+`
+		AND fr2.id NOT IN (SELECT file_id FROM virtual_fs_entries))`, append(slices.Clone(args), twinArgs...)...); err != nil {
 		return false, fmt.Errorf("look for duplicates an ignore strands: %w", err)
 	}
-	return stranded, nil
+	if stranded {
+		return true, nil
+	}
+	var dirs []string
+	if err := database.SQL.SelectContext(ctx, &dirs, `
+		SELECT DISTINCT fr.file_dir FROM virtual_fs_entries ve
+		JOIN file_registry fr ON fr.id = ve.file_id AND fr.placed = 0
+		WHERE NOT `+ignored, args...); err != nil {
+		return false, fmt.Errorf("list the folders planned: %w", err)
+	}
+	return slices.ContainsFunc(dirs, func(dir string) bool {
+		return CopiedAsIsTo(planned.FolderRules, dir) != CopiedAsIsTo(now.FolderRules, dir)
+	}), nil
 }
 
 // placedPaths is every library-relative path a placed file holds; new names

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/jammutkarsh/wandersort/pkg/config"
 	"github.com/jammutkarsh/wandersort/pkg/path"
@@ -549,5 +550,23 @@ func TestHomeWalkKeepsItsPlaceWhenTheListShrinks(t *testing.T) {
 	if m, _ = press(t, m, down); m.Nested() {
 		line, _ := selectedLine(m)
 		t.Errorf("↓ from the newest entry selected %q; want back on the input", line)
+	}
+}
+
+// Folder rules waiting for a scan keep a copy off, so enter scans for them
+// with no folder listed, and the tab says why.
+func TestHomeScansForWaitingRules(t *testing.T) {
+	m := NewHomeModel(HomeConfig{})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	next, _ = next.Update(HomeLibraryMsg{Planned: 3, RulesWait: true})
+	if v := ansi.Strip(next.View()); !strings.Contains(v, "once a scan sorts them by the folder rules you changed") {
+		t.Errorf("nothing says a scan is needed:\n%s", v)
+	}
+	_, cmd := next.Update(KeyMsgFor("enter"))
+	if cmd == nil {
+		t.Fatal("enter did nothing")
+	}
+	if msg, ok := cmd().(StartScanMsg); !ok || len(msg.Paths) != 0 {
+		t.Errorf("enter = %#v, want a scan of no folder", msg)
 	}
 }
