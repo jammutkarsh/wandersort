@@ -86,6 +86,16 @@ func NotRead(ctx context.Context, database *db.DB, since int64) ([]string, error
 // worker channel (2*workers) fed without holding a long-running statement open.
 const readBatchSize = 256
 
+// hugeFileBytes is the size from which a file is read before all others: left to
+// the end, a few long videos would each be read alone with the other workers idle.
+const hugeFileBytes = 500_000_000
+
+// readOrder takes hugeFileBytes. Only the huge jump the queue: walk order (id
+// order) is the most seek-friendly, and keeps files per second steady for the
+// time left a front end guesses from it.
+const readOrder = `
+	ORDER BY CASE WHEN f.file_size >= ? THEN f.file_size ELSE 0 END DESC, f.id`
+
 // fileRecord is one unread file for a worker: mediaType lets a sidecar skip
 // exiftool, cost is its charge against the read budget.
 type fileRecord struct {
@@ -239,9 +249,7 @@ func (e *Extractor) Run(ctx context.Context) (int, error) {
 }
 
 // producer drains one volume at a time, fastest first, so an interrupted run
-// has the cheap files done. Within a volume the largest files go first, so none
-// is left alone at the end with the other workers idle; files of one size keep
-// walk order (id order).
+// has the cheap files done. Within a volume files go in readOrder.
 func (e *Extractor) producer(ctx context.Context, cancel context.CancelFunc, toRead chan<- fileRecord, producerErr chan<- error) {
 	defer close(toRead)
 
@@ -266,13 +274,13 @@ func (e *Extractor) producer(ctx context.Context, cancel context.CancelFunc, toR
 			return
 		}
 		// listed once, so pages can neither repeat a file nor skip one, and the
-		// sort by size, which no index serves, runs once and not per page
+		// sort, which no index serves, runs once and not per page
 		var ids []int64
 		if err := e.db.SQL.SelectContext(ctx, &ids, `
 			SELECT f.id `+unreadFiles+`
 			  AND (? OR f.volume_uuid = ?)
-			  AND f.volume_uuid NOT IN (SELECT value FROM json_each(?))
-			ORDER BY f.file_size DESC, f.id`, v.all, v.uuid, string(excluded)); err != nil {
+			  AND f.volume_uuid NOT IN (SELECT value FROM json_each(?))`+readOrder,
+			v.all, v.uuid, string(excluded), hugeFileBytes); err != nil {
 			fail(fmt.Errorf("list unread files: %w", err))
 			return
 		}
@@ -356,7 +364,7 @@ func (e *Extractor) classOf(uuid, sampleDir string) volume.Class {
 	return class
 }
 
-// nextBatch loads one page of v's listed files, largest first. Claims nothing:
+// nextBatch loads one page of v's listed files, in readOrder. Claims nothing:
 // files in flight when a run stops are simply read again.
 func (e *Extractor) nextBatch(ctx context.Context, v pendingVolume, page []int64) ([]fileRecord, error) {
 	ids, err := json.Marshal(page)
@@ -365,8 +373,7 @@ func (e *Extractor) nextBatch(ctx context.Context, v pendingVolume, page []int64
 	}
 	rows, err := e.db.QueryContext(ctx, `
 		SELECT f.id, f.file_dir, f.file_name, COALESCE(f.media_type, ''), f.volume_uuid, f.file_size `+unreadFiles+`
-		  AND f.id IN (SELECT value FROM json_each(?))
-		ORDER BY f.file_size DESC, f.id`, string(ids))
+		  AND f.id IN (SELECT value FROM json_each(?))`+readOrder, string(ids), hugeFileBytes)
 	if err != nil {
 		return nil, fmt.Errorf("page unread files: %w", err)
 	}

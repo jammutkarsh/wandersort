@@ -1,7 +1,6 @@
 package metadata
 
 import (
-	"cmp"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -825,20 +824,29 @@ func TestExtractor(t *testing.T) {
 				t.Errorf("claim order = %v, want %v (fastest volume first)", claimed, want)
 			}
 		}},
-		// The biggest files go first, so no worker is left alone with one at the
-		// end; pages must keep that order while files are being marked read
-		{"RunReadsLargestFirstAcrossPages", func(t *testing.T) {
+		// Huge files go first, so no worker is left alone with one at the end; the
+		// rest keep walk order whatever their size, across pages and while files
+		// are being marked read
+		{"RunReadsHugeFilesFirstThenInWalkOrder", func(t *testing.T) {
 			ctx := context.Background()
 			d := dbtest.New(t)
-			// three sizes, spread so every page mixes ids from all over
 			const files = readBatchSize*2 + 50
-			size := func(id int64) int64 { return 100 + id%3 }
-			var want []int64
+			size := func(id int64) int64 {
+				switch id % 100 {
+				case 0:
+					return hugeFileBytes + id/200 // some of one size
+				case 99:
+					return hugeFileBytes - 1
+				}
+				return 100 + id // each larger than the one before it
+			}
+			want := []int64{400, 500, 200, 300, 100}
 			for id := int64(1); id <= files; id++ {
 				dbtest.SeedFile(t, d, id, "/photos", fmt.Sprintf("photo-%d.jpg", id), size(id))
-				want = append(want, id)
+				if id%100 != 0 {
+					want = append(want, id)
+				}
 			}
-			slices.SortStableFunc(want, func(a, b int64) int { return cmp.Compare(size(b), size(a)) })
 
 			e := mustNew(t, d, installtest.Exiftool(t), 1)
 			toRead := make(chan fileRecord)
@@ -857,7 +865,7 @@ func TestExtractor(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !slices.Equal(got, want) {
-				t.Errorf("read order = %v, want largest first, then by id, each once: %v", got, want)
+				t.Errorf("read order = %v, want huge files by size, then the rest by id, each once: %v", got, want)
 			}
 		}},
 		// A file of a length nothing else has is still read: placement, duplicate
