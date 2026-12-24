@@ -10,6 +10,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -191,7 +192,8 @@ type leftOut struct {
 // workOutLeftOut is what left_out, less the contents being put back, keeps out.
 // A companion stays while another photo of its capture does or is in the library,
 // or while a file of the same content stands on its own outside the ignored
-// folders: a content is out everywhere or nowhere.
+// folders: a content is out everywhere or nowhere. A sidecar also stays where
+// the plan shows it to be a copied photo's (withCopied).
 func workOutLeftOut(ctx context.Context, q sqlx.QueryerContext, ignored, puttingBack []string) (left leftOut, err error) {
 	var contents []string
 	if err := sqlx.SelectContext(ctx, q, &contents, `SELECT file_hash FROM left_out`); err != nil {
@@ -244,9 +246,19 @@ func workOutLeftOut(ctx context.Context, q sqlx.QueryerContext, ignored, putting
 	for c, photos := range photoOut {
 		photoStays[c] = photoStays[c] || slices.ContainsFunc(photos, copied.hold)
 	}
+	planned, err := loadPlannedSidecars(ctx, q)
+	if err != nil {
+		return left, err
+	}
 	follows := func(m *masterFile) bool {
-		return !isPhoto(m) && len(photoOut[captureOf(m)]) > 0 && !photoStays[captureOf(m)] &&
-			!(m.MediaType == classifier.MediaTypeVideo && copied.hold(m))
+		c := captureOf(m)
+		if isPhoto(m) || len(photoOut[c]) == 0 || photoStays[c] {
+			return false
+		}
+		if m.MediaType == classifier.MediaTypeVideo {
+			return !copied.hold(m)
+		}
+		return !planned.withCopied(m, photoOut[c], copied)
 	}
 	isIgnored := func(m *masterFile) bool {
 		return slices.ContainsFunc(ignored, func(folder string) bool {
@@ -292,6 +304,7 @@ func groupCaptures(ctx context.Context, files []masterFile) {
 type copiedPhotos struct {
 	contents map[string]bool
 	byStem   map[string][]*masterFile
+	places   map[string]bool // library paths without extension
 }
 
 func loadCopiedPhotos(ctx context.Context, q sqlx.QueryerContext) (copiedPhotos, error) {
@@ -301,11 +314,12 @@ func loadCopiedPhotos(ctx context.Context, q sqlx.QueryerContext) (copiedPhotos,
 		return copiedPhotos{}, fmt.Errorf("read the photos in the library: %w", err)
 	}
 	deriveAll(ctx, files, Config{})
-	c := copiedPhotos{contents: map[string]bool{}, byStem: map[string][]*masterFile{}}
+	c := copiedPhotos{contents: map[string]bool{}, byStem: map[string][]*masterFile{}, places: map[string]bool{}}
 	for i := range files {
 		m := &files[i]
 		m.device = caseName(m.device)
 		c.contents[m.contentID()] = true
+		c.places[placeKey(m.FileDir+"/"+m.FileName)] = true
 		// any _N may be the copy's or the camera's: take the name with and without
 		stem := copiedStem(m.FileName)
 		for {
@@ -335,6 +349,64 @@ func (c copiedPhotos) hold(m *masterFile) bool {
 		}
 		return !m.hasExifTime() || !p.hasExifTime() || m.takenAt.Sub(p.takenAt).Abs() <= captureAgreementWindow
 	})
+}
+
+// placeKey is a library path less its extension: a photo and its sidecar share it.
+func placeKey(p string) string { return nameKey(strings.TrimSuffix(p, filepath.Ext(p))) }
+
+// plannedSidecars is where the plan has the sidecars not copied yet, and the
+// photos left out it still holds.
+type plannedSidecars struct {
+	target   map[int64]string // of sidecars; "" in the orphan folder
+	photos   map[int64]bool
+	contents map[string]bool // of photos
+}
+
+func loadPlannedSidecars(ctx context.Context, q sqlx.QueryerContext) (plannedSidecars, error) {
+	var rows []struct {
+		masterFile
+		Target string `db:"target_path"`
+		Level  string `db:"level"`
+	}
+	if err := sqlx.SelectContext(ctx, q, &rows, `
+		SELECT fr.id, fr.media_type, fm.file_hash, fm.file_sha256, ve.target_path, fn.level
+		FROM virtual_fs_entries ve JOIN folder_nodes fn ON fn.id = ve.node_id
+		JOIN file_registry fr ON fr.id = ve.file_id JOIN file_metadata fm ON fm.file_id = fr.id
+		WHERE fr.placed = 0 AND (fr.media_type = ? OR fm.file_hash IN (SELECT file_hash FROM left_out))`,
+		classifier.MediaTypeSidecar); err != nil {
+		return plannedSidecars{}, fmt.Errorf("read the sidecars planned: %w", err)
+	}
+	p := plannedSidecars{target: map[int64]string{}, photos: map[int64]bool{}, contents: map[string]bool{}}
+	for _, r := range rows {
+		switch {
+		case r.MediaType != classifier.MediaTypeSidecar:
+			p.photos[r.FileID], p.contents[r.contentID()] = true, true
+		case r.Level == LevelOrphan:
+			p.target[r.FileID] = ""
+		default:
+			p.target[r.FileID] = r.Target
+		}
+	}
+	return p, nil
+}
+
+// withCopied reports whether the plan shows sidecar m, beside the left-out
+// photos out, to go with a copied photo of that name taken at another time. Its
+// folder can't tell any more: the copied photo has left it. The plan does, by
+// having paired m with neither photo, or, made without out, with the copied one.
+func (p plannedSidecars) withCopied(m *masterFile, out []*masterFile, copied copiedPhotos) bool {
+	target, ok := p.target[m.FileID]
+	if !ok {
+		return false
+	}
+	if target != "" {
+		// with a photo of out in the plan, it was paired with that one
+		return copied.places[placeKey(target)] &&
+			!slices.ContainsFunc(out, func(o *masterFile) bool { return p.photos[o.FileID] })
+	}
+	// a photo of out planned from another folder was never there to pair with
+	return len(copied.byStem[copiedStem(m.FileName)]) > 0 &&
+		!slices.ContainsFunc(out, func(o *masterFile) bool { return !p.photos[o.FileID] && p.contents[o.contentID()] })
 }
 
 // waitingLeftOut is the SQL condition for a file fr, its metadata fm, left out

@@ -487,6 +487,7 @@ func TestTheVideoOfACopiedPhotoStillFollowsIt(t *testing.T) {
 	ctx := context.Background()
 	live := []string{"trip/IMG_1.jpg", "trip/IMG_E1.jpg", "trip/IMG_1.mov"}
 	raw := []string{"trip/IMG_1.dng", "trip/IMG_1.jpg", "trip/IMG_1.aae"}
+	apart := []string{"trip/IMG_1.JPG", "trip/IMG_E1.JPG", "trip/IMG_1.aae"} // copied in this order
 	leaveOut := func(names ...string) func(*testing.T, *Session, string) {
 		return func(t *testing.T, s *Session, _ string) {
 			t.Helper()
@@ -522,18 +523,29 @@ func TestTheVideoOfACopiedPhotoStillFollowsIt(t *testing.T) {
 		fails bool     // the companion fails to copy; else the copy stops before it
 		after bool     // the photo is left out only once the copy ended
 		then  func(t *testing.T, s *Session, base string)
+		// the two photos were taken an hour apart, so the plan pairs the sidecar
+		// with neither; replan makes it again without the one left out
+		apart, replan bool
 	}{
-		{"stopped, an unrelated photo left out", live, false, false, leaveOut("hut.jpg")},
-		{"stopped, a folder rule saved", live, false, false, saveRule},
-		{"stopped, the layout saved", live, false, false, saveLayout},
-		{"stopped, another folder scanned", live, false, false, scanOther},
-		{"stopped, the photo left out after", live, false, true, leaveOut("IMG_E1.jpg")},
-		{"stopped, the copied photo left out too", live, false, false, leaveOut("IMG_1.jpg")},
-		{"failed, an unrelated photo left out", live, true, false, leaveOut("hut.jpg")},
-		{"failed, a folder rule saved", live, true, false, saveRule},
-		{"failed, the layout saved", live, true, false, saveLayout},
-		{"a raw photo's sidecar, an unrelated photo left out", raw, true, false, leaveOut("hut.jpg")},
-		{"a raw photo's sidecar, the layout saved", raw, true, false, saveLayout},
+		{"stopped, an unrelated photo left out", live, false, false, leaveOut("hut.jpg"), false, false},
+		{"stopped, a folder rule saved", live, false, false, saveRule, false, false},
+		{"stopped, the layout saved", live, false, false, saveLayout, false, false},
+		{"stopped, another folder scanned", live, false, false, scanOther, false, false},
+		{"stopped, the photo left out after", live, false, true, leaveOut("IMG_E1.jpg"), false, false},
+		{"stopped, the copied photo left out too", live, false, false, leaveOut("IMG_1.jpg"), false, false},
+		{"failed, an unrelated photo left out", live, true, false, leaveOut("hut.jpg"), false, false},
+		{"failed, a folder rule saved", live, true, false, saveRule, false, false},
+		{"failed, the layout saved", live, true, false, saveLayout, false, false},
+		{"a raw photo's sidecar, an unrelated photo left out", raw, true, false, leaveOut("hut.jpg"), false, false},
+		{"a raw photo's sidecar, the layout saved", raw, true, false, saveLayout, false, false},
+		{name: "an hour apart, stopped", files: apart, then: leaveOut("hut.jpg"), apart: true},
+		{name: "an hour apart, failed", files: apart, fails: true, then: leaveOut("hut.jpg"), apart: true},
+		{name: "an hour apart, planned again, stopped", files: apart, then: leaveOut("hut.jpg"), apart: true, replan: true},
+		{name: "an hour apart, planned again, failed", files: apart, fails: true, then: leaveOut("hut.jpg"), apart: true, replan: true},
+		{name: "an hour apart, another folder scanned", files: apart, fails: true, then: func(t *testing.T, s *Session, base string) {
+			scanOther(t, s, base)
+			leaveOut("hut.jpg")(t, s, base)
+		}, apart: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base, err := path.New().RealPath(t.TempDir())
@@ -545,10 +557,19 @@ func TestTheVideoOfACopiedPhotoStillFollowsIt(t *testing.T) {
 				WHERE file_id IN (SELECT id FROM file_registry WHERE media_type != 'SIDECAR')`); err != nil {
 				t.Fatal(err)
 			}
-			scan() // plans by those times
 			kept, out, companion := filepath.Base(tc.files[0]), filepath.Base(tc.files[1]), filepath.Base(tc.files[2])
+			if tc.apart {
+				if _, err := s.DB().SQL.Exec(`UPDATE file_metadata SET exif_date_time_original = '2024:06:03 13:00:00'
+					WHERE file_id = (SELECT id FROM file_registry WHERE file_name = ?)`, out); err != nil {
+					t.Fatal(err)
+				}
+			}
+			scan() // plans by those times
 			if !tc.after {
 				leaveOut(out)(t, s, base)
+			}
+			if tc.replan {
+				scan()
 			}
 
 			copyCtx, stop := context.WithCancel(ctx)

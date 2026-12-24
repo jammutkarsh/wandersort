@@ -181,6 +181,61 @@ func TestLeaveOutLooksForTheCaptureInTheLibrary(t *testing.T) {
 	}
 }
 
+// A photo left out takes its sidecar though the library holds another photo of
+// that name, a counter used again: the plan never put the two together.
+func TestLeaveOutTakesTheSidecarBesideAUsedCounter(t *testing.T) {
+	const later = "2024:06:03 18:00:00" // the same folder, another capture
+	for _, tc := range []struct {
+		name  string
+		files []source
+	}{
+		{"planned beside the copied one", []source{{"a/IMG_1.HEIC", "photo", later, ""}, {"a/IMG_1.AAE", "sidecar", "", ""}}},
+		{"its photo planned from another folder", []source{
+			{"DCIM/beach.HEIC", "photo", later, ""}, {"a/IMG_1.HEIC", "photo", later, ""}, {"a/IMG_1.AAE", "sidecar", "", ""},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			h := newHarness(t)
+			h.addSource(t, source{"old/IMG_1.JPG", "copied", shutter, ""})
+			h.build(t, DefaultConfig(), nil)
+			if _, err := h.d.SQL.Exec(`UPDATE file_registry SET placed = 1, file_dir = '2024/06_June/03'`); err != nil {
+				t.Fatal(err)
+			}
+			for _, s := range tc.files {
+				h.addSource(t, s)
+			}
+			h.build(t, DefaultConfig(), nil)
+			if _, _, err := LeaveOut(ctx, h.d, nil, []string{"photo"}, "why"); err != nil {
+				t.Fatal(err)
+			}
+			if got := h.toCopy(t); !slices.Equal(got, []string{"copied"}) {
+				t.Errorf("the plan shows %v, want only what is copied", got)
+			}
+		})
+	}
+}
+
+// A sidecar found before its photo, and so planned on its own, goes with the
+// photo once that turns up with a content left out earlier.
+func TestLeaveOutTakesASidecarFoundFirst(t *testing.T) {
+	h := newHarness(t)
+	h.addSource(t, source{"b/beach.JPG", "photo", shutter, ""})
+	h.addSource(t, source{"a/IMG_1.AAE", "sidecar", "", ""})
+	if _, _, err := LeaveOut(context.Background(), h.d, nil, []string{"photo"}, "why"); err != nil {
+		t.Fatal(err)
+	}
+	h.build(t, DefaultConfig(), nil)
+	if got := h.toCopy(t); !slices.Equal(got, []string{"sidecar"}) {
+		t.Fatalf("on its own, a copy brings in %v, want the sidecar", got)
+	}
+	h.addSource(t, source{"a/IMG_1.JPG", "photo", shutter, ""})
+	h.build(t, DefaultConfig(), nil)
+	if got := h.toCopy(t); len(got) != 0 {
+		t.Errorf("beside its photo, a copy brings in %v, want nothing", got)
+	}
+}
+
 // A sidecar whose content a photo that stays also has is planned beside that
 // photo, not on its own where the photo left out was.
 func TestLeaveOutPlansTheSidecarOfThePhotoThatStays(t *testing.T) {
