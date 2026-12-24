@@ -52,7 +52,7 @@ func New(db *db.DB, log logger.Logger, workers int) *Scanner {
 		classifier: classifier.NewFileClassifier(),
 		log:        log,
 		path:       path.New(),
-		volumeOf:   volume.New().ForPath,
+		volumeOf:   volume.ForPath,
 		device:     volume.Device,
 		workers:    workers,
 	}
@@ -441,7 +441,8 @@ type sweptRoot struct {
 //     the same path, or a drive mounted inside root that is unplugged now: its
 //     rows carry its own volume);
 //   - under a root that walked clean but empty while rows say it held files
-//     (an unmounted drive's mount point).
+//     (an unmounted drive's mount point), unless they were on the drive that is
+//     there now: then every one of them was deleted.
 func (s *Scanner) sweep(ctx context.Context, scan int64, r sweptRoot, gaps walkGaps) error {
 	root := r.root
 	if len(gaps.dirs)+len(gaps.files) > maxSweepGaps {
@@ -468,23 +469,30 @@ func (s *Scanner) sweep(ctx context.Context, scan int64, r sweptRoot, gaps walkG
 		unseenArgs = append(unseenArgs, f[0], f[1])
 	}
 
+	// a root whose volume can't be read may be another card at the same path:
+	// it sweeps only rows of no known volume
+	onVolume := `volume_uuid IN ('', ?)`
 	if r.seen == 0 {
-		var known int
-		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM file_registry WHERE `+underDir+unseen,
-			append([]any{trimmed, prefix, prefixEnd}, unseenArgs...)...).Scan(&known); err != nil {
+		// an empty root sweeps only rows its own drive is known to have held,
+		// and only while that drive is still there: asked again, as one
+		// unplugged since the walk began leaves an empty mount folder
+		onVolume = `(volume_uuid = ? AND volume_uuid != '')`
+		if r.volume != "" && s.volumeOf(root) != r.volume {
+			r.volume = ""
+		}
+		var kept int
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM file_registry WHERE `+underDir+` AND NOT `+onVolume+unseen,
+			append([]any{trimmed, prefix, prefixEnd, r.volume}, unseenArgs...)...).Scan(&kept); err != nil {
 			return fmt.Errorf("sweep %q: %w", root, err)
 		}
-		if known > 0 {
+		if kept > 0 {
 			s.log.Warn("Folder looks empty; kept its files in case the drive isn't mounted",
-				logger.UserKey, true, "path", root, "known", known)
-			return nil
+				logger.UserKey, true, "path", root, "known", kept)
 		}
 	}
 
-	// a root whose volume can't be read may be another card at the same path:
-	// it sweeps only rows of no known volume
 	query := `SELECT id FROM file_registry WHERE last_seen_scan < ? AND ` + underDir +
-		` AND volume_uuid IN ('', ?)` + unseen
+		` AND ` + onVolume + unseen
 	args := append([]any{scan, trimmed, prefix, prefixEnd, r.volume}, unseenArgs...)
 
 	var gone []int64

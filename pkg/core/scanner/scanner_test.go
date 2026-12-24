@@ -82,7 +82,7 @@ func newTestScanner(t *testing.T) *Scanner {
 		classifier: classifier.NewFileClassifier(),
 		log:        logger.NewNoopLogger(),
 		path:       &path.Resolver{HomeDir: "/tmp"},
-		volumeOf:   volume.New().ForPath,
+		volumeOf:   volume.ForPath,
 		device:     volume.Device,
 	}
 }
@@ -994,6 +994,7 @@ func TestRunWalksHiddenFoldersOnlyWhenPicked(t *testing.T) {
 func TestRunSweepsAPickedHiddenFolderByItsOwnWalk(t *testing.T) {
 	ctx := context.Background()
 	sc, d := newDBScanner(t)
+	sc.volumeOf = func(string) string { return "" } // a drive that can't be told
 	root, err := sc.path.RealPath(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
