@@ -930,6 +930,98 @@ func TestRunSkipsIgnoredFolders(t *testing.T) {
 	}
 }
 
+// recordedPaths is every file the registry holds, slash-separated below root,
+// sorted: a file recorded twice is listed twice.
+func recordedPaths(t *testing.T, d *db.DB, root string) []string {
+	t.Helper()
+	var files []string
+	if err := d.SQL.Select(&files, `SELECT file_dir || '/' || file_name FROM file_registry`); err != nil {
+		t.Fatal(err)
+	}
+	for i, f := range files {
+		rel, err := filepath.Rel(root, path.FromSourcePath(f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[i] = filepath.ToSlash(rel)
+	}
+	slices.Sort(files)
+	return files
+}
+
+// A folder whose name starts with a dot is scanned only when it is picked
+// itself, alone or beside the folder holding it, and each file once.
+func TestRunWalksHiddenFoldersOnlyWhenPicked(t *testing.T) {
+	tests := []struct {
+		name  string
+		picks []string
+		want  []string
+	}{
+		{"the folder holding them", []string{"."}, []string{"photos/b.jpg"}},
+		{"the hidden folder", []string{".git"}, []string{".git/a.jpg"}},
+		{"both", []string{".", ".git"}, []string{".git/a.jpg", "photos/b.jpg"}},
+		{"one inside another", []string{".", ".git", ".git/.deep"}, []string{".git/.deep/c.jpg", ".git/a.jpg", "photos/b.jpg"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sc, d := newDBScanner(t)
+			root, err := sc.path.RealPath(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFiles(t, root, ".git/a.jpg", ".git/.deep/c.jpg", "photos/b.jpg", "photos/.work/d.jpg")
+			var picks []string
+			for _, p := range tt.picks {
+				picks = append(picks, filepath.Join(root, filepath.FromSlash(p)))
+			}
+			roots, err := path.ReduceRoots(sc.path, picks)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found, err := sc.Run(context.Background(), roots, false, stored(t, sc))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := recordedPaths(t, d, root); !slices.Equal(got, tt.want) || found != len(tt.want) {
+				t.Errorf("found %d files, recorded %v; want %v", found, got, tt.want)
+			}
+		})
+	}
+}
+
+// A hidden folder picked beside the folder holding it is judged by its own
+// walk: one that looks unmounted keeps its files. One no longer picked goes.
+func TestRunSweepsAPickedHiddenFolderByItsOwnWalk(t *testing.T) {
+	ctx := context.Background()
+	sc, d := newDBScanner(t)
+	root, err := sc.path.RealPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hidden := filepath.Join(root, ".work")
+	writeFiles(t, root, ".work/a.jpg", "b.jpg")
+	scan := func(roots ...string) []string {
+		t.Helper()
+		if _, err := sc.Run(ctx, roots, false, stored(t, sc)); err != nil {
+			t.Fatal(err)
+		}
+		return recordedPaths(t, d, root)
+	}
+	both := []string{".work/a.jpg", "b.jpg"}
+	if got := scan(root, hidden); !slices.Equal(got, both) {
+		t.Fatalf("recorded %v, want %v", got, both)
+	}
+	if err := os.Remove(filepath.Join(hidden, "a.jpg")); err != nil {
+		t.Fatal(err)
+	}
+	if got := scan(root, hidden); !slices.Equal(got, both) {
+		t.Errorf("with .work empty: recorded %v, want %v kept", got, both)
+	}
+	if got, want := scan(root), []string{"b.jpg"}; !slices.Equal(got, want) {
+		t.Errorf("with .work not picked: recorded %v, want %v", got, want)
+	}
+}
+
 // stored is the library's settings as saved, for a run that resolves no spelling.
 func stored(t *testing.T, sc *Scanner) config.Settings {
 	t.Helper()

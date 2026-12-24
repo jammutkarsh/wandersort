@@ -248,6 +248,30 @@ func TestReduceRoots_PrunesChildPastSiblingThatSortsBetween(t *testing.T) {
 	}
 }
 
+// A root is pruned only when the scan of the one above reaches it: a scan
+// skips hidden folders, and a whole drive ("/", `D:\`) is a root like any other.
+func TestWalkReaches(t *testing.T) {
+	tests := []struct {
+		root, dir string
+		want      bool
+	}{
+		{"/a", "/a/b", true},
+		{"/a", "/a/.b", false},
+		{"/a", "/a/.b/c", false},
+		{"/a/.b", "/a/.b/c", true},
+		{"/a", "/a", false},
+		{"/a", "/ab", false},
+		{"/", "/a", true},
+		{"/", "/.x", false},
+		{"/", "/a/.x", false},
+	}
+	for _, tt := range tests {
+		if got := walkReaches(filepath.FromSlash(tt.root), filepath.FromSlash(tt.dir)); got != tt.want {
+			t.Errorf("walkReaches(%q, %q) = %v, want %v", tt.root, tt.dir, got, tt.want)
+		}
+	}
+}
+
 func TestReduceRoots_ErrorCases(t *testing.T) {
 	tests := []struct {
 		name  string
