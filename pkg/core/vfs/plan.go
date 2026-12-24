@@ -292,7 +292,7 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 		masters[i].orderTime, masters[i].orderHash = masters[i].takenAt, masters[i].contentID()
 	}
 	grouped := captureDirs(masters, skip, cfg)
-	pairLiveVideos(masters)
+	pairLiveVideos(masters, captureKey)
 
 	// dirFor writes only its own master's dir, so directories fan out.
 	forEachMaster(ctx, masters, cfg.Workers, func(i int, m *masterFile) {
@@ -703,15 +703,21 @@ func splitCaptures(members []int, file func(i int) captureFile, by splitBy) [][]
 // pairLiveVideos puts a Live Photo's video in its photo's capture group for
 // the suffix and ordering key only, never the folder (videos stay out of
 // captureDirs). Pairs within liveVideoWindow; closest in time wins, but where
-// photos wanted one name a photo of the video's own volume comes first.
-func pairLiveVideos(masters []masterFile) {
+// photos wanted one name a photo of the video's own volume comes first. key
+// names the photos a video may belong to: captureKey, or captureStem alone for
+// copied files, whose source folder is gone; the video's own folder is then
+// looked in first. Of photos equally close, the one with the video's own name is
+// its photo, then the first by name. photoOf is each paired video's photo, by
+// index.
+func pairLiveVideos(masters []masterFile, key func(dir, name string) string) (photoOf map[int]int) {
+	photoOf = map[int]int{}
 	photos := map[string][]int{}
 	for i := range masters {
 		if masters[i].MediaType == classifier.MediaTypeVideo || masters[i].MediaType == classifier.MediaTypeSidecar {
 			continue
 		}
-		key := captureKey(masters[i].FileDir, masters[i].FileName)
-		photos[key] = append(photos[key], i)
+		k := key(masters[i].FileDir, masters[i].FileName)
+		photos[k] = append(photos[k], i)
 	}
 	for i := range masters {
 		v := &masters[i]
@@ -720,22 +726,28 @@ func pairLiveVideos(masters []masterFile) {
 		}
 		var best *masterFile
 		var bestRank []int
-		for _, j := range photos[captureKey(v.FileDir, v.FileName)] {
+		for _, j := range photos[key(v.FileDir, v.FileName)] {
 			p := &masters[j]
 			gap := v.takenAt.Sub(p.takenAt).Abs()
 			if gap > liveVideoWindow || (v.device != "" && p.device != "" && v.device != p.device) {
 				continue
 			}
-			otherVolume, otherCase := 0, 0
+			otherFolder, otherVolume, otherCase := 0, 0, 0
+			if p.FileDir != v.FileDir {
+				otherFolder = 1
+			}
 			if p.nameClash && p.VolumeUUID != v.VolumeUUID {
 				otherVolume = 1
 			}
 			if p.nameClash && upperExt(p.FileName) != upperExt(v.FileName) {
 				otherCase = 1
 			}
-			rank := []int{otherVolume, int(gap), otherCase}
-			if best == nil || cmp.Or(slices.Compare(rank, bestRank), strings.Compare(p.orderHash, best.orderHash)) < 0 {
-				best, bestRank = p, rank
+			rank := []int{otherFolder, otherVolume, int(gap), otherCase}
+			// by name before hash: an edit saves a photo and a video of its own,
+			// taken at the very time of the first two
+			if best == nil || cmp.Or(slices.Compare(rank, bestRank), cmp.Compare(otherName(p, v), otherName(best, v)),
+				strings.Compare(p.FileName, best.FileName), strings.Compare(p.orderHash, best.orderHash)) < 0 {
+				best, bestRank, photoOf[i] = p, rank, j
 			}
 		}
 		if best == nil {
@@ -746,6 +758,15 @@ func pairLiveVideos(masters []masterFile) {
 		}
 		v.pairKey, v.orderTime, v.orderHash = best.pairKey, best.orderTime, best.orderHash
 	}
+	return photoOf
+}
+
+// otherName is 0 when a and b have one name but for the extension, else 1.
+func otherName(a, b *masterFile) int {
+	if strings.TrimSuffix(a.FileName, filepath.Ext(a.FileName)) == strings.TrimSuffix(b.FileName, filepath.Ext(b.FileName)) {
+		return 0
+	}
+	return 1
 }
 
 // nameKey is what two paths are compared by: NFC and case-folded, because

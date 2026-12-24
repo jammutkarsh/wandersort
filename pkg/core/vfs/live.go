@@ -1,0 +1,128 @@
+package vfs
+
+// Live Photos as one item: which photo and which video belong together, for a
+// front end that shows them so. Worked out when asked, by the plan's own rule
+// (pairLiveVideos), and stored nowhere: on disk, in the plan and in FileCount
+// they stay two files.
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"maps"
+	"path/filepath"
+	"slices"
+
+	"github.com/jammutkarsh/wandersort/pkg/classifier"
+	"github.com/jammutkarsh/wandersort/pkg/db"
+	wspath "github.com/jammutkarsh/wandersort/pkg/path"
+)
+
+// LivePair is a Live Photo's two files, as native paths. A photo is in one pair
+// at most, and so is a video.
+type LivePair struct {
+	Photo, Video     string
+	photoID, videoID int64 // their file_registry ids
+	// the stored folders holding them in the plan; 0 once copied
+	photoFolder, videoFolder int64
+}
+
+// PlannedLivePairs is every Live Photo with both files in the plan's tree
+// (BuildTree), in one folder of it or two, as source paths. A file left out, or
+// whose copy failed, is in no pair.
+func PlannedLivePairs(ctx context.Context, database *db.DB) ([]LivePair, error) {
+	var files []masterFile
+	if err := database.SQL.SelectContext(ctx, &files, masterColumns+`
+		WHERE fr.id IN (SELECT file_id FROM virtual_fs_entries)
+		AND `+db.PendingTransfer("fr.id")+` AND NOT `+db.LeftOut("fr.id")+`
+		ORDER BY fr.file_dir, fr.file_name, fr.volume_uuid`); err != nil {
+		return nil, fmt.Errorf("read the files planned: %w", err)
+	}
+	var entries []struct {
+		FileID int64 `db:"file_id"`
+		Folder int64 `db:"node_id"`
+	}
+	if err := database.SQL.SelectContext(ctx, &entries, `SELECT file_id, node_id FROM virtual_fs_entries`); err != nil {
+		return nil, fmt.Errorf("read the planned files' folders: %w", err)
+	}
+	folderOf := make(map[int64]int64, len(entries))
+	for _, e := range entries {
+		folderOf[e.FileID] = e.Folder
+	}
+	pairs := livePairs(ctx, files, captureKey)
+	for i, p := range pairs {
+		pairs[i].photoFolder, pairs[i].videoFolder = folderOf[p.photoID], folderOf[p.videoID]
+	}
+	return pairs, nil
+}
+
+// CopiedLivePairs is every Live Photo with both files in the library, in one
+// folder of it or two, as library-relative paths. The folder they were copied
+// from isn't recorded any more, so a video's photo is looked for in the whole
+// library, and a video with no capture time of its own is in no pair: two file
+// dates could join two strangers of one name.
+func CopiedLivePairs(ctx context.Context, database *db.DB) ([]LivePair, error) {
+	var files []masterFile
+	if err := database.SQL.SelectContext(ctx, &files, masterColumns+`
+		WHERE fr.placed = 1 ORDER BY fr.file_dir, fr.file_name`); err != nil {
+		return nil, fmt.Errorf("read the library's files: %w", err)
+	}
+	files = slices.DeleteFunc(files, func(m masterFile) bool {
+		return m.MediaType == classifier.MediaTypeVideo && !m.hasExifTime()
+	})
+	return livePairs(ctx, files, func(_, name string) string { return captureStem(name) }), nil
+}
+
+// livePairs pairs the videos of files, in path order, with their photos by the
+// plan's rule; key is pairLiveVideos'. Of several videos of one photo it takes
+// one in the photo's own folder, then the first by name; the rest stand alone.
+func livePairs(ctx context.Context, files []masterFile, key func(dir, name string) string) []LivePair {
+	photoOf := groupCaptures(ctx, files, key)
+	otherFolder := func(video int) int {
+		if files[video].FileDir == files[photoOf[video]].FileDir {
+			return 0
+		}
+		return 1
+	}
+	videos := slices.Sorted(maps.Keys(photoOf))
+	slices.SortStableFunc(videos, func(a, b int) int { return cmp.Compare(otherFolder(a), otherFolder(b)) })
+	fullPath := func(m *masterFile) string { return filepath.Join(wspath.FromSourcePath(m.FileDir), m.FileName) }
+	var pairs []LivePair
+	paired := map[int]bool{} // photos
+	for _, v := range videos {
+		photo, video := &files[photoOf[v]], &files[v]
+		// two cards mounted in turn at one path hold different captures
+		if paired[photoOf[v]] || photo.VolumeUUID != video.VolumeUUID {
+			continue
+		}
+		paired[photoOf[v]] = true
+		pairs = append(pairs, LivePair{Photo: fullPath(photo), Video: fullPath(video), photoID: photo.FileID, videoID: video.FileID})
+	}
+	return pairs
+}
+
+// LiveCounts is how many of pairs each folder of tree holds both files of, its
+// subfolders included, by Node.ID: FileCount less this counts a pair once. tree
+// may carry any review edits.
+func LiveCounts(tree []Node, pairs []LivePair) map[int64]int {
+	chains := map[int64][]int64{} // stored folder → the tree's folders from the top down to where its files are
+	var walk func(nodes []Node, above []int64)
+	walk = func(nodes []Node, above []int64) {
+		for _, n := range nodes {
+			chain := append(slices.Clone(above), n.ID)
+			chains[n.ID] = chain
+			for _, id := range n.MergedIDs {
+				chains[id] = chain
+			}
+			walk(n.Children, chain)
+		}
+	}
+	walk(tree, nil)
+	counts := map[int64]int{}
+	for _, p := range pairs {
+		for _, id := range commonChain(chains[p.photoFolder], chains[p.videoFolder]) {
+			counts[id]++
+		}
+	}
+	return counts
+}

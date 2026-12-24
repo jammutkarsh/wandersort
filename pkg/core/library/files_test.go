@@ -305,6 +305,7 @@ func TestFileReadsHoldTheLibrary(t *testing.T) {
 		"Review.Files":     func(_ *Session, r *Review, n vfs.Node) error { _, err := r.Files(ctx, n); return err },
 		"KnownFiles":       func(s *Session, _ *Review, _ vfs.Node) error { _, _, err := s.KnownFiles(ctx); return err },
 		"PlannedAndCopied": func(s *Session, _ *Review, _ vfs.Node) error { _, _, err := s.PlannedAndCopied(ctx); return err },
+		"CopiedLiveVideos": func(s *Session, _ *Review, _ vfs.Node) error { _, _, err := s.CopiedLiveVideos(ctx); return err },
 		"LibrarySize":      func(s *Session, _ *Review, _ vfs.Node) error { _, err := s.LibrarySize(ctx); return err },
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -32,6 +32,11 @@ type Review struct {
 	tree  []vfs.Node
 	edits []vfs.Edit
 
+	// liveMu guards the plan's Live Photos, read when first asked for (livePairs).
+	liveMu   sync.Mutex
+	liveRead bool
+	live     []vfs.LivePair
+
 	// Labels are names confirmed in earlier copies, for rename completion.
 	Labels []string
 	// Folders are the library's folders already copied into, by path; nil if unread.

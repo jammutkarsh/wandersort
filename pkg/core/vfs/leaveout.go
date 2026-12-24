@@ -219,7 +219,7 @@ func workOutLeftOut(ctx context.Context, q sqlx.QueryerContext, ignored, putting
 		WHERE fr.placed = 0 ORDER BY fr.file_dir, fr.file_name, fr.volume_uuid`); err != nil {
 		return left, fmt.Errorf("read the files not copied yet: %w", err)
 	}
-	groupCaptures(ctx, files)
+	groupCaptures(ctx, files, captureKey)
 
 	// two cards mounted in turn at one path hold different captures
 	type capture struct{ key, volume string }
@@ -284,8 +284,8 @@ func workOutLeftOut(ctx context.Context, q sqlx.QueryerContext, ignored, putting
 }
 
 // groupCaptures gives each file the pairKey the plan would: a photo, its Live
-// Photo video and its sidecars share one.
-func groupCaptures(ctx context.Context, files []masterFile) {
+// Photo video and its sidecars share one. key and photoOf are pairLiveVideos'.
+func groupCaptures(ctx context.Context, files []masterFile, key func(dir, name string) string) (photoOf map[int]int) {
 	deriveAll(ctx, files, Config{})
 	for i := range files {
 		m := &files[i]
@@ -294,7 +294,7 @@ func groupCaptures(ctx context.Context, files []masterFile) {
 		m.orderHash = m.contentID()
 	}
 	captureDirs(files, nil, Config{})
-	pairLiveVideos(files)
+	return pairLiveVideos(files, key)
 }
 
 // copiedPhotos is the photos in the library, to tell which of them a file not

@@ -1,0 +1,383 @@
+package vfs
+
+import (
+	"context"
+	"maps"
+	"path"
+	"slices"
+	"testing"
+
+	"github.com/jmoiron/sqlx"
+
+	"github.com/jammutkarsh/wandersort/pkg/db"
+)
+
+// bySourceMedia splits photos and videos into folders of their own.
+func bySourceMedia() Config {
+	cfg := DefaultConfig()
+	cfg.Rules = []string{RuleDate, RuleMedia}
+	return cfg
+}
+
+// copyIn records planned files as copied where the plan puts them: all of them,
+// or those of the given contents.
+func (h *harness) copyIn(t *testing.T, contents ...string) {
+	t.Helper()
+	var rows []struct {
+		ID      int64  `db:"id"`
+		FileID  int64  `db:"file_id"`
+		Target  string `db:"target_path"`
+		Content string `db:"file_hash"`
+	}
+	if err := h.d.SQL.Select(&rows, `SELECT ve.id, ve.file_id, ve.target_path, fm.file_hash
+		FROM virtual_fs_entries ve JOIN file_metadata fm ON fm.file_id = ve.file_id`); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.d.Writer.WriteSync(context.Background(), func(ctx context.Context, tx *sqlx.Tx) error {
+		for _, r := range rows {
+			if len(contents) > 0 && !slices.Contains(contents, r.Content) {
+				continue
+			}
+			if err := db.MarkPlaced(ctx, tx, r.ID, r.FileID, r.Target); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// contents is pairs as photo content → video content.
+func (h *harness) contents(t *testing.T, pairs []LivePair, err error) map[string]string {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+	contentOf := func(fileID int64) (content string) {
+		t.Helper()
+		if err := h.d.SQL.Get(&content, `SELECT file_hash FROM file_metadata WHERE file_id = ?`, fileID); err != nil {
+			t.Fatal(err)
+		}
+		return content
+	}
+	out := map[string]string{}
+	for _, p := range pairs {
+		out[contentOf(p.photoID)] = contentOf(p.videoID)
+	}
+	if len(out) != len(pairs) {
+		t.Errorf("a photo is in two pairs: %v", pairs)
+	}
+	return out
+}
+
+// A pair is the same before and after its files are copied, in one folder or
+// two, and nothing else becomes one.
+func TestLivePairs(t *testing.T) {
+	const (
+		oneLater = "2024:06:03 10:00:01"
+		twoLater = "2024:06:03 10:00:02"
+		autumn   = "2024:09:09 10:00:00"
+	)
+	for _, tc := range []struct {
+		name  string
+		files []source
+		want  map[string]string // photo → video
+	}{
+		{"photo and video", []source{{"a/IMG_1.HEIC", "photo", shutter, ""}, {"a/IMG_1.MOV", "video", oneLater, ""}}, map[string]string{"photo": "video"}},
+		{"each alone", []source{{"a/IMG_1.HEIC", "photo", shutter, ""}, {"a/IMG_2.MOV", "video", shutter, ""}}, nil},
+		{"more than a second apart", []source{{"a/IMG_1.HEIC", "photo", shutter, ""}, {"a/IMG_1.MOV", "video", twoLater, ""}}, nil},
+		{"the original has it, not its edit", []source{
+			{"a/IMG_E1.HEIC", "edit", shutter, ""}, {"a/IMG_1.JPG", "photo", shutter, ""}, {"a/IMG_1.MOV", "video", shutter, ""},
+		}, map[string]string{"photo": "video"}},
+		{"an edit has its own video", []source{
+			{"a/IMG_1.JPG", "photo", shutter, ""},
+			{"a/IMG_1.MOV", "video", shutter, ""},
+			{"a/IMG_E1.HEIC", "edit", shutter, ""},
+			{"a/IMG_E1.MOV", "edited video", shutter, ""},
+		}, map[string]string{"photo": "video", "edit": "edited video"}},
+		{"an edit has its own video beside a stranger of their name", []source{
+			{"a/IMG_1.JPG", "photo", shutter, ""},
+			{"a/IMG_1.MOV", "video", shutter, ""},
+			{"a/IMG_E1.HEIC", "edit", shutter, ""},
+			{"a/IMG_E1.MOV", "edited video", shutter, ""},
+			{"a/IMG_1.PNG", "stranger", autumn, ""},
+		}, map[string]string{"photo": "video", "edit": "edited video"}},
+		{"an edit whose original is gone", []source{{"a/IMG_E1.JPG", "edit", shutter, ""}, {"a/IMG_1.MOV", "video", shutter, ""}}, map[string]string{"edit": "video"}},
+		{"the first by name of two of one name", []source{
+			{"a/IMG_1.JPG", "jpg", shutter, ""},
+			{"a/IMG_1.DNG", "raw", shutter, ""},
+			{"a/IMG_1.MOV", "video", shutter, ""},
+			{"a/IMG_1.PNG", "stranger", autumn, ""},
+		}, map[string]string{"raw": "video"}},
+		{"the closest in time first", []source{
+			{"a/IMG_1.HEIC", "photo", shutter, ""}, {"a/IMG_E1.JPG", "edit", oneLater, ""}, {"a/IMG_1.MOV", "video", oneLater, ""},
+		}, map[string]string{"edit": "video"}},
+		{"one video of two", []source{
+			{"a/IMG_1.HEIC", "photo", shutter, ""}, {"a/IMG_1.MOV", "video", shutter, ""}, {"a/IMG_E1.MOV", "edited video", shutter, ""},
+		}, map[string]string{"photo": "video"}},
+		{"one name in two folders", []source{{"a/IMG_1.HEIC", "photo", shutter, ""}, {"b/IMG_1.MOV", "video", autumn, ""}}, nil},
+		{"one name and moment in two folders", []source{
+			{"a/IMG_1.HEIC", "photo", shutter, ""},
+			{"a/IMG_1.MOV", "video", shutter, ""},
+			{"b/IMG_1.HEIC", "photo 2", shutter, ""},
+			{"b/IMG_1.MOV", "video 2", shutter, ""},
+		}, map[string]string{"photo": "video", "photo 2": "video 2"}},
+		{"one path on two cards", []source{
+			{"DCIM/IMG_1.HEIC", "photo", shutter, "ONE"},
+			{"DCIM/IMG_1.MOV", "video", shutter, "ONE"},
+			{"DCIM/IMG_1.HEIC", "photo 2", autumn, "TWO"},
+			{"DCIM/IMG_1.MOV", "video 2", autumn, "TWO"},
+			{"DCIM/IMG_2.HEIC", "photo 3", shutter, "ONE"},
+			{"DCIM/IMG_2.MOV", "video 4", autumn, "TWO"},
+		}, map[string]string{"photo": "video", "photo 2": "video 2"}},
+	} {
+		for layout, cfg := range map[string]Config{"in one folder": DefaultConfig(), "in two folders": bySourceMedia()} {
+			t.Run(tc.name+" "+layout, func(t *testing.T) {
+				ctx := context.Background()
+				h := newHarness(t)
+				for _, s := range tc.files {
+					h.addSource(t, s)
+				}
+				h.build(t, cfg, nil)
+				pairs, err := PlannedLivePairs(ctx, h.d)
+				if got := h.contents(t, pairs, err); !maps.Equal(got, tc.want) {
+					t.Errorf("planned: %v, want %v", got, tc.want)
+				}
+				h.copyIn(t)
+				if pairs, err := PlannedLivePairs(ctx, h.d); err != nil || len(pairs) != 0 {
+					t.Errorf("once copied, still planned: %v, %v", pairs, err)
+				}
+				pairs, err = CopiedLivePairs(ctx, h.d)
+				if got := h.contents(t, pairs, err); !maps.Equal(got, tc.want) {
+					t.Errorf("copied: %v, want %v", got, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// What a scan reads of the camera keeps strangers apart, planned and copied.
+func TestLivePairsNeedOneCameraAndARealTime(t *testing.T) {
+	ctx := context.Background()
+	live := []source{{"a/IMG_1.HEIC", "photo", shutter, ""}, {"a/IMG_1.MOV", "video", shutter, ""}}
+	for _, tc := range []struct {
+		name, change    string
+		planned, copied int
+	}{
+		{"two cameras", `UPDATE file_metadata SET exif_model = '<device>' WHERE file_hash = 'video'`, 0, 0},
+		{"a video that names no camera", `UPDATE file_metadata SET exif_model = NULL, exif_make = NULL WHERE file_hash = 'video'`, 1, 1},
+		// side by side in a source folder a file date will do; in the library
+		// nothing says they were
+		{"no capture times", `UPDATE file_metadata SET exif_date_time_original = NULL`, 1, 0},
+		{"a photo with a file date only", `UPDATE file_metadata SET exif_date_time_original = CASE file_hash WHEN 'video' THEN '2024:06:01 10:00:00' END`, 1, 1},
+	} {
+		h := newHarness(t)
+		for _, s := range live {
+			h.addSource(t, s)
+		}
+		if _, err := h.d.SQL.Exec(tc.change); err != nil {
+			t.Fatal(err)
+		}
+		h.build(t, DefaultConfig(), nil)
+		if pairs, err := PlannedLivePairs(ctx, h.d); err != nil || len(pairs) != tc.planned {
+			t.Errorf("%s: planned %v, %v; want %d", tc.name, pairs, err, tc.planned)
+		}
+		h.copyIn(t)
+		if pairs, err := CopiedLivePairs(ctx, h.d); err != nil || len(pairs) != tc.copied {
+			t.Errorf("%s: copied %v, %v; want %d", tc.name, pairs, err, tc.copied)
+		}
+	}
+}
+
+// Files of one name taken at the same second are strangers in two source
+// folders, or on two cards mounted at one path.
+func TestPlannedLivePairsShareASourceFolder(t *testing.T) {
+	h := newHarness(t)
+	for _, s := range []source{
+		{"DCIM/IMG_1.HEIC", "photo", shutter, "ONE"},
+		{"DCIM/IMG_1.MOV", "video", shutter, "TWO"},
+		{"a/IMG_2.HEIC", "photo 2", shutter, ""},
+		{"b/IMG_2.MOV", "video 2", shutter, ""},
+	} {
+		h.addSource(t, s)
+	}
+	h.build(t, DefaultConfig(), nil)
+	if pairs, err := PlannedLivePairs(context.Background(), h.d); err != nil || len(pairs) != 0 {
+		t.Errorf("pairs = %v, %v; want none", pairs, err)
+	}
+}
+
+// In the library a video's photo is the one beside it when another folder has
+// one of the same name, moment and camera model.
+func TestCopiedLivePairsLookInTheirOwnFolderFirst(t *testing.T) {
+	h := newHarness(t)
+	for _, s := range []source{
+		{"a/IMG_1.HEIC", "photo", shutter, ""},
+		{"b/IMG_1.HEIC", "photo 2", "2024:06:03 10:00:01", ""},
+		{"b/IMG_1.MOV", "video 2", shutter, ""},
+		{"c/IMG_1.MOV", "video 3", "2024:06:03 10:00:01", ""},
+	} {
+		h.addSource(t, s)
+	}
+	h.build(t, DefaultConfig(), nil)
+	h.copyIn(t)
+	for content, target := range map[string]string{"photo": "2024/Fair/IMG_1.HEIC", "photo 2": "2024/Lake/IMG_1.HEIC", "video 2": "2024/Lake/IMG_1.MOV", "video 3": "2024/Beach/IMG_1.MOV"} {
+		if _, err := h.d.SQL.Exec(`UPDATE file_registry SET file_dir = ?, file_name = ? WHERE id = (SELECT file_id FROM file_metadata WHERE file_hash = ?)`,
+			path.Dir(target), path.Base(target), content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pairs, err := CopiedLivePairs(context.Background(), h.d)
+	if got, want := h.contents(t, pairs, err), map[string]string{"photo 2": "video 2"}; !maps.Equal(got, want) {
+		t.Errorf("pairs = %v, want %v", got, want)
+	}
+}
+
+// With one file copied and the other still to copy there is no pair; once the
+// second is copied, there is.
+func TestLivePairsWaitForBothFiles(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.addSource(t, source{"a/IMG_1.HEIC", "photo", shutter, ""})
+	h.addSource(t, source{"a/IMG_1.MOV", "video", shutter, ""})
+	h.build(t, DefaultConfig(), nil)
+	h.copyIn(t, "photo")
+	planned, err := PlannedLivePairs(ctx, h.d)
+	if err != nil || len(planned) != 0 {
+		t.Errorf("planned = %v, %v; want none", planned, err)
+	}
+	if copied, err := CopiedLivePairs(ctx, h.d); err != nil || len(copied) != 0 {
+		t.Errorf("copied = %v, %v; want none", copied, err)
+	}
+	h.copyIn(t, "video")
+	pairs, err := CopiedLivePairs(ctx, h.d)
+	if got := h.contents(t, pairs, err); got["photo"] != "video" {
+		t.Errorf("once both are copied: %v", got)
+	}
+}
+
+// A pair with a file left out is no pair, at once and in the next plan; the
+// video goes to the photo of its capture that stays.
+func TestLivePairsWithoutTheFilesLeftOut(t *testing.T) {
+	ctx := context.Background()
+	live := []source{{"a/IMG_1.HEIC", "photo", shutter, ""}, {"a/IMG_1.MOV", "video", shutter, ""}}
+	for _, tc := range []struct {
+		name  string
+		files []source
+		leave string
+		want  map[string]string
+	}{
+		{"the photo", live, "photo", nil},
+		{"the video", live, "video", nil},
+		{"the original of an edit", append(slices.Clone(live), source{"a/IMG_E1.JPG", "edit", shutter, ""}), "photo", map[string]string{"edit": "video"}},
+	} {
+		h := newHarness(t)
+		for _, s := range tc.files {
+			h.addSource(t, s)
+		}
+		h.build(t, DefaultConfig(), nil)
+		if _, _, err := LeaveOut(ctx, h.d, nil, []string{tc.leave}, "why"); err != nil {
+			t.Fatal(err)
+		}
+		for _, when := range []string{"at once", "after the next plan"} {
+			pairs, err := PlannedLivePairs(ctx, h.d)
+			if got := h.contents(t, pairs, err); !maps.Equal(got, tc.want) {
+				t.Errorf("%s left out, %s: %v, want %v", tc.name, when, got, tc.want)
+			}
+			h.build(t, DefaultConfig(), nil)
+		}
+	}
+}
+
+// Whatever is edited, a folder counts as many Live Photos as a reader of its
+// files finds photos with their video beside them, and the copy keeps every pair.
+func TestLiveCountsFollowEdits(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	for _, s := range []source{
+		{"a/IMG_1.HEIC", "one", "2024:06:03 10:00:00", ""},
+		{"a/IMG_1.MOV", "one video", "2024:06:03 10:00:00", ""},
+		{"a/IMG_2.HEIC", "two", "2024:06:10 10:00:00", ""},
+		{"a/IMG_2.MOV", "two video", "2024:06:10 10:00:01", ""},
+		{"a/IMG_3.HEIC", "three", "2024:06:20 10:00:00", ""},
+		{"a/IMG_4.MOV", "four", "2024:06:20 10:00:00", ""},
+	} {
+		h.addSource(t, s)
+	}
+	h.build(t, bySourceMedia(), nil)
+	pairs, err := PlannedLivePairs(ctx, h.d)
+	want := h.contents(t, pairs, err)
+	if len(want) != 2 {
+		t.Fatalf("pairs = %v, want two", want)
+	}
+	tree, err := BuildTree(ctx, h.d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := folderIDs(t, h.d)
+	day3, day10 := ids["2024/06_June/03"], ids["2024/06_June/10"]
+	photos3, videos3 := ids["2024/06_June/03/Photos"], ids["2024/06_June/03/Videos"]
+	// check answers the count of each of ids, once every folder's is right
+	check := func(when string, ids ...int64) (got []int) {
+		t.Helper()
+		counts := LiveCounts(tree, pairs)
+		videoOf := map[string]string{}
+		for _, p := range pairs {
+			videoOf[p.Photo] = p.Video
+		}
+		var walk func(nodes []Node)
+		walk = func(nodes []Node) {
+			for _, n := range nodes {
+				files, err := NodeFiles(ctx, h.d, n)
+				if err != nil {
+					t.Fatal(err)
+				}
+				both := 0
+				for _, f := range files {
+					if v, ok := videoOf[f]; ok && slices.Contains(files, v) {
+						both++
+					}
+				}
+				if counts[n.ID] != both {
+					t.Errorf("%s: %s counts %d Live Photos, holds %d", when, n.Name, counts[n.ID], both)
+				}
+				walk(n.Children)
+			}
+		}
+		walk(tree)
+		for _, id := range ids {
+			got = append(got, counts[id])
+		}
+		return got
+	}
+	if got := check("as planned", tree[0].ID, day3, photos3, videos3); !slices.Equal(got, []int{2, 1, 0, 0}) {
+		t.Errorf("as planned year, day, Photos, Videos = %v, want 2 1 0 0", got)
+	}
+	for _, step := range []struct {
+		edit Edit
+		at   int64
+		want int
+	}{
+		{Edit{Op: OpRename, Node: photos3, To: "Stills"}, photos3, 0},
+		{Edit{Op: OpMerge, Nodes: []int64{photos3, videos3}}, photos3, 1},
+		{Edit{Op: OpFlatten, Nodes: []int64{day10}}, day10, 1},
+		{Edit{Op: OpDelete, Nodes: []int64{photos3}}, day3, 1},
+		{Edit{Op: OpMerge, Nodes: []int64{day3, day10}}, day3, 2},
+	} {
+		if tree, _, err = applyEdit(tree, step.edit); err != nil {
+			t.Fatalf("%s: %v", step.edit.Op, err)
+		}
+		if got := check(string(step.edit.Op), step.at); got[0] != step.want {
+			t.Errorf("after %s: %d Live Photos in the folder, want %d", step.edit.Op, got[0], step.want)
+		}
+	}
+	if err := Confirm(ctx, h.d, tree); err != nil {
+		t.Fatal(err)
+	}
+	h.copyIn(t)
+	copied, err := CopiedLivePairs(ctx, h.d)
+	if got := h.contents(t, copied, err); !maps.Equal(got, want) {
+		t.Errorf("copied as edited: %v, want %v", got, want)
+	}
+}

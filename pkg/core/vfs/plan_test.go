@@ -858,7 +858,7 @@ func TestPairLiveVideosNeedsAgreeingTimes(t *testing.T) {
 	for i := range ms {
 		ms[i].absPath = ms[i].FileDir + "/" + ms[i].FileName
 	}
-	pairLiveVideos(ms)
+	pairLiveVideos(ms, captureKey)
 	if ms[1].pairKey != "" {
 		t.Errorf("weeks-apart video paired: %q", ms[1].pairKey)
 	}
@@ -885,7 +885,7 @@ func TestPairLiveVideosOwnPhotoOnly(t *testing.T) {
 		ms[i].absPath = "/a/" + ms[i].FileName + string(rune('0'+i))
 		ms[i].orderHash = string(rune('a' + i))
 	}
-	pairLiveVideos(ms)
+	pairLiveVideos(ms, captureKey)
 	if ms[1].pairKey != ms[0].absPath || ms[3].pairKey != ms[2].absPath {
 		t.Errorf("videos paired %q and %q, want their own photos %q and %q",
 			ms[1].pairKey, ms[3].pairKey, ms[0].absPath, ms[2].absPath)
