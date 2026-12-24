@@ -1,0 +1,175 @@
+package library
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+
+	"github.com/jammutkarsh/wandersort/pkg/config"
+	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
+	"github.com/jammutkarsh/wandersort/pkg/location"
+	"github.com/jammutkarsh/wandersort/pkg/path"
+)
+
+// LeftOutFile is one content the library leaves out.
+type LeftOutFile struct {
+	Content string `db:"file_hash"` // as a scan stored it
+	Label   string `db:"label"`     // why, as LeaveOut was given it
+	Added   string `db:"added_at"`  // wall clock, as db.FormatTime writes it
+	Path    string `db:"-"`         // full, of one file with it; "" when none is recorded any more
+}
+
+// LeaveOut keeps every file of contents (a LibraryFile.Content each, any
+// number) out of the library in dir, with label saying why: every copy of
+// them, copy-as-is folders included, now and on every later scan, until
+// PutBack. A photo takes its Live Photo video and sidecars with it, unless
+// another photo of the same capture stays. Files already copied stay.
+//
+// No plan is made: the files are out of the review, its totals and any copy
+// once this returns, and Organise edits stay, those on a folder it empties too.
+// The plan changed, so an open review is stale (Review.Stale).
+//
+// added is the contents not left out before, what an undo puts back; one that
+// was keeps its first label and date. unknown is those the library has no
+// record of (never scanned, not read yet, or forgotten since): nothing is saved
+// for them, so ask again once a scan has read them. Refused beside a scan, copy
+// or check (*BusyError), for a library switched away from (ErrLibraryChanged)
+// and where there is none (ErrNotOpen).
+func (s *Session) LeaveOut(ctx context.Context, dir string, contents []string, label string) (added, unknown []string, err error) {
+	ctx, cancel := s.bound(ctx)
+	defer cancel()
+	done, err := s.rewrite(ctx, dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer done()
+	ignored := s.Settings().Resolved(ctx, s.DB(), unlooked).IgnoredFolders()
+	added, unknown, err = vfs.LeaveOut(ctx, s.DB(), ignored, contents, label)
+	if err != nil || len(added) > 0 {
+		s.Work.plan.Add(1)
+	}
+	return added, unknown, err
+}
+
+// PutBack takes contents off the list LeaveOut made, for the library in dir;
+// one not on it is skipped. Until a plan is made again the files are still where
+// the plan had them, so they are back there at once and Organise edits stay. A
+// plan made since has no place for them: a new one is made, as for a settings
+// change (see UpdateSettings), refused with ErrDiscardsEdits, nothing changed,
+// while Organise edits wait, unless overEdits. Only then is places asked for the
+// location database that plan names places from, with the library free
+// meanwhile. The plan changed either way. Refused as LeaveOut is.
+func (s *Session) PutBack(ctx context.Context, dir string, contents []string, places func(context.Context) (*location.Resolver, error), overEdits bool) error {
+	ctx, cancel := s.bound(ctx)
+	defer cancel()
+	replan, err := s.putBack(ctx, dir, contents, overEdits, nil)
+	if err != nil || !replan {
+		return err
+	}
+	resolver, err := places(ctx)
+	if err != nil {
+		return fmt.Errorf("location database: %w", err)
+	}
+	_, err = s.putBack(ctx, dir, contents, overEdits, func(cfg *config.Configuration) error {
+		resolved := cfg.Settings.Resolved(ctx, s.DB(), config.DiskSpelling)
+		_, err := vfs.Propose(ctx, s.DB(), resolver, cfg, resolved.FolderRules, s.log, contents...)
+		return err
+	})
+	return err
+}
+
+// putBack is one try of PutBack. When it takes a new plan, propose makes it;
+// with none, replan is true and nothing was changed.
+func (s *Session) putBack(ctx context.Context, dir string, contents []string, overEdits bool, propose func(*config.Configuration) error) (replan bool, err error) {
+	done, err := s.rewrite(ctx, dir)
+	if err != nil {
+		return false, err
+	}
+	defer done()
+	cfg := s.Configuration()
+	replan, err = vfs.PutBack(ctx, s.DB(), cfg.Settings.Resolved(ctx, s.DB(), unlooked).IgnoredFolders(), contents)
+	if err != nil || !replan {
+		s.Work.plan.Add(1)
+		return false, err
+	}
+	if !overEdits {
+		if n, err := vfs.CountEdits(dir); err != nil || n > 0 {
+			return false, ErrDiscardsEdits
+		}
+	}
+	if propose == nil {
+		return true, nil
+	}
+	s.Work.plan.Add(1)
+	if err := propose(cfg); err != nil {
+		return false, fmt.Errorf("re-plan: %w", err)
+	}
+	return false, nil
+}
+
+// rewrite holds the library in dir, opened if it is there, for a change to its
+// plan: refused beside a job (*BusyError) and once switched away from
+// (ErrLibraryChanged).
+func (s *Session) rewrite(ctx context.Context, dir string) (done func(), err error) {
+	enter, err := s.Work.StartRewrite()
+	if err != nil {
+		return nil, err
+	}
+	if done, err = enter(); err != nil {
+		return nil, err
+	}
+	if s.OutputDir() != dir {
+		err = ErrLibraryChanged
+	} else {
+		err = s.openExisting(ctx)
+	}
+	if err != nil {
+		done()
+		return nil, err
+	}
+	return done, nil
+}
+
+// LeftOut is every content left out, in the order it was, opening the library
+// first. dir is as KnownFiles gives it.
+func (s *Session) LeftOut(ctx context.Context) (dir string, files []LeftOutFile, err error) {
+	ctx, cancel := s.bound(ctx)
+	defer cancel()
+	done, err := s.Work.StartOnLibrary()
+	if err != nil {
+		return "", nil, err
+	}
+	defer done()
+	if err := s.openExisting(ctx); err != nil {
+		return "", nil, err
+	}
+	var rows []struct {
+		LeftOutFile
+		Dir    string `db:"file_dir"`
+		Name   string `db:"file_name"`
+		Placed bool   `db:"placed"`
+	}
+	if err := s.DB().SQL.SelectContext(ctx, &rows, `
+		SELECT lo.file_hash, lo.label, lo.added_at, COALESCE(fr.file_dir, '') AS file_dir,
+			COALESCE(fr.file_name, '') AS file_name, COALESCE(fr.placed, 0) AS placed
+		FROM left_out lo
+		LEFT JOIN file_metadata fm ON fm.file_hash = lo.file_hash
+		LEFT JOIN file_registry fr ON fr.id = fm.file_id
+		ORDER BY lo.rowid, fr.placed DESC, fr.id`); err != nil {
+		return "", nil, fmt.Errorf("list the files left out: %w", err)
+	}
+	dir = s.OutputDir()
+	for _, r := range rows {
+		if n := len(files); n > 0 && files[n-1].Content == r.Content {
+			continue // another copy of it
+		}
+		if r.Name != "" {
+			r.Path = filepath.Join(path.FromSourcePath(r.Dir), r.Name)
+			if r.Placed { // recorded relative to the library, which may have moved
+				r.Path = filepath.Join(dir, r.Path)
+			}
+		}
+		files = append(files, r.LeftOutFile)
+	}
+	return dir, files, nil
+}

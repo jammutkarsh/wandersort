@@ -630,6 +630,9 @@ type State struct {
 	Sidecars int
 	// Placed is how many files are in the library.
 	Placed int
+	// LeftOut is how many files not in the library are left out of it
+	// (Session.LeaveOut); none of them is in Planned.
+	LeftOut int
 	// Exists is "the output folder already holds a library". Known from a
 	// stat, without opening anything.
 	Exists bool
@@ -727,6 +730,11 @@ func (s *Session) State(ctx context.Context) State {
 	}
 	if st.Placed, err = d.PlacedCount(ctx); err != nil {
 		s.log.Warn("could not count the placed files", "error", err)
+	}
+	if row, err := vfs.LeftOutRow(ctx, d); err != nil {
+		s.log.Warn("could not count the files left out", "error", err)
+	} else {
+		st.LeftOut = row.FileCount
 	}
 	if st.RulesWait, err = rulesWait(ctx, d, unlooked); err != nil {
 		s.log.Warn("could not check the folder rules against the plan", "error", err)

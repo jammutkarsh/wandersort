@@ -7,6 +7,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/jammutkarsh/wandersort/internal/review"
+	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
 	"github.com/jammutkarsh/wandersort/pkg/tui"
 )
 
@@ -38,6 +39,9 @@ func (a *app) newReviewScreen(ctx context.Context) (tui.Tab, error) {
 	r, err := a.Review(ctx, a.Deps.Location)
 	if err != nil {
 		return nil, err
+	}
+	if len(r.Tree()) == 0 {
+		return nil, vfs.ErrNothingNew // only files left out: no folder to organise
 	}
 	return review.Screen(ctx, review.Options{Review: r, Log: a.Log()}), nil
 }

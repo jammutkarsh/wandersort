@@ -1,0 +1,292 @@
+package vfs
+
+import (
+	"context"
+	"errors"
+	"path"
+	"reflect"
+	"slices"
+	"testing"
+
+	"github.com/jammutkarsh/wandersort/pkg/classifier"
+	"github.com/jammutkarsh/wandersort/pkg/config"
+	"github.com/jammutkarsh/wandersort/pkg/db"
+	"github.com/jammutkarsh/wandersort/pkg/logger"
+)
+
+// source is one file of a leave-out case; content is its hash.
+type source struct{ path, content, taken, volume string }
+
+const shutter = "2024:06:03 10:00:00"
+
+func (h *harness) addSource(t *testing.T, s source) {
+	t.Helper()
+	media := map[string]string{".MOV": classifier.MediaTypeVideo, ".AAE": classifier.MediaTypeSidecar, ".XMP": classifier.MediaTypeSidecar}[path.Ext(s.path)]
+	if media == "" {
+		media = classifier.MediaTypeImage
+	}
+	meta := classifier.CommonMetadata{}
+	if media != classifier.MediaTypeSidecar {
+		meta = metaWith(s.taken, 0, 0, 4000, 3000)
+	}
+	id := h.addFile(t, s.path, media, meta)
+	if _, err := h.d.SQL.Exec(`UPDATE file_metadata SET file_hash = ? WHERE file_id = ?`, s.content, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.d.SQL.Exec(`UPDATE file_registry SET volume_uuid = ? WHERE id = ?`, s.volume, id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// toCopy is the content of every planned file a copy would bring in, sorted.
+func (h *harness) toCopy(t *testing.T) []string {
+	t.Helper()
+	var got []string
+	if err := h.d.SQL.Select(&got, `SELECT fm.file_hash FROM virtual_fs_entries ve JOIN file_metadata fm ON fm.file_id = ve.file_id
+		WHERE NOT `+db.LeftOut("ve.file_id")+` ORDER BY fm.file_hash`); err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+// What goes with a content left out, the same at once as in the next plan, and
+// all of it back with it.
+func TestLeaveOutTakesEveryCopyAndCompanion(t *testing.T) {
+	live := []source{{"a/IMG_1.HEIC", "photo", shutter, ""}, {"a/IMG_1.MOV", "video", shutter, ""}, {"a/IMG_1.AAE", "sidecar", "", ""}}
+	with := func(more ...source) []source { return append(slices.Clone(live), more...) }
+	for _, tc := range []struct {
+		name  string
+		files []source
+		leave []string
+		want  []string // still copied
+	}{
+		{"every copy, in a copy-as-is folder too", []source{
+			{"a/IMG_1.JPG", "photo", shutter, ""}, {"b/beach.JPG", "photo", shutter, ""}, {"asis/IMG_1.JPG", "photo", shutter, ""}, {"b/hut.JPG", "other", shutter, ""},
+		}, []string{"photo"}, []string{"other"}},
+		{"a photo's video and sidecar", live, []string{"photo"}, nil},
+		{"in a copy-as-is folder", []source{{"asis/IMG_1.HEIC", "photo", shutter, ""}, {"asis/IMG_1.MOV", "video", shutter, ""}, {"asis/IMG_1.XMP", "sidecar", "", ""}}, []string{"photo"}, nil},
+		{"not while another photo of the capture stays", with(source{"a/IMG_E1.JPG", "edited", shutter, ""}), []string{"photo"}, []string{"edited", "sidecar", "video"}},
+		{"once no photo of the capture stays", with(source{"a/IMG_E1.JPG", "edited", shutter, ""}), []string{"photo", "edited"}, nil},
+		{"beside a duplicate the plan didn't take", []source{
+			{"trip/beach.HEIC", "photo", shutter, ""}, {"DCIM/IMG_1.HEIC", "photo", shutter, ""}, {"DCIM/IMG_1.MOV", "video", shutter, ""},
+		}, []string{"photo"}, nil},
+		{"not a video that is also elsewhere on its own", with(source{"b/holiday.MOV", "video", shutter, ""}), []string{"photo"}, []string{"video"}},
+		{"a sidecar goes alone", live, []string{"sidecar"}, []string{"photo", "video"}},
+		{"a video goes alone", live, []string{"video"}, []string{"photo", "sidecar"}},
+		{"another card's capture at the same path stays", []source{
+			{"DCIM/IMG_1.HEIC", "photo", shutter, "ONE"},
+			{"DCIM/IMG_1.MOV", "video", shutter, "ONE"},
+			{"DCIM/IMG_1.HEIC", "photo 2", "2024:09:09 10:00:00", "TWO"},
+			{"DCIM/IMG_1.MOV", "video 2", "2024:09:09 10:00:00", "TWO"},
+		}, []string{"photo"}, []string{"photo 2", "video 2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			h := newHarness(t)
+			for _, s := range tc.files {
+				h.addSource(t, s)
+			}
+			cfg := DefaultConfig()
+			cfg.SendTo = []config.FolderRule{{Source: "/src/asis", SendTo: "asis"}}
+			h.build(t, cfg, nil)
+			before := h.toCopy(t)
+
+			added, unknown, err := LeaveOut(ctx, h.d, nil, tc.leave, "why")
+			if err != nil || len(added) != len(tc.leave) || len(unknown) != 0 {
+				t.Fatalf("LeaveOut = %v, %v, %v; want all of %v added", added, unknown, err, tc.leave)
+			}
+			if got := h.toCopy(t); !slices.Equal(got, tc.want) {
+				t.Errorf("at once a copy brings in %v, want %v", got, tc.want)
+			}
+			if row, err := LeftOutRow(ctx, h.d); err != nil || row.FileCount != len(before)-len(tc.want) {
+				t.Errorf("Left out row = %+v, %v; want %d files", row, err, len(before)-len(tc.want))
+			}
+			h.build(t, cfg, nil)
+			if got := h.toCopy(t); !slices.Equal(got, tc.want) {
+				t.Errorf("after the next plan a copy brings in %v, want %v", got, tc.want)
+			}
+			var planned int
+			if err := h.d.SQL.Get(&planned, `SELECT count(*) FROM virtual_fs_entries`); err != nil || planned != len(tc.want) {
+				t.Errorf("the next plan holds %d files (%v), want %d: what is left out shapes no folder", planned, err, len(tc.want))
+			}
+
+			// that plan has no place for them: nothing changes until one is made with them
+			if replan, err := PutBack(ctx, h.d, nil, tc.leave); err != nil || !replan {
+				t.Fatalf("PutBack after a plan = %v, %v; want it to need a plan", replan, err)
+			}
+			if got := h.toCopy(t); !slices.Equal(got, tc.want) {
+				t.Errorf("a put-back that needs a plan changed what is copied: %v, want %v", got, tc.want)
+			}
+			if _, err := Propose(ctx, h.d, nil, &config.Configuration{Settings: config.DefaultSettings()}, nil, logger.NewNoopLogger(), tc.leave...); err != nil {
+				t.Fatal(err)
+			}
+			h.build(t, cfg, nil) // off the list for good, not only for that plan
+			if got := h.toCopy(t); !slices.Equal(got, before) {
+				t.Errorf("put back, a copy brings in %v, want %v", got, before)
+			}
+		})
+	}
+}
+
+// A sidecar whose content a photo that stays also has is planned beside that
+// photo, not on its own where the photo left out was.
+func TestLeaveOutPlansTheSidecarOfThePhotoThatStays(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	for _, s := range []source{
+		{"a/IMG_1.JPG", "photo", shutter, ""},
+		{"a/IMG_1.AAE", "same edit", "", ""},
+		{"b/IMG_2.JPG", "stays", shutter, ""},
+		{"b/IMG_2.AAE", "same edit", "", ""},
+	} {
+		h.addSource(t, s)
+	}
+	if _, _, err := LeaveOut(ctx, h.d, nil, []string{"photo"}, "why"); err != nil {
+		t.Fatal(err)
+	}
+	var targets []string
+	for _, r := range h.build(t, DefaultConfig(), nil) {
+		targets = append(targets, r.TargetPath)
+	}
+	slices.Sort(targets)
+	if want := []string{"2024/06_June/03/IMG_2.AAE", "2024/06_June/03/IMG_2.JPG"}; !slices.Equal(targets, want) {
+		t.Errorf("planned %v, want %v", targets, want)
+	}
+}
+
+// A plan that fails to put files back leaves them left out: half done, they
+// would be in no plan and on no list.
+func TestPutBackIsOneStepWithItsPlan(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.addSource(t, source{"a/IMG_1.JPG", "photo", shutter, ""})
+	if _, _, err := LeaveOut(ctx, h.d, nil, []string{"photo"}, "why"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.d.SQL.Exec(`CREATE TRIGGER fail_plan BEFORE INSERT ON virtual_fs_entries
+		BEGIN SELECT RAISE(ABORT, 'disk gone'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Propose(ctx, h.d, nil, &config.Configuration{Settings: config.DefaultSettings()}, nil, logger.NewNoopLogger(), "photo"); err == nil {
+		t.Fatal("the plan was written")
+	}
+	if row, err := LeftOutRow(ctx, h.d); err != nil || row.FileCount != 1 {
+		t.Errorf("Left out row = %+v, %v; want the photo still in it", row, err)
+	}
+}
+
+// Review edits outlive leaving files out, those on a folder it empties too,
+// and are all there when the files are put back.
+func TestLeaveOutKeepsEdits(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.addSource(t, source{"a/one.JPG", "one", "2024:06:03 10:00:00", ""})
+	h.addSource(t, source{"a/two.JPG", "two", "2024:06:10 10:00:00", ""})
+	h.addSource(t, source{"a/three.JPG", "three", "2024:06:20 10:00:00", ""})
+	h.build(t, DefaultConfig(), nil)
+	dir := t.TempDir()
+	reopen := func() *Draft {
+		t.Helper()
+		tree, err := BuildTree(ctx, h.d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := OpenDraft(dir, tree)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	days := folderIDs(t, h.d)
+	third, tenth, twentieth := days["2024/06_June/03"], days["2024/06_June/10"], days["2024/06_June/20"]
+	d := reopen()
+	for _, e := range []Edit{
+		{Op: OpMerge, Nodes: []int64{third, tenth}},
+		{Op: OpRename, Node: third, To: "Lake"},
+		{Op: OpRename, Node: twentieth, To: "Hills"},
+	} {
+		if _, err := d.Apply(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	edited := d.Tree()
+
+	// "one" is all of the folder the merge is named by, "three" all of Hills
+	if _, _, err := LeaveOut(ctx, h.d, nil, []string{"one", "three"}, "why"); err != nil {
+		t.Fatal(err)
+	}
+	d = reopen()
+	if len(d.Edits()) != 3 {
+		t.Fatalf("edits after leaving files out = %d, want 3", len(d.Edits()))
+	}
+	month := Shown(d.Tree())[0].Children[0]
+	if month.FileCount != 1 || len(month.Children) != 1 || month.Children[0].Name != "Lake" || month.Children[0].FileCount != 1 {
+		t.Errorf("the month shows %+v, want Lake alone with one file", month)
+	}
+	if files, err := NodeFiles(ctx, h.d, month); err != nil || len(files) != 1 {
+		t.Errorf("the month's files = %v, %v; want the one not left out", files, err)
+	}
+
+	// put back before any new plan: at once, where the edits have them
+	if replan, err := PutBack(ctx, h.d, nil, []string{"one", "three"}); err != nil || replan {
+		t.Fatalf("PutBack = %v, %v; want them back at once", replan, err)
+	}
+	if got := reopen().Tree(); !reflect.DeepEqual(got, edited) {
+		t.Errorf("tree once put back:\n got %+v\nwant %+v", got, edited)
+	}
+
+	// a copy applies edits made on folders whose files are all left out
+	if _, _, err := LeaveOut(ctx, h.d, nil, []string{"three"}, "why"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ApplyDraft(ctx, h.d, dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PutBack(ctx, h.d, nil, []string{"three"}); err != nil {
+		t.Fatal(err)
+	}
+	if ids := folderIDs(t, h.d); ids["2024/06_June/Hills"] != twentieth || ids["2024/06_June/Lake"] != third {
+		t.Errorf("folders after the edits were applied = %v, want Lake and Hills", ids)
+	}
+}
+
+// The Left out row is no folder: every kind of edit on it is refused and
+// changes nothing.
+func TestLeftOutRowTakesNoEdit(t *testing.T) {
+	d, err := OpenDraft(t.TempDir(), draftTree())
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder := d.Tree()[0].Children[0].Children[0].ID
+	for _, e := range []Edit{
+		{Op: OpRename, Node: LeftOutID, To: "Trip"},
+		{Op: OpMerge, Nodes: []int64{folder, LeftOutID}},
+		{Op: OpDelete, Nodes: []int64{LeftOutID}},
+		{Op: OpFlatten, Nodes: []int64{LeftOutID}},
+	} {
+		if _, err := d.Apply(e); !errors.Is(err, ErrLeftOutRow) || len(d.Edits()) != 0 {
+			t.Errorf("%s = %v with %d edits kept, want ErrLeftOutRow and none", e.Op, err, len(d.Edits()))
+		}
+	}
+}
+
+// Folder rules saved since the plan don't hold a copy back over files it
+// leaves out anyway.
+func TestRulesWaitLooksPastFilesLeftOut(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.addSource(t, source{"walls/IMG_1.JPG", "wall", shutter, ""})
+	h.addSource(t, source{"junk/IMG_2.JPG", "twin", shutter, ""})
+	h.addSource(t, source{"photos (1)/x/IMG_2.JPG", "twin", shutter, ""})
+	h.build(t, DefaultConfig(), nil)
+	now := config.Settings{FolderRules: []config.FolderRule{{Source: "/src/walls", SendTo: "walls"}, {Source: "/src/junk"}}}
+	if waits, err := RulesWait(ctx, h.d, config.Settings{}, now); err != nil || !waits {
+		t.Fatalf("RulesWait = %v, %v; want the rules to wait", waits, err)
+	}
+	if _, _, err := LeaveOut(ctx, h.d, nil, []string{"wall", "twin"}, "why"); err != nil {
+		t.Fatal(err)
+	}
+	if waits, err := RulesWait(ctx, h.d, config.Settings{}, now); err != nil || waits {
+		t.Errorf("RulesWait with those files left out = %v, %v; want a copy free to go", waits, err)
+	}
+}

@@ -81,7 +81,8 @@ func (e *NotEnoughSpaceError) Error() string {
 
 // Pending counts every planned file not yet in the library, and their total
 // size: what a transfer started now would copy, since it retries earlier
-// failures too, and leaves out the folders the library ignores. Review edits
+// failures too, and leaves out the folders the library ignores and the files
+// left out. Review edits
 // never change sizes.
 func Pending(ctx context.Context, database *db.DB) (files int, bytes int64, err error) {
 	ignored, args, err := ignoredFolders(ctx, database, nil)
@@ -104,7 +105,7 @@ func Pending(ctx context.Context, database *db.DB) (files int, bytes int64, err 
 // PendingSidecars counts the planned, not yet placed files that are edit
 // sidecars (Photos' .AAE and the like): they travel with a photo, so they are
 // part of Pending but not of "how many photos". Like Pending, it leaves out
-// the folders the library ignores.
+// the folders the library ignores and the files left out.
 func PendingSidecars(ctx context.Context, database *db.DB) (int, error) {
 	ignored, args, err := ignoredFolders(ctx, database, nil)
 	if err != nil {
@@ -121,8 +122,8 @@ func PendingSidecars(ctx context.Context, database *db.DB) (int, error) {
 }
 
 // ignoredFolders is the SQL condition, with its arguments, matching the files
-// under a folder the library ignores now. The plan keeps them until it is
-// next made, but no copy brings them in. With spell, the folders are matched
+// under a folder the library ignores now, or left out (db.LeftOut). The plan
+// keeps them until it is next made, but no copy brings them in. With spell, the folders are matched
 // under every spelling (config.Settings.Resolved: files recorded before a
 // rename in letter case); without it, as stored, which looks at no disk: the
 // counts shown on a UI goroutine (Pending) take that.
@@ -135,7 +136,7 @@ func ignoredFolders(ctx context.Context, database *db.DB, spell config.Spell) (s
 		settings = settings.Resolved(ctx, database, spell)
 	}
 	where, args := db.UnderAny("fr.file_dir", settings.IgnoredFolders())
-	return where, args, nil
+	return "(" + where + " OR " + db.LeftOut("fr.id") + ")", args, nil
 }
 
 // LeftBehind lists, as source paths, every scanned file no transfer will bring

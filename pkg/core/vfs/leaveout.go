@@ -1,0 +1,265 @@
+package vfs
+
+// Files left out by content: left_out holds what the user said, left_out_files
+// the files not copied yet it keeps out, worked out here and nowhere else.
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/jmoiron/sqlx"
+
+	"github.com/jammutkarsh/wandersort/pkg/classifier"
+	"github.com/jammutkarsh/wandersort/pkg/db"
+)
+
+// LevelLeftOut is the level of the review's one Left out row, LeftOutID its id.
+// The row is no folder of the plan: it stands beside the tree, not in it.
+const (
+	LevelLeftOut       = "leftout"
+	LeftOutID    int64 = -1
+)
+
+// ErrLeftOutRow refuses an edit to the review's Left out row.
+var ErrLeftOutRow = errors.New("the files left out aren't a folder of the plan, so they can't be sorted; put them back first")
+
+// errNotPlanned is a put-back whose files the plan no longer holds: it takes a
+// new plan to bring them back.
+var errNotPlanned = errors.New("the plan was made without these files")
+
+// LeaveOut keeps every file of the given contents (file_hash) out of the
+// library, saying why in label. added is those that were not left out before;
+// one that was keeps its first label and date. unknown is those no file in the
+// library's records has: they are not saved. The plan's folders stay as they
+// are, so review edits do too. ignored is the folders the library ignores.
+func LeaveOut(ctx context.Context, database *db.DB, ignored, contents []string, label string) (added, unknown []string, err error) {
+	// one JSON value however many contents: SQLite bounds the variables of a statement
+	list, err := json.Marshal(contents)
+	if err != nil {
+		return nil, nil, fmt.Errorf("leave files out: %w", err)
+	}
+	err = database.Writer.WriteSync(ctx, func(ctx context.Context, tx *sqlx.Tx) error {
+		if err := tx.SelectContext(ctx, &unknown, `SELECT DISTINCT value FROM json_each(?)
+			WHERE value NOT IN (SELECT file_hash FROM file_metadata) AND value NOT IN (SELECT file_hash FROM left_out)`, string(list)); err != nil {
+			return fmt.Errorf("look for unknown contents: %w", err)
+		}
+		if err := tx.SelectContext(ctx, &added, `INSERT INTO left_out (file_hash, label, added_at)
+			SELECT value, ?, ? FROM json_each(?) WHERE value IN (SELECT file_hash FROM file_metadata)
+			ON CONFLICT (file_hash) DO NOTHING RETURNING file_hash`, label, db.FormatTime(time.Now()), string(list)); err != nil {
+			return fmt.Errorf("record contents: %w", err)
+		}
+		if len(added) == 0 {
+			return nil
+		}
+		files, _, err := leftOutFiles(ctx, tx, ignored, nil)
+		if err != nil {
+			return err
+		}
+		return writeLeftOutFiles(ctx, tx, files)
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("leave files out: %w", err)
+	}
+	return added, unknown, nil
+}
+
+// PutBack takes contents off the list of those left out. Their files are where
+// the plan had them, review edits included; replan true means a plan made since
+// has no place for some of them, and nothing was changed: Propose, given the
+// contents, puts them back.
+func PutBack(ctx context.Context, database *db.DB, ignored, contents []string) (replan bool, err error) {
+	err = database.Writer.WriteSync(ctx, func(ctx context.Context, tx *sqlx.Tx) error {
+		still, _, err := leftOutFiles(ctx, tx, ignored, contents)
+		if err != nil {
+			return err
+		}
+		list, err := json.Marshal(still)
+		if err != nil {
+			return err
+		}
+		under, args := db.UnderAny("fr.file_dir", ignored)
+		var unplanned bool
+		if err := tx.GetContext(ctx, &unplanned, `SELECT EXISTS (
+			SELECT 1 FROM left_out_files lo
+			JOIN file_registry fr ON fr.id = lo.file_id
+			JOIN file_metadata fm ON fm.file_id = lo.file_id
+			WHERE lo.file_id NOT IN (SELECT value FROM json_each(?)) AND NOT `+under+`
+			AND NOT EXISTS (
+				SELECT 1 FROM file_metadata twin JOIN virtual_fs_entries ve ON ve.file_id = twin.file_id
+				WHERE twin.file_hash = fm.file_hash AND twin.file_sha256 = fm.file_sha256))`,
+			append([]any{string(list)}, args...)...); err != nil {
+			return fmt.Errorf("look for the files in the plan: %w", err)
+		}
+		if unplanned {
+			return errNotPlanned
+		}
+		if err := dropLeftOut(ctx, tx, contents); err != nil {
+			return err
+		}
+		return writeLeftOutFiles(ctx, tx, still)
+	})
+	if errors.Is(err, errNotPlanned) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("put files back: %w", err)
+	}
+	return false, nil
+}
+
+// dropLeftOut takes contents off left_out.
+func dropLeftOut(ctx context.Context, tx *sqlx.Tx, contents []string) error {
+	list, err := json.Marshal(contents)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM left_out WHERE file_hash IN (SELECT value FROM json_each(?))`, string(list)); err != nil {
+		return fmt.Errorf("take contents off the left-out list: %w", err)
+	}
+	return nil
+}
+
+// writeLeftOutFiles makes files the files left out.
+func writeLeftOutFiles(ctx context.Context, tx *sqlx.Tx, files []int64) error {
+	list, err := json.Marshal(files)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM left_out_files`); err != nil {
+		return fmt.Errorf("clear the files left out: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO left_out_files (file_id) SELECT value FROM json_each(?)`, string(list)); err != nil {
+		return fmt.Errorf("record the files left out: %w", err)
+	}
+	return nil
+}
+
+// leftOutFiles is the unplaced files outside the ignored folders that left_out,
+// less the contents being put back, keeps out: every file of those contents,
+// and the Live Photo videos and sidecars of photos among them. Such a companion
+// stays when another photo of its capture does, or when a file with the same
+// content stands on its own elsewhere: a content is out everywhere or nowhere.
+// passedOver is the companions that stay for that last reason alone: the plan
+// takes the file elsewhere.
+func leftOutFiles(ctx context.Context, q sqlx.QueryerContext, ignored, puttingBack []string) (out, passedOver []int64, err error) {
+	var contents []string
+	if err := sqlx.SelectContext(ctx, q, &contents, `SELECT file_hash FROM left_out`); err != nil {
+		return nil, nil, fmt.Errorf("read what is left out: %w", err)
+	}
+	listed := make(map[string]bool, len(contents))
+	for _, c := range contents {
+		listed[c] = true
+	}
+	for _, c := range puttingBack {
+		delete(listed, c)
+	}
+	if len(listed) == 0 {
+		return nil, nil, nil
+	}
+
+	// ponytail: reads every file not copied yet, about 1 s for 100,000; read only
+	// the folders holding a listed content if that bites
+	//
+	// before election: a companion sits beside its photo, whichever duplicate
+	// of the photo the plan takes
+	under, args := db.UnderAny("fr.file_dir", ignored)
+	var files []masterFile
+	if err := sqlx.SelectContext(ctx, q, &files, masterColumns+`
+		WHERE fr.placed = 0 AND NOT `+under+` ORDER BY fr.file_dir, fr.file_name, fr.volume_uuid`, args...); err != nil {
+		return nil, nil, fmt.Errorf("read the files not copied yet: %w", err)
+	}
+	groupCaptures(ctx, files)
+
+	// two cards mounted in turn at one path hold different captures
+	type capture struct{ key, volume string }
+	captureOf := func(m *masterFile) capture { return capture{m.pairKey, m.VolumeUUID} }
+	isPhoto := func(m *masterFile) bool {
+		return m.MediaType != classifier.MediaTypeVideo && m.MediaType != classifier.MediaTypeSidecar
+	}
+	photoOut, photoStays := map[capture]bool{}, map[capture]bool{}
+	for i := range files {
+		if m := &files[i]; m.pairKey != "" && isPhoto(m) {
+			if listed[m.FileHash] {
+				photoOut[captureOf(m)] = true
+			} else {
+				photoStays[captureOf(m)] = true
+			}
+		}
+	}
+	follows := func(m *masterFile) bool {
+		return !isPhoto(m) && photoOut[captureOf(m)] && !photoStays[captureOf(m)]
+	}
+	stays := map[string]bool{} // contents with a file that isn't out
+	for i := range files {
+		if m := &files[i]; !listed[m.FileHash] && !follows(m) {
+			stays[m.contentID()] = true
+		}
+	}
+	for i := range files {
+		switch m := &files[i]; {
+		case !stays[m.contentID()]:
+			out = append(out, m.FileID)
+		case follows(m):
+			passedOver = append(passedOver, m.FileID)
+		}
+	}
+	return out, passedOver, nil
+}
+
+// groupCaptures gives each file the pairKey the plan would: a photo, its Live
+// Photo video and its sidecars share one.
+func groupCaptures(ctx context.Context, files []masterFile) {
+	deriveAll(ctx, files, Config{})
+	for i := range files {
+		m := &files[i]
+		m.absPath = m.FileDir + "/" + m.FileName
+		m.device = caseName(m.device)
+		m.orderHash = m.contentID()
+	}
+	captureDirs(files, nil, Config{})
+	pairLiveVideos(files)
+}
+
+// leftOutPaths is every content left out and not in the library, one source
+// path for each.
+func leftOutPaths(ctx context.Context, database *db.DB) ([]string, error) {
+	var paths []string
+	if err := database.SQL.SelectContext(ctx, &paths, `
+		SELECT MIN(fr.file_dir || '/' || fr.file_name) AS source_path
+		FROM left_out_files lo
+		JOIN file_registry fr ON fr.id = lo.file_id AND fr.placed = 0
+		JOIN file_metadata fm ON fm.file_id = fr.id
+		WHERE NOT EXISTS (
+			SELECT 1 FROM file_metadata twin JOIN file_registry copied ON copied.id = twin.file_id AND copied.placed = 1
+			WHERE twin.file_hash = fm.file_hash AND twin.file_sha256 = fm.file_sha256)
+		GROUP BY fm.file_hash, fm.file_sha256 ORDER BY source_path`); err != nil {
+		return nil, fmt.Errorf("list the files left out: %w", err)
+	}
+	return paths, nil
+}
+
+// LeftOutRow is the review's Left out row: how many files are left out, each
+// content once, with samples. NodeFiles lists them. FileCount 0 is no row.
+func LeftOutRow(ctx context.Context, database *db.DB) (Node, error) {
+	paths, err := leftOutPaths(ctx, database)
+	if err != nil {
+		return Node{}, err
+	}
+	return Node{
+		ID: LeftOutID, Name: "Left out", Level: LevelLeftOut,
+		FileCount: len(paths), Samples: paths[:min(len(paths), maxSamples)],
+	}, nil
+}
+
+// Shown is tree without the folders that hold only files left out.
+func Shown(tree []Node) []Node {
+	tree = slices.DeleteFunc(tree, func(n Node) bool { return n.FileCount == 0 })
+	for i := range tree {
+		tree[i].Children = Shown(tree[i].Children)
+	}
+	return tree
+}
