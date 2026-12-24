@@ -22,7 +22,8 @@ import (
 // at most, and so is a video.
 type LivePair struct {
 	Photo, Video     string
-	photoID, videoID int64 // their file_registry ids
+	VideoContent     string // the video's file_hash
+	photoID, videoID int64  // their file_registry ids
 	// the stored folders holding them in the plan; 0 once copied
 	photoFolder, videoFolder int64
 }
@@ -96,7 +97,7 @@ func livePairs(ctx context.Context, files []masterFile, key func(dir, name strin
 			continue
 		}
 		paired[photoOf[v]] = true
-		pairs = append(pairs, LivePair{Photo: fullPath(photo), Video: fullPath(video), photoID: photo.FileID, videoID: video.FileID})
+		pairs = append(pairs, LivePair{Photo: fullPath(photo), Video: fullPath(video), VideoContent: video.FileHash, photoID: photo.FileID, videoID: video.FileID})
 	}
 	return pairs
 }

@@ -27,8 +27,10 @@ func TestLiveVideosFromReviewToLibrary(t *testing.T) {
 		t.Fatal(err)
 	}
 	photo, video := filepath.Join(base, "trip", "IMG_1.jpg"), filepath.Join(base, "trip", "IMG_1.mov")
+	// the content LeaveOut and a scan know the video by, before a copy and after
+	want := LiveVideo{video, contentOf(t, s, "IMG_1.mov")}
 	stale := openReview(t, s)
-	if videos, err := stale.LiveVideos(ctx); err != nil || len(videos) != 2 || videos[photo] != video {
+	if videos, err := stale.LiveVideos(ctx); err != nil || len(videos) != 2 || videos[photo] != want {
 		t.Fatalf("LiveVideos = %v, %v; want both pairs", videos, err)
 	}
 
@@ -40,7 +42,7 @@ func TestLiveVideosFromReviewToLibrary(t *testing.T) {
 	}
 	r := openReview(t, s)
 	videos, err := r.LiveVideos(ctx)
-	if err != nil || !maps.Equal(videos, map[string]string{photo: video}) {
+	if err != nil || !maps.Equal(videos, map[string]LiveVideo{photo: want}) {
 		t.Errorf("LiveVideos with a pair left out = %v, %v; want the other", videos, err)
 	}
 	tree := r.Tree()
@@ -74,7 +76,10 @@ func TestLiveVideosFromReviewToLibrary(t *testing.T) {
 		t.Fatalf("CopiedLiveVideos = %q, %v, %v; want one pair in %q", dir, copied, err, s.OutputDir())
 	}
 	for p, v := range copied {
-		for file, bytes := range map[string]string{p: "bytes of trip/IMG_1.jpg", v: "bytes of trip/IMG_1.mov"} {
+		if v.Content != want.Content {
+			t.Errorf("content of the copied video = %q, want %q", v.Content, want.Content)
+		}
+		for file, bytes := range map[string]string{p: "bytes of trip/IMG_1.jpg", v.Path: "bytes of trip/IMG_1.mov"} {
 			if got, err := os.ReadFile(file); err != nil || string(got) != bytes {
 				t.Errorf("%s holds %q, %v; want %q", file, got, err, bytes)
 			}

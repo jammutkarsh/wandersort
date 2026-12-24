@@ -7,22 +7,28 @@ import (
 	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
 )
 
-// LiveVideos is the plan's Live Photos: each photo's video, both as paths Files
-// gives. The two may be in different folders of the tree. A photo in it has one
-// video, a video one photo; any other file stands alone. Edits change neither
-// path. Worked out once for the review, so asking again costs nothing.
-// Refused as Files is.
+// LiveVideo is the video of a Live Photo.
+type LiveVideo struct {
+	Path    string // full: in the library once copied, else its source
+	Content string // as LibraryFile.Content
+}
+
+// LiveVideos is the plan's Live Photos: each photo's video, by the photo's
+// path, both paths as Files gives them. The two may be in different folders of
+// the tree. A photo in it has one video, a video one photo; any other file
+// stands alone. Edits change neither path. Worked out once for the review, so
+// asking again costs nothing. Refused as Files is.
 //
 // In one folder's files, the video of a photo listed there is part of that
 // photo; any other video is shown on its own.
-func (r *Review) LiveVideos(ctx context.Context) (map[string]string, error) {
+func (r *Review) LiveVideos(ctx context.Context) (map[string]LiveVideo, error) {
 	pairs, err := r.livePairs(ctx)
 	if err != nil {
 		return nil, err
 	}
-	videos := make(map[string]string, len(pairs))
+	videos := make(map[string]LiveVideo, len(pairs))
 	for _, p := range pairs {
-		videos[p.Photo] = p.Video
+		videos[p.Photo] = LiveVideo{p.Video, p.VideoContent}
 	}
 	return videos, nil
 }
@@ -63,11 +69,11 @@ func (r *Review) livePairs(ctx context.Context) ([]vfs.LivePair, error) {
 }
 
 // CopiedLiveVideos is the Live Photos copied into the library, opening it
-// first: each photo's video, both as full paths, whichever folders they are in.
-// One with a file still to copy is in neither this nor Review.LiveVideos until
-// that file is copied. It reads every copied file, so keep the answer until the
-// library changes; dir is as KnownFiles gives it.
-func (s *Session) CopiedLiveVideos(ctx context.Context) (dir string, videos map[string]string, err error) {
+// first: each photo's video, by the photo's full path, whichever folders they
+// are in. One with a file still to copy is in neither this nor Review.LiveVideos
+// until that file is copied. It reads every copied file, so keep the answer
+// until the library changes; dir is as KnownFiles gives it.
+func (s *Session) CopiedLiveVideos(ctx context.Context) (dir string, videos map[string]LiveVideo, err error) {
 	ctx, cancel := s.bound(ctx)
 	defer cancel()
 	done, err := s.Work.StartOnLibrary()
@@ -83,9 +89,9 @@ func (s *Session) CopiedLiveVideos(ctx context.Context) (dir string, videos map[
 		return "", nil, err
 	}
 	dir = s.OutputDir()
-	videos = make(map[string]string, len(pairs))
+	videos = make(map[string]LiveVideo, len(pairs))
 	for _, p := range pairs {
-		videos[filepath.Join(dir, p.Photo)] = filepath.Join(dir, p.Video)
+		videos[filepath.Join(dir, p.Photo)] = LiveVideo{filepath.Join(dir, p.Video), p.VideoContent}
 	}
 	return dir, videos, nil
 }
