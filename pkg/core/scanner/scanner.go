@@ -30,10 +30,12 @@ type Scanner struct {
 	log        logger.Logger
 	path       *path.Resolver
 	// volumeOf names the drive a path is on ("" when unknown); device tells
-	// one drive from another while walking. Tests fake both.
-	volumeOf func(path string) string
-	device   func(fs.FileInfo) (uint64, bool)
-	workers  int
+	// one drive from another while walking. provenVolumeOf is volumeOf where the
+	// name proves that very drive is there, else "". Tests fake all three.
+	volumeOf       func(path string) string
+	provenVolumeOf func(path string) string
+	device         func(fs.FileInfo) (uint64, bool)
+	workers        int
 
 	// Progress, when set, hears the path of each file the walk finds, with the run's count so far.
 	Progress func(found int, file string)
@@ -48,13 +50,14 @@ type Scanner struct {
 
 func New(db *db.DB, log logger.Logger, workers int) *Scanner {
 	return &Scanner{
-		db:         db,
-		classifier: classifier.NewFileClassifier(),
-		log:        log,
-		path:       path.New(),
-		volumeOf:   volume.ForPath,
-		device:     volume.Device,
-		workers:    workers,
+		db:             db,
+		classifier:     classifier.NewFileClassifier(),
+		log:            log,
+		path:           path.New(),
+		volumeOf:       volume.ForPath,
+		provenVolumeOf: volume.Proven,
+		device:         volume.Device,
+		workers:        workers,
 	}
 }
 
@@ -441,7 +444,7 @@ type sweptRoot struct {
 //     the same path, or a drive mounted inside root that is unplugged now: its
 //     rows carry its own volume);
 //   - under a root that walked clean but empty while rows say it held files
-//     (an unmounted drive's mount point), unless they were on the drive that is
+//     (an unmounted drive's mount point), unless they were on the drive proven
 //     there now: then every one of them was deleted.
 func (s *Scanner) sweep(ctx context.Context, scan int64, r sweptRoot, gaps walkGaps) error {
 	root := r.root
@@ -474,10 +477,10 @@ func (s *Scanner) sweep(ctx context.Context, scan int64, r sweptRoot, gaps walkG
 	onVolume := `volume_uuid IN ('', ?)`
 	if r.seen == 0 {
 		// an empty root sweeps only rows its own drive is known to have held,
-		// and only while that drive is still there: asked again, as one
-		// unplugged since the walk began leaves an empty mount folder
+		// and only while that very drive is proven there: asked after the walk,
+		// as one unplugged since it began leaves an empty mount folder
 		onVolume = `(volume_uuid = ? AND volume_uuid != '')`
-		if r.volume != "" && s.volumeOf(root) != r.volume {
+		if r.volume != "" && s.provenVolumeOf(root) != r.volume {
 			r.volume = ""
 		}
 		var kept int

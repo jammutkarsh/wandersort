@@ -17,7 +17,7 @@ func TestRunForgetsTheLastPhotosDeletedFromAFolder(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		scanned       string // the drive the first scan recorded
-		before, after string // the drive at the folder as the next scan starts, and once it has walked
+		before, after string // the drive at the folder as the next scan starts, and the one proven there once it has walked
 		kept          bool
 	}{
 		{"the same drive", drive, drive, drive, false},
@@ -27,6 +27,7 @@ func TestRunForgetsTheLastPhotosDeletedFromAFolder(t *testing.T) {
 		{"a drive the first scan didn't know", "", drive, drive, true},
 		{"a drive never known, as a network share", "", "", "", true},
 		{"a drive unplugged as the scan started", drive, drive, "the-computer", true},
+		{"a card whose id may be its reader's", drive, drive, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -45,13 +46,8 @@ func TestRunForgetsTheLastPhotosDeletedFromAFolder(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			asked := 0
-			sc.volumeOf = func(string) string {
-				if asked++; asked == 1 {
-					return tc.before
-				}
-				return tc.after
-			}
+			sc.volumeOf = func(string) string { return tc.before }
+			sc.provenVolumeOf = func(string) string { return tc.after }
 			if _, err := sc.Run(ctx, []string{root}, false, stored(t, sc)); err != nil {
 				t.Fatal(err)
 			}
