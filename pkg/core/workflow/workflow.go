@@ -91,6 +91,8 @@ type Workflow struct {
 	outputDir string
 	// rules is the library's folder rules as RunScan resolved them
 	rules config.Settings
+	// lastScan is the number of the scan before this one (last_seen_scan)
+	lastScan int64
 
 	workers int
 }
@@ -167,6 +169,13 @@ type Result struct {
 	// already failed in an earlier scan too, as full paths: not in the plan. A
 	// stopped scan lists those it knows of.
 	NotRead []string
+	// LeftOut is how many of Found the library leaves out, so no copy brings
+	// them in: every copy of a content left out, and the Live Photo videos and
+	// sidecars that go with it, but none the library already holds. It is no
+	// part of Planned or Pending; Found less LeftOut and less what the plan
+	// takes from Roots is what is already in the library, a duplicate or
+	// unread. Zero unless the plan was made.
+	LeftOut int
 
 	// The counts below are of the whole library, whatever folder each file
 	// came from; zero unless the scan finished.
@@ -207,9 +216,8 @@ func (wf *Workflow) RunScan(ctx context.Context, paths []string, force bool) (Re
 	wf.log.Info("Starting scan", "paths", storedPaths)
 
 	// the walk stamps every file it finds with a higher number
-	var lastScan int64
 	if err := wf.db.QueryRowContext(ctx,
-		`SELECT COALESCE(MAX(last_seen_scan), 0) FROM file_registry`).Scan(&lastScan); err != nil {
+		`SELECT COALESCE(MAX(last_seen_scan), 0) FROM file_registry`).Scan(&wf.lastScan); err != nil {
 		return Result{}, fmt.Errorf("number of the last scan: %w", err)
 	}
 	res := Result{Roots: roots}
@@ -220,7 +228,7 @@ func (wf *Workflow) RunScan(ctx context.Context, paths []string, force bool) (Re
 	}
 	// a stopped scan's ctx is over, and its last failures may still be queued
 	flushErr := wf.db.Writer.Flush()
-	notRead, listErr := metadata.NotRead(context.WithoutCancel(ctx), wf.db, lastScan)
+	notRead, listErr := metadata.NotRead(context.WithoutCancel(ctx), wf.db, wf.lastScan)
 	res.NotRead = notRead
 	if err != nil {
 		if missed := errors.Join(flushErr, listErr); missed != nil {
@@ -398,13 +406,22 @@ func (wf *Workflow) workflowPhases(res *Result, force bool) []workflowPhase {
 				if on := wf.deps.OnProgress; on != nil {
 					on(Progress{Phase: PhasePlan})
 				}
-				return vfs.Propose(ctx, wf.db, resolver, &cfg, wf.rules.FolderRules, wf.log)
+				count, err := vfs.Propose(ctx, wf.db, resolver, &cfg, wf.rules.FolderRules, wf.log)
+				if err != nil {
+					return count, err
+				}
+				// the plan is made: a stop now comes too late to undo it
+				res.LeftOut, err = vfs.LeftOutFound(context.WithoutCancel(ctx), wf.db, wf.lastScan)
+				return count, err
 			},
 			summary: func(count int) string {
 				s := "Sorted " + human.Plural(count, "file", "files") + " into folders"
+				if res.LeftOut > 0 {
+					s += fmt.Sprintf(" · %d left out", res.LeftOut)
+				}
 				// found counts this run's folders, planned the whole library: either
 				// side larger needs a word, or the counts read as a mistake
-				switch skipped := res.Found - count; {
+				switch skipped := res.Found - res.LeftOut - count; {
 				case skipped > 0:
 					s += fmt.Sprintf(" · %d skipped: already in the library, duplicates or unreadable", skipped)
 				case skipped < 0:
