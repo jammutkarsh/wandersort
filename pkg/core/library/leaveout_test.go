@@ -542,6 +542,8 @@ func TestTheVideoOfACopiedPhotoStillFollowsIt(t *testing.T) {
 		{name: "an hour apart, failed", files: apart, fails: true, then: leaveOut("hut.jpg"), apart: true},
 		{name: "an hour apart, planned again, stopped", files: apart, then: leaveOut("hut.jpg"), apart: true, replan: true},
 		{name: "an hour apart, planned again, failed", files: apart, fails: true, then: leaveOut("hut.jpg"), apart: true, replan: true},
+		{name: "an hour apart, the edited one kept, planned again, stopped", files: []string{"trip/IMG_E1.JPG", "trip/IMG_1.JPG", "trip/IMG_O1.aae"}, then: leaveOut("hut.jpg"), apart: true, replan: true},
+		{name: "an hour apart, the edited one kept, planned again, failed", files: []string{"trip/IMG_E1.JPG", "trip/IMG_1.JPG", "trip/IMG_1.aae"}, fails: true, then: leaveOut("hut.jpg"), apart: true, replan: true},
 		{name: "an hour apart, another folder scanned", files: apart, fails: true, then: func(t *testing.T, s *Session, base string) {
 			scanOther(t, s, base)
 			leaveOut("hut.jpg")(t, s, base)

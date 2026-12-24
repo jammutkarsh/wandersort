@@ -10,7 +10,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -304,7 +303,7 @@ func groupCaptures(ctx context.Context, files []masterFile) {
 type copiedPhotos struct {
 	contents map[string]bool
 	byStem   map[string][]*masterFile
-	places   map[string]bool // library paths without extension
+	places   map[string]bool // placeKey of each
 }
 
 func loadCopiedPhotos(ctx context.Context, q sqlx.QueryerContext) (copiedPhotos, error) {
@@ -351,8 +350,11 @@ func (c copiedPhotos) hold(m *masterFile) bool {
 	})
 }
 
-// placeKey is a library path less its extension: a photo and its sidecar share it.
-func placeKey(p string) string { return nameKey(strings.TrimSuffix(p, filepath.Ext(p))) }
+// placeKey is the captureKey of a library path: a photo and its sidecar share it.
+func placeKey(p string) string {
+	dir, name := splitLast(p)
+	return nameKey(captureKey(dir, name))
+}
 
 // plannedSidecars is where the plan has the sidecars not copied yet, and the
 // photos left out it still holds.
