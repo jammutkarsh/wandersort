@@ -46,6 +46,7 @@ type CopyResult struct {
 	Report                  string // the failure page; "" when nothing failed
 	Problems                []CopyProblem
 	Copied, Failed, NotRead int
+	Gone                    int // skipped: their originals were deleted
 	Bytes                   int64
 }
 
@@ -404,6 +405,9 @@ func (m CopyModel) belowStages() string {
 				line("    " + FaintTxt.Render(fmt.Sprintf("… %d more in the report", rest)))
 			}
 			line("  " + Attn.Render(p.Next))
+		}
+		if m.res.Gone > 0 {
+			line(DimText.Render("Skipped " + human.Plural(m.res.Gone, "file whose original was deleted or moved", "files whose originals were deleted or moved") + "."))
 		}
 		if len(m.res.Problems) > 0 {
 			b.WriteString("\n")
