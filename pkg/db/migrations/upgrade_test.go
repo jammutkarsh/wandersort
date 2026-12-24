@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -21,6 +22,7 @@ var pinned = map[uint]string{
 	5: "19856d6266446c2d6aea8906bff4707ac32535780355116d7d0e90aea15e0e39",
 	6: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
 	7: "4c97c6e7ba0a6eb2a91bb1c02cb6f841a22cac90318214ecb759f48b895a07bf",
+	8: "4246c820688320c8636e93af3b84bb8a40675146781dbec9a8f8e88594b4adbd",
 }
 
 func TestMigrationsNeverChange(t *testing.T) {
@@ -172,5 +174,31 @@ func TestLibraryMadeBetweenReleasesKeepsItsColumns(t *testing.T) {
 	}
 	if n, err := Run(ctx, db); err != nil || n != 0 {
 		t.Errorf("second Run = %d, %v, want nothing left", n, err)
+	}
+}
+
+// A library from the release before upgrades with every file still in it and
+// nothing left out, and that release, which would copy what is left out, then
+// refuses it.
+func TestLibraryUpgradesToLeavingFilesOut(t *testing.T) {
+	ctx := context.Background()
+	db := openAtVersion(t, 7)
+	if _, err := db.Exec(`INSERT INTO file_registry (id, file_dir, file_name, file_size, file_modified_at,
+		discovered_at, last_seen_at, media_type, file_extension) VALUES (1, '/card', 'a.jpg', 1, 'm', 'd', 's', 'IMAGE', '.jpg');
+		INSERT INTO file_metadata (file_hash, file_id) VALUES ('md5:aa', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := Run(ctx, db); err != nil || n != 1 {
+		t.Fatalf("Run = %d, %v, want version 8 alone", n, err)
+	}
+	var files, out int
+	if err := db.QueryRow(`SELECT (SELECT count(*) FROM file_registry r JOIN file_metadata m ON m.file_id = r.id),
+		(SELECT count(*) FROM left_out) + (SELECT count(*) FROM left_out_files)`).Scan(&files, &out); err != nil || files != 1 || out != 0 {
+		t.Errorf("after the upgrade: %d files, %d left out (%v), want 1 and 0", files, out, err)
+	}
+
+	swapSchemas(t, schemas[:7])
+	if _, err := Run(ctx, db); !errors.Is(err, ErrNewerSchema) {
+		t.Errorf("the release before opens it: %v, want ErrNewerSchema", err)
 	}
 }

@@ -645,6 +645,8 @@ func TestOpenUpgradesALibraryWithNothingHashed(t *testing.T) {
 		`DELETE FROM file_metadata`,
 		`ALTER TABLE file_metadata DROP COLUMN file_sha256`,
 		`ALTER TABLE library_settings DROP COLUMN plan_rules`,
+		`DROP TABLE left_out_files`,
+		`DROP TABLE left_out`,
 		`DELETE FROM schema_migrations WHERE version > 4`,
 	} {
 		if _, err := old.Exec(stmt); err != nil {

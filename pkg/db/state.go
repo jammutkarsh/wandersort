@@ -21,6 +21,13 @@ func PendingTransfer(fileID string) string {
 		AND %[1]s NOT IN (SELECT file_id FROM errors WHERE stage = '%[2]s'))`, fileID, StageTransfer)
 }
 
+// LeftOut is the SQL predicate for "the library leaves this file out": still
+// recorded, and planned until a plan is next made, but shown in no folder of
+// the plan, counted in no planned total and copied by no copy.
+func LeftOut(fileID string) string {
+	return fileID + ` IN (SELECT file_id FROM left_out_files)`
+}
+
 // MarkPlaced records a file as in the library at target (library-relative, so
 // the database travels with the library), sets placed and clears its errors.
 // A library path names no source volume, so the volume is cleared: one row per
