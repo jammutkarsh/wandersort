@@ -283,6 +283,26 @@ func TestPutBackIsOneStepWithItsPlan(t *testing.T) {
 	}
 }
 
+// Cut short at any file, what goes with a photo is an error, never a guess:
+// files not reached have no time, and strangers of one name would follow it.
+func TestLeaveOutCancelledIsNoAnswer(t *testing.T) {
+	h := newHarness(t)
+	h.addSource(t, source{"a/IMG_1.JPG", "photo", shutter, ""})
+	h.addSource(t, source{"a/IMG_1.MOV", "stranger", "2024:09:09 10:00:00", ""})
+	if _, _, err := LeaveOut(context.Background(), h.d, nil, []string{"photo"}, "why"); err != nil {
+		t.Fatal(err)
+	}
+	for n := range 2 {
+		calls := n
+		if left, err := workOutLeftOut(cancelledAfter{context.Background(), &calls}, h.d.SQL, nil, nil); !errors.Is(err, context.Canceled) {
+			t.Errorf("cancelled at file %d: %+v, %v; want it refused", n, left, err)
+		}
+	}
+	if left, err := workOutLeftOut(context.Background(), h.d.SQL, nil, nil); err != nil || len(left.companions) != 0 {
+		t.Errorf("uncancelled: %+v, %v; want no companion", left, err)
+	}
+}
+
 // Folder rules and the companions they decide are saved together or not at all.
 func TestSaveFolderRulesIsOneStepWithTheCompanions(t *testing.T) {
 	ctx := context.Background()

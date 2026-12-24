@@ -220,9 +220,10 @@ func workOutLeftOut(ctx context.Context, q sqlx.QueryerContext, ignored, putting
 		return left, fmt.Errorf("read the files not copied yet: %w", err)
 	}
 	groupCaptures(ctx, files, captureKey)
+	if ctx.Err() != nil {
+		return left, ctx.Err()
+	}
 
-	// two cards mounted in turn at one path hold different captures
-	type capture struct{ key, volume string }
 	captureOf := func(m *masterFile) capture { return capture{m.pairKey, m.VolumeUUID} }
 	isPhoto := func(m *masterFile) bool {
 		return m.MediaType != classifier.MediaTypeVideo && m.MediaType != classifier.MediaTypeSidecar
