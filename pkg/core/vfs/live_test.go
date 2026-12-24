@@ -260,34 +260,47 @@ func TestLivePairsWaitForBothFiles(t *testing.T) {
 }
 
 // A pair with a file left out is no pair, at once and in the next plan; the
-// video goes to the photo of its capture that stays.
+// video goes to the photo of its capture that stays, unless that has its own.
 func TestLivePairsWithoutTheFilesLeftOut(t *testing.T) {
 	ctx := context.Background()
 	live := []source{{"a/IMG_1.HEIC", "photo", shutter, ""}, {"a/IMG_1.MOV", "video", shutter, ""}}
+	edit := source{"a/IMG_E1.HEIC", "edit", shutter, ""}
+	editVideo := source{"a/IMG_E1.MOV", "edited video", shutter, ""}
 	for _, tc := range []struct {
 		name  string
 		files []source
 		leave string
 		want  map[string]string
+		stay  []string // still copied
 	}{
-		{"the photo", live, "photo", nil},
-		{"the video", live, "video", nil},
-		{"the original of an edit", append(slices.Clone(live), source{"a/IMG_E1.JPG", "edit", shutter, ""}), "photo", map[string]string{"edit": "video"}},
+		{"the photo", live, "photo", nil, nil},
+		{"the video", live, "video", nil, []string{"photo"}},
+		{"the original of an edit", append(slices.Clone(live), edit), "photo", map[string]string{"edit": "video"}, []string{"edit", "video"}},
+		{
+			"the original of an edit with its own video", append(slices.Clone(live), edit, editVideo), "photo",
+			map[string]string{"edit": "edited video"},
+			[]string{"edit", "edited video", "video"}, // the original's video on its own
+		},
 	} {
-		h := newHarness(t)
-		for _, s := range tc.files {
-			h.addSource(t, s)
-		}
-		h.build(t, DefaultConfig(), nil)
-		if _, _, err := LeaveOut(ctx, h.d, nil, []string{tc.leave}, "why"); err != nil {
-			t.Fatal(err)
-		}
-		for _, when := range []string{"at once", "after the next plan"} {
-			pairs, err := PlannedLivePairs(ctx, h.d)
-			if got := h.contents(t, pairs, err); !maps.Equal(got, tc.want) {
-				t.Errorf("%s left out, %s: %v, want %v", tc.name, when, got, tc.want)
+		for layout, cfg := range map[string]Config{"in one folder": DefaultConfig(), "in two folders": bySourceMedia()} {
+			h := newHarness(t)
+			for _, s := range tc.files {
+				h.addSource(t, s)
 			}
-			h.build(t, DefaultConfig(), nil)
+			h.build(t, cfg, nil)
+			if _, _, err := LeaveOut(ctx, h.d, nil, []string{tc.leave}, "why"); err != nil {
+				t.Fatal(err)
+			}
+			for _, when := range []string{"at once", "after the next plan"} {
+				pairs, err := PlannedLivePairs(ctx, h.d)
+				if got := h.contents(t, pairs, err); !maps.Equal(got, tc.want) {
+					t.Errorf("%s left out %s, %s: %v, want %v", tc.name, layout, when, got, tc.want)
+				}
+				if got := h.toCopy(t); !slices.Equal(got, tc.stay) {
+					t.Errorf("%s left out %s, %s: a copy brings in %v, want %v", tc.name, layout, when, got, tc.stay)
+				}
+				h.build(t, cfg, nil)
+			}
 		}
 	}
 }

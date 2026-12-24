@@ -82,7 +82,8 @@ func CopiedLivePairs(ctx context.Context, database *db.DB) ([]LivePair, error) {
 
 // livePairs pairs the videos of files, in path order, with their photos by the
 // plan's rule; key is pairLiveVideos'. Of several videos of one photo it takes
-// one in the photo's own folder, then the first by name; the rest stand alone.
+// one in the photo's own folder, then the one of the photo's own name, then the
+// first by name; the rest stand alone.
 func livePairs(ctx context.Context, files []masterFile, key func(dir, name string) string) ([]LivePair, error) {
 	photoOf := groupCaptures(ctx, files, key)
 	if ctx.Err() != nil { // cut short, files are left with no time or device
@@ -95,7 +96,10 @@ func livePairs(ctx context.Context, files []masterFile, key func(dir, name strin
 		return 1
 	}
 	videos := slices.Sorted(maps.Keys(photoOf))
-	slices.SortStableFunc(videos, func(a, b int) int { return cmp.Compare(otherFolder(a), otherFolder(b)) })
+	slices.SortStableFunc(videos, func(a, b int) int {
+		return cmp.Or(cmp.Compare(otherFolder(a), otherFolder(b)),
+			cmp.Compare(otherName(&files[a], &files[photoOf[a]]), otherName(&files[b], &files[photoOf[b]])))
+	})
 	fullPath := func(m *masterFile) string { return filepath.Join(wspath.FromSourcePath(m.FileDir), m.FileName) }
 	var pairs []LivePair
 	paired := map[int]bool{} // photos
