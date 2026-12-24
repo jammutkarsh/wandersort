@@ -824,6 +824,50 @@ func TestExtractor(t *testing.T) {
 				t.Errorf("claim order = %v, want %v (fastest volume first)", claimed, want)
 			}
 		}},
+		// Huge files go first, so no worker is left alone with one at the end; the
+		// rest keep walk order whatever their size, across pages and while files
+		// are being marked read
+		{"RunReadsHugeFilesFirstThenInWalkOrder", func(t *testing.T) {
+			ctx := context.Background()
+			d := dbtest.New(t)
+			const files = readBatchSize*2 + 50
+			size := func(id int64) int64 {
+				switch id % 100 {
+				case 0:
+					return hugeFileBytes + id/200 // some of one size
+				case 99:
+					return hugeFileBytes - 1
+				}
+				return 100 + id // each larger than the one before it
+			}
+			want := []int64{400, 500, 200, 300, 100}
+			for id := int64(1); id <= files; id++ {
+				dbtest.SeedFile(t, d, id, "/photos", fmt.Sprintf("photo-%d.jpg", id), size(id))
+				if id%100 != 0 {
+					want = append(want, id)
+				}
+			}
+
+			e := mustNew(t, d, installtest.Exiftool(t), 1)
+			toRead := make(chan fileRecord)
+			producerErr := make(chan error, 1)
+			ctxWithCancel, cancel := context.WithCancel(ctx)
+			defer cancel()
+			go e.producer(ctxWithCancel, cancel, toRead, producerErr)
+			var got []int64
+			for f := range toRead {
+				got = append(got, f.id)
+				if err := d.Writer.WriteSync(ctx, e.store(f.id, sums{md5: "md5:x", sha256: "sha256:x"}, classifier.CommonMetadata{})); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := <-producerErr; err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("read order = %v, want huge files by size, then the rest by id, each once: %v", got, want)
+			}
+		}},
 		// A file of a length nothing else has is still read: placement, duplicate
 		// detection and copy verification all key on content, and a size
 		// stand-in can do none of them. Stored as sha256:<hex>

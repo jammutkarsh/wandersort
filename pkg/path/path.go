@@ -329,7 +329,8 @@ func Overlaps(a, b string) bool {
 var ErrNotDirectory = errors.New("path is not a directory")
 
 // ReduceRoots canonicalizes paths, checks they are directories, deduplicates,
-// and drops any nested under another.
+// and drops any nested under another, unless a hidden folder lies between them:
+// a scan skips those, so only a root of its own reaches it.
 func ReduceRoots(r *Resolver, paths []string) ([]string, error) {
 	canonicalSet := make(map[string]struct{}, len(paths))
 
@@ -363,7 +364,7 @@ func ReduceRoots(r *Resolver, paths []string) ([]string, error) {
 	for _, candidate := range canonicalPaths {
 		nested := false
 		for _, root := range effectivePaths {
-			if isChildPath(root, candidate) {
+			if walkReaches(root, candidate) {
 				nested = true
 				break
 			}
@@ -376,12 +377,11 @@ func ReduceRoots(r *Resolver, paths []string) ([]string, error) {
 	return effectivePaths, nil
 }
 
-// isChildPath reports whether candidate is strictly nested below parent.
-// Both paths must already be canonical.
-func isChildPath(parent, candidate string) bool {
-	if parent == candidate {
-		return false
-	}
-	// Append the separator so "/foo" doesn't falsely match "/foobar"
-	return strings.HasPrefix(candidate, parent+string(filepath.Separator))
+// walkReaches reports whether a scan of root walks dir: dir is below it, with no
+// hidden folder on the way. Both paths must already be canonical.
+func walkReaches(root, dir string) bool {
+	sep := string(filepath.Separator)
+	// a whole drive ("/", `D:\`) already ends in the separator
+	below, ok := strings.CutPrefix(dir, strings.TrimSuffix(root, sep)+sep)
+	return ok && below != "" && !strings.HasPrefix(below, ".") && !strings.Contains(below, sep+".")
 }

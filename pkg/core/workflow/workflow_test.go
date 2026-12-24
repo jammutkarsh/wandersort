@@ -3,9 +3,11 @@ package workflow
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jammutkarsh/wandersort/pkg/config"
@@ -424,5 +426,45 @@ func TestAStopAfterThePlanStillFinishes(t *testing.T) {
 	}
 	if res.Pending != 2 || res.Sidecars != 1 || res.LeftBehind != 1 {
 		t.Errorf("pending %d, sidecars %d, left behind %d; want 2, 1 and 1", res.Pending, res.Sidecars, res.LeftBehind)
+	}
+}
+
+// The log of a scan says what was found and skipped in counts: it takes no
+// more lines for many files than for a few, so a big drive doesn't fill it.
+func TestAScansLogDoesNotGrowWithItsFiles(t *testing.T) {
+	exiftool := installtest.Exiftool(t)
+	lines := func(files int) int {
+		t.Helper()
+		photos := t.TempDir()
+		for i := range files {
+			for _, name := range []string{"IMG_%d.JPG", "notes_%d.txt", "._IMG_%d.JPG"} {
+				name = fmt.Sprintf(name, i)
+				if err := os.WriteFile(filepath.Join(photos, name), []byte("bytes of "+name), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(photos, fmt.Sprintf("empty_%d.JPG", i)), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		logs := logger.NewFile(t.TempDir())
+		t.Cleanup(func() { logs.Close() }) // Windows can't remove an open file
+		cfg := &config.Configuration{Workers: 2, AppDBPath: filepath.Join(t.TempDir(), ".wandersort.db")}
+		wf := NewWorkflow(dbtest.New(t), logger.NewTUI(logs, func(logger.Event) {}), cfg, Deps{
+			Exiftool: func(context.Context) (string, error) { return exiftool, nil },
+			Location: func(context.Context) (*location.Resolver, error) { return nil, nil },
+		})
+		if res, err := wf.RunScan(context.Background(), []string{photos}, false); err != nil || res.Read != files {
+			t.Fatalf("read %d files (%v), want %d", res.Read, err, files)
+		}
+		logs.Persist()
+		log, err := os.ReadFile(logs.Path())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Count(string(log), "\n")
+	}
+	if few, many := lines(2), lines(20); many != few {
+		t.Errorf("the log took %d lines for 2 photos and %d for 20", few, many)
 	}
 }

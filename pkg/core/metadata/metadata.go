@@ -16,6 +16,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -50,8 +51,8 @@ const maxReadBudget = 16
 
 // unreadFiles is the one definition of "still to read": no metadata row.
 // Handing a file out writes nothing. A file that failed before is retried
-// every run (most failures are a cable or card reader); the forward-only cursor
-// tries it once per run.
+// every run (most failures are a cable or card reader), once per run: a volume's
+// files are listed before any is read.
 //
 // a file exiftool hangs on costs its full timeout every add; skip
 // after N attempts (errors.attempts) if that adds up.
@@ -81,9 +82,19 @@ func NotRead(ctx context.Context, database *db.DB, since int64) ([]string, error
 	return paths, nil
 }
 
-// readBatchSize is how many unread files one page asks for. 256 keeps the
+// readBatchSize is how many listed files one page loads. 256 keeps the
 // worker channel (2*workers) fed without holding a long-running statement open.
 const readBatchSize = 256
+
+// hugeFileBytes is the size from which a file is read before all others: left to
+// the end, a few long videos would each be read alone with the other workers idle.
+const hugeFileBytes = 500_000_000
+
+// readOrder takes hugeFileBytes. Only the huge jump the queue: walk order (id
+// order) is the most seek-friendly, and keeps files per second steady for the
+// time left a front end guesses from it.
+const readOrder = `
+	ORDER BY CASE WHEN f.file_size >= ? THEN f.file_size ELSE 0 END DESC, f.id`
 
 // fileRecord is one unread file for a worker: mediaType lets a sidecar skip
 // exiftool, cost is its charge against the read budget.
@@ -105,7 +116,6 @@ type Extractor struct {
 	log  logger.Logger
 	db   *db.DB
 	pool *exiftool.Pool
-	path *wspath.Resolver
 
 	// reads admits byte reads by storage class: a spinning disk charges the
 	// whole budget, an SSD charges 1.
@@ -135,7 +145,6 @@ func New(database *db.DB, log logger.Logger, exiftoolPath string, workers int) (
 		db:      database,
 		log:     log,
 		pool:    pool,
-		path:    wspath.New(),
 		workers: workers,
 		reads:   semaphore.NewWeighted(budget),
 		budget:  budget,
@@ -240,8 +249,7 @@ func (e *Extractor) Run(ctx context.Context) (int, error) {
 }
 
 // producer drains one volume at a time, fastest first, so an interrupted run
-// has the cheap files done. Within a volume, id order is walk order: keep it,
-// it is the most seek-friendly order available.
+// has the cheap files done. Within a volume files go in readOrder.
 func (e *Extractor) producer(ctx context.Context, cancel context.CancelFunc, toRead chan<- fileRecord, producerErr chan<- error) {
 	defer close(toRead)
 
@@ -265,17 +273,22 @@ func (e *Extractor) producer(ctx context.Context, cancel context.CancelFunc, toR
 			fail(fmt.Errorf("list drained volumes: %w", err))
 			return
 		}
-		// Forward-only cursor: the predicate only ever shrinks, so it can
-		// neither repeat a file nor skip one.
-		var cursor int64
-		for {
-			batch, err := e.nextBatch(ctx, v, cursor, string(excluded))
+		// listed once, so pages can neither repeat a file nor skip one, and the
+		// sort, which no index serves, runs once and not per page
+		var ids []int64
+		if err := e.db.SQL.SelectContext(ctx, &ids, `
+			SELECT f.id `+unreadFiles+`
+			  AND (? OR f.volume_uuid = ?)
+			  AND f.volume_uuid NOT IN (SELECT value FROM json_each(?))`+readOrder,
+			v.all, v.uuid, string(excluded), hugeFileBytes); err != nil {
+			fail(fmt.Errorf("list unread files: %w", err))
+			return
+		}
+		for page := range slices.Chunk(ids, readBatchSize) {
+			batch, err := e.nextBatch(ctx, v, page)
 			if err != nil {
 				fail(err)
 				return
-			}
-			if len(batch) == 0 {
-				break // this volume is drained; move to the next
 			}
 			for _, record := range batch {
 				select {
@@ -285,7 +298,6 @@ func (e *Extractor) producer(ctx context.Context, cancel context.CancelFunc, toR
 					return
 				}
 			}
-			cursor = batch[len(batch)-1].id
 		}
 		drained = append(drained, v.uuid)
 	}
@@ -352,17 +364,16 @@ func (e *Extractor) classOf(uuid, sampleDir string) volume.Class {
 	return class
 }
 
-// nextBatch pages one volume's unread files after cursor (during the closing
-// sweep, every volume not in excluded, a JSON uuid array). Claims nothing:
+// nextBatch loads one page of v's listed files, in readOrder. Claims nothing:
 // files in flight when a run stops are simply read again.
-func (e *Extractor) nextBatch(ctx context.Context, v pendingVolume, cursor int64, excluded string) ([]fileRecord, error) {
+func (e *Extractor) nextBatch(ctx context.Context, v pendingVolume, page []int64) ([]fileRecord, error) {
+	ids, err := json.Marshal(page)
+	if err != nil {
+		return nil, fmt.Errorf("page unread files: %w", err)
+	}
 	rows, err := e.db.QueryContext(ctx, `
 		SELECT f.id, f.file_dir, f.file_name, COALESCE(f.media_type, ''), f.volume_uuid, f.file_size `+unreadFiles+`
-		  AND (? OR f.volume_uuid = ?)
-		  AND f.volume_uuid NOT IN (SELECT value FROM json_each(?))
-		  AND f.id > ?
-		ORDER BY f.id
-		LIMIT ?`, v.all, v.uuid, excluded, cursor, readBatchSize)
+		  AND f.id IN (SELECT value FROM json_each(?))`+readOrder, string(ids), hugeFileBytes)
 	if err != nil {
 		return nil, fmt.Errorf("page unread files: %w", err)
 	}
@@ -487,7 +498,6 @@ func (e *Extractor) readOne(ctx context.Context, file fileRecord) (stored, keepG
 	}
 	op = opStore
 
-	e.log.Info("Reading", "file", e.path.RelativeToHome(file.absPath))
 	if !e.db.Writer.Write(e.store(file.id, read, meta)) {
 		e.log.Warn("Bulk writer closed; dropping metadata write", "fileId", file.id)
 		return false, false

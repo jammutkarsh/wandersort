@@ -58,11 +58,12 @@ func New(db *db.DB, log logger.Logger, workers int) *Scanner {
 	}
 }
 
-// Run scans all paths concurrently and returns how many files it found. force
-// replaces every touched row, so later phases re-read the files. No folder
-// settings ignore is walked (its rules as the run resolved them,
-// config.Settings.Resolved); the files recorded under one are kept for the
-// plan to forget (vfs.Propose), so a scan that stops first changes no plan.
+// Run scans all paths (as path.ReduceRoots gives them) concurrently and returns
+// how many files it found. force replaces every touched row, so later phases
+// re-read the files. No folder settings ignore is walked (its rules as the run
+// resolved them, config.Settings.Resolved); the files recorded under one are
+// kept for the plan to forget (vfs.Propose), so a scan that stops first changes
+// no plan.
 func (s *Scanner) Run(ctx context.Context, paths []string, force bool, settings config.Settings) (int, error) {
 	s.log.Info("Scanner Phase: Processing all paths", "pathCount", len(paths))
 
@@ -132,9 +133,15 @@ func (s *Scanner) Run(ctx context.Context, paths []string, force bool, settings 
 	flushErr := s.db.Writer.Flush()
 
 	totalFiles := 0
+	var skipped skipCounts
 	var firstScanErr error
 	for result := range results {
 		totalFiles += result.count
+		skipped.unsupported += result.walk.skipped.unsupported
+		skipped.empty += result.walk.skipped.empty
+		skipped.ignored += result.walk.skipped.ignored
+		skipped.ignoredFolders += result.walk.skipped.ignoredFolders
+		skipped.hiddenFolders += result.walk.skipped.hiddenFolders
 		if result.err != nil {
 			if firstScanErr == nil {
 				firstScanErr = result.err
@@ -143,6 +150,13 @@ func (s *Scanner) Run(ctx context.Context, paths []string, force bool, settings 
 		}
 		if flushErr != nil {
 			continue
+		}
+		// a root inside this one is swept by its own walk alone, which knows
+		// what it could not see
+		for _, p := range paths {
+			if p != result.root && within(p, result.root) {
+				result.walk.gaps.dirs = append(result.walk.gaps.dirs, path.ToSourcePath(p))
+			}
 		}
 		// each drive mounted inside the root is swept as a root of its own; the
 		// root's sweep keeps their rows, which carry the drive's own volume
@@ -156,6 +170,10 @@ func (s *Scanner) Run(ctx context.Context, paths []string, force bool, settings 
 			}
 		}
 	}
+
+	s.log.Info("Scanned all paths", "filesFound", totalFiles,
+		"unsupportedFiles", skipped.unsupported, "emptyFiles", skipped.empty, "ignoredFiles", skipped.ignored,
+		"ignoredFolders", skipped.ignoredFolders, "hiddenFolders", skipped.hiddenFolders)
 
 	if flushErr != nil {
 		return totalFiles, fmt.Errorf("record scanned files (nothing removed): %w", flushErr)
@@ -199,11 +217,19 @@ func (s *Scanner) unseen(path string) {
 	}
 }
 
-// walkResult is what a walk reports besides files: what it could not see, and
-// each drive it found mounted inside the root.
+// walkResult is what a walk reports besides files: what it could not see, what
+// it skipped, and each drive it found mounted inside the root.
 type walkResult struct {
-	gaps   walkGaps
-	drives []sweptRoot
+	gaps    walkGaps
+	drives  []sweptRoot
+	skipped skipCounts
+}
+
+// skipCounts is what a walk left out, by reason; a folder counts once, whatever
+// it holds.
+type skipCounts struct {
+	unsupported, empty, ignored   int // files
+	ignoredFolders, hiddenFolders int
 }
 
 // walkGaps is what a walk couldn't see: directories it couldn't list or
@@ -225,7 +251,7 @@ func (s *Scanner) walkRoot(ctx context.Context, absRoot, volumeUUID string, sett
 	// unseen, not gone: the sweep keeps the rows under ignored folders, in
 	// every spelling, for the plan to forget
 	gaps := walkGaps{dirs: settings.IgnoredFolders()}
-	unsupported := 0 // summed into one warning: a folder of documents is not a flood of problems
+	var skipped skipCounts // counted, not logged one by one: a drive can hold more of these than photos
 
 	// drives[0] is the root's own; the rest are mounted inside it, in walk
 	// order, so an inner drive always comes after the one holding it. Empty
@@ -276,10 +302,18 @@ func (s *Scanner) walkRoot(ctx context.Context, absRoot, volumeUUID string, sett
 
 		// Skip ignored directories
 		if d.IsDir() {
-			if s.classifier.ShouldIgnoreDir(d.Name()) {
+			// a hidden folder is walked only as the root, picked by name (.git too)
+			hidden := strings.HasPrefix(d.Name(), ".")
+			if hidden && p != absRoot {
+				skipped.hiddenFolders++
+				return filepath.SkipDir
+			}
+			if !hidden && s.classifier.ShouldIgnoreDir(d.Name()) {
+				skipped.ignoredFolders++
 				return filepath.SkipDir
 			}
 			if _, ignored := settings.IgnoredFolder(p); ignored {
+				skipped.ignoredFolders++
 				s.log.Debug("Ignored folder", "walkingPath", s.path.RelativeToHome(p))
 				if s.Ignored != nil {
 					s.Ignored(p)
@@ -306,7 +340,7 @@ func (s *Scanner) walkRoot(ctx context.Context, absRoot, volumeUUID string, sett
 		}
 		// a pipe, socket or device never ends when read, so hashing one would hang
 		if !d.Type().IsRegular() {
-			unsupported++
+			skipped.unsupported++
 			s.log.Debug("Not a regular file", "walkingPath", s.path.RelativeToHome(p))
 			return nil
 		}
@@ -315,11 +349,10 @@ func (s *Scanner) walkRoot(ctx context.Context, absRoot, volumeUUID string, sett
 		mediaType := s.classifier.ClassifyName(d.Name())
 		switch mediaType {
 		case classifier.MediaTypeIgnored:
-			s.log.Debug("Ignoring file", "walkingPath", s.path.RelativeToHome(p))
+			skipped.ignored++
 			return nil
 		case classifier.MediaTypeUnknown:
-			unsupported++
-			s.log.Debug("Unsupported file type", "walkingPath", s.path.RelativeToHome(p))
+			skipped.unsupported++
 			return nil
 		}
 
@@ -333,8 +366,7 @@ func (s *Scanner) walkRoot(ctx context.Context, absRoot, volumeUUID string, sett
 		}
 		// an empty file holds no picture, whatever its name
 		if info.Size() == 0 {
-			unsupported++
-			s.log.Debug("Empty file", "walkingPath", s.path.RelativeToHome(p))
+			skipped.empty++
 			return nil
 		}
 
@@ -352,7 +384,6 @@ func (s *Scanner) walkRoot(ctx context.Context, absRoot, volumeUUID string, sett
 			on.seen++
 		}
 
-		s.log.Info("Scanning", "file", s.path.RelativeToHome(p))
 		if s.Progress != nil {
 			s.Progress(int(found.Add(1)), p)
 		}
@@ -366,14 +397,14 @@ func (s *Scanner) walkRoot(ctx context.Context, absRoot, volumeUUID string, sett
 
 		return nil
 	})
-	if unsupported > 0 {
-		s.log.Warn("Skipped "+human.Plural(unsupported, "file that is not a photo or video", "files that are not photos or videos"),
+	if notMedia := skipped.unsupported + skipped.empty; notMedia > 0 {
+		s.log.Warn("Skipped "+human.Plural(notMedia, "file that is not a photo or video", "files that are not photos or videos"),
 			"inputPath", s.path.RelativeToHome(absRoot))
 	}
 	if err != nil {
 		return walkResult{gaps: gaps}, fmt.Errorf("walk %q: %w", absRoot, err)
 	}
-	walk := walkResult{gaps: gaps}
+	walk := walkResult{gaps: gaps, skipped: skipped}
 	for i, dr := range drives {
 		if i > 0 { // drives[0] is the root, swept by the caller
 			walk.drives = append(walk.drives, dr.sweptRoot)
