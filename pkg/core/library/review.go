@@ -32,10 +32,10 @@ type Review struct {
 	tree  []vfs.Node
 	edits []vfs.Edit
 
-	// liveMu guards the plan's Live Photos, read when first asked for (livePairs).
-	liveMu   sync.Mutex
-	liveRead bool
-	live     []vfs.LivePair
+	// itemMu guards what itemParts reads when first asked; sidecars nil until then.
+	itemMu   sync.Mutex
+	pairs    []vfs.LivePair
+	sidecars map[int64]int
 
 	// Labels are names confirmed in earlier copies, for rename completion.
 	Labels []string

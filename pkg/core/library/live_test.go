@@ -13,8 +13,8 @@ import (
 	"github.com/jammutkarsh/wandersort/pkg/path"
 )
 
-// A folder's Live Photo is found by the paths Files gives, and counted once
-// from its FileCount; copied, it is found where the library's files are now.
+// A folder's Live Photo is found by the paths Files gives and counted once,
+// with no sidecar; copied, it is found where the library's files are now.
 // A review answers for its own plan only.
 func TestLiveVideosFromReviewToLibrary(t *testing.T) {
 	ctx := context.Background()
@@ -22,10 +22,12 @@ func TestLiveVideosFromReviewToLibrary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, _ := scanned(t, base, "trip/IMG_1.jpg", "trip/IMG_1.mov", "trip/lake.jpg", "trip/IMG_2.jpg", "trip/IMG_2.mov")
-	if _, err := s.DB().SQL.Exec(`UPDATE file_metadata SET exif_date_time_original = '2024:06:03 12:00:00'`); err != nil {
+	s, scan := scanned(t, base, "trip/IMG_1.jpg", "trip/IMG_1.mov", "trip/IMG_1.aae", "trip/lake.jpg", "trip/IMG_2.jpg", "trip/IMG_2.mov")
+	if _, err := s.DB().SQL.Exec(`UPDATE file_metadata SET exif_date_time_original = '2024:06:03 12:00:00'
+		WHERE file_id IN (SELECT id FROM file_registry WHERE media_type != 'SIDECAR')`); err != nil {
 		t.Fatal(err)
 	}
+	scan() // plans by those times, the sidecar beside its photo
 	photo, video := filepath.Join(base, "trip", "IMG_1.jpg"), filepath.Join(base, "trip", "IMG_1.mov")
 	// the content LeaveOut and a scan know the video by, before a copy and after
 	want := LiveVideo{video, contentOf(t, s, "IMG_1.mov")}
@@ -46,19 +48,22 @@ func TestLiveVideosFromReviewToLibrary(t *testing.T) {
 	if _, err := stale.LiveVideos(ctx); !errors.Is(err, ErrStaleReview) {
 		t.Errorf("LiveVideos of the plan before = %v, want ErrStaleReview", err)
 	}
+	if _, err := stale.ItemCounts(ctx, stale.Tree()); !errors.Is(err, ErrStaleReview) {
+		t.Errorf("ItemCounts of the plan before = %v, want ErrStaleReview", err)
+	}
 	r := openReview(t, s)
 	videos, err := r.LiveVideos(ctx)
 	if err != nil || !maps.Equal(videos, map[string]LiveVideo{photo: want}) {
 		t.Errorf("LiveVideos with a pair left out = %v, %v; want the other", videos, err)
 	}
 	tree := r.Tree()
-	counts, err := r.LiveCounts(ctx, tree)
+	counts, err := r.ItemCounts(ctx, tree)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, n := range []vfs.Node{tree[0], tree[0].Children[0]} {
-		if n.FileCount-counts[n.ID] != 2 {
-			t.Errorf("%s: %d files, %d Live Photos; want the pair and the lake", n.Name, n.FileCount, counts[n.ID])
+		if n.FileCount != 4 || counts[n.ID] != 2 {
+			t.Errorf("%s: %d files, %d items; want 4 files, the pair and the lake", n.Name, n.FileCount, counts[n.ID])
 		}
 	}
 	enter, err := s.Work.StartRewrite()

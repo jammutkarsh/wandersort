@@ -145,14 +145,37 @@ func capturesOf(ctx context.Context, q sqlx.QueryerContext, fileIDs []int64) (ma
 	return out, nil
 }
 
-// LiveCounts is how many of pairs each folder of tree holds both files of, its
-// subfolders included, by Node.ID: FileCount less this counts a pair once. tree
-// may carry any review edits.
-func LiveCounts(tree []Node, pairs []LivePair) map[int64]int {
+// PlannedSidecars is how many edit sidecars each stored folder of the plan's
+// tree has itself, by its id, those left out or that failed to copy not counted.
+func PlannedSidecars(ctx context.Context, database *db.DB) (map[int64]int, error) {
+	var rows []struct {
+		Folder int64 `db:"node_id"`
+		Files  int   `db:"files"`
+	}
+	if err := database.SQL.SelectContext(ctx, &rows, `
+		SELECT vfe.node_id, count(*) AS files
+		FROM virtual_fs_entries vfe JOIN file_registry fr ON fr.id = vfe.file_id
+		WHERE fr.media_type = ? AND `+db.PendingTransfer("vfe.file_id")+` AND NOT `+db.LeftOut("vfe.file_id")+`
+		GROUP BY vfe.node_id`, classifier.MediaTypeSidecar); err != nil {
+		return nil, fmt.Errorf("count the sidecars planned: %w", err)
+	}
+	sidecars := make(map[int64]int, len(rows))
+	for _, r := range rows {
+		sidecars[r.Folder] = r.Files
+	}
+	return sidecars, nil
+}
+
+// ItemCounts is how many items each folder of tree holds, its subfolders
+// included, by Node.ID: its files, but for sidecars, with those of pairs whose
+// two files are both there counted once. tree may carry any review edits.
+func ItemCounts(tree []Node, pairs []LivePair, sidecars map[int64]int) map[int64]int {
+	counts := map[int64]int{}
 	chains := map[int64][]int64{} // stored folder → the tree's folders from the top down to where its files are
 	var walk func(nodes []Node, above []int64)
 	walk = func(nodes []Node, above []int64) {
 		for _, n := range nodes {
+			counts[n.ID] = n.FileCount
 			chain := append(slices.Clone(above), n.ID)
 			chains[n.ID] = chain
 			for _, id := range n.MergedIDs {
@@ -162,10 +185,14 @@ func LiveCounts(tree []Node, pairs []LivePair) map[int64]int {
 		}
 	}
 	walk(tree, nil)
-	counts := map[int64]int{}
+	for folder, files := range sidecars {
+		for _, id := range chains[folder] {
+			counts[id] -= files
+		}
+	}
 	for _, p := range pairs {
 		for _, id := range commonChain(chains[p.photoFolder], chains[p.videoFolder]) {
-			counts[id]++
+			counts[id]--
 		}
 	}
 	return counts

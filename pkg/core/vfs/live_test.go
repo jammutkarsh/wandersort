@@ -11,6 +11,7 @@ import (
 
 	"github.com/jmoiron/sqlx"
 
+	"github.com/jammutkarsh/wandersort/pkg/config"
 	"github.com/jammutkarsh/wandersort/pkg/db"
 )
 
@@ -306,9 +307,9 @@ func TestLivePairsWithoutTheFilesLeftOut(t *testing.T) {
 	}
 }
 
-// Whatever is edited, a folder counts as many Live Photos as a reader of its
-// files finds photos with their video beside them, and the copy keeps every pair.
-func TestLiveCountsFollowEdits(t *testing.T) {
+// Whatever is edited, a folder counts what a reader of its files would show: all
+// but the sidecars and the videos whose photo is there. The copy keeps every pair.
+func TestItemCountsFollowEdits(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
 	for _, s := range []source{
@@ -318,14 +319,24 @@ func TestLiveCountsFollowEdits(t *testing.T) {
 		{"a/IMG_2.MOV", "two video", "2024:06:10 10:00:01", ""},
 		{"a/IMG_3.HEIC", "three", "2024:06:20 10:00:00", ""},
 		{"a/IMG_4.MOV", "four", "2024:06:20 10:00:00", ""},
+		{"a/IMG_1.AAE", "one's sidecar", "", ""},
+		{"a/IMG_9.AAE", "orphan", "", ""},
+		{"asis/five.JPG", "five", "2024:06:20 10:00:00", ""},
+		{"asis/edits/IMG_8.AAE", "sidecar in a folder of its own", "", ""},
 	} {
 		h.addSource(t, s)
 	}
-	h.build(t, bySourceMedia(), nil)
+	cfg := bySourceMedia()
+	cfg.SendTo = []config.FolderRule{{Source: "/src/asis", SendTo: "asis"}}
+	h.build(t, cfg, nil)
 	pairs, err := PlannedLivePairs(ctx, h.d)
 	want := h.contents(t, pairs, err)
 	if len(want) != 2 {
 		t.Fatalf("pairs = %v, want two", want)
+	}
+	sidecars, err := PlannedSidecars(ctx, h.d)
+	if err != nil {
+		t.Fatal(err)
 	}
 	tree, err := BuildTree(ctx, h.d)
 	if err != nil {
@@ -337,7 +348,7 @@ func TestLiveCountsFollowEdits(t *testing.T) {
 	// check answers the count of each of ids, once every folder's is right
 	check := func(when string, ids ...int64) (got []int) {
 		t.Helper()
-		counts := LiveCounts(tree, pairs)
+		counts := ItemCounts(tree, pairs, sidecars)
 		videoOf := map[string]string{}
 		for _, p := range pairs {
 			videoOf[p.Photo] = p.Video
@@ -349,14 +360,14 @@ func TestLiveCountsFollowEdits(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				both := 0
+				items := len(files)
 				for _, f := range files {
-					if v, ok := videoOf[f]; ok && slices.Contains(files, v) {
-						both++
+					if path.Ext(f) == ".AAE" || slices.Contains(files, videoOf[f]) {
+						items--
 					}
 				}
-				if counts[n.ID] != both {
-					t.Errorf("%s: %s counts %d Live Photos, holds %d", when, n.Name, counts[n.ID], both)
+				if count, ok := counts[n.ID]; !ok || count != items {
+					t.Errorf("%s: %s counts %d items (%v), holds %d", when, n.Name, count, ok, items)
 				}
 				walk(n.Children)
 			}
@@ -367,15 +378,15 @@ func TestLiveCountsFollowEdits(t *testing.T) {
 		}
 		return got
 	}
-	if got := check("as planned", tree[0].ID, day3, photos3, videos3); !slices.Equal(got, []int{2, 1, 0, 0}) {
-		t.Errorf("as planned year, day, Photos, Videos = %v, want 2 1 0 0", got)
+	if got := check("as planned", ids["2024"], day3, photos3, videos3, ids["asis"], ids["asis/edits"]); !slices.Equal(got, []int{4, 1, 1, 1, 1, 0}) {
+		t.Errorf("as planned year, day, Photos, Videos, asis, edits = %v, want 4 1 1 1 1 0", got)
 	}
 	for _, step := range []struct {
 		edit Edit
 		at   int64
 		want int
 	}{
-		{Edit{Op: OpRename, Node: photos3, To: "Stills"}, photos3, 0},
+		{Edit{Op: OpRename, Node: photos3, To: "Stills"}, photos3, 1},
 		{Edit{Op: OpMerge, Nodes: []int64{photos3, videos3}}, photos3, 1},
 		{Edit{Op: OpFlatten, Nodes: []int64{day10}}, day10, 1},
 		{Edit{Op: OpDelete, Nodes: []int64{photos3}}, day3, 1},
@@ -385,7 +396,7 @@ func TestLiveCountsFollowEdits(t *testing.T) {
 			t.Fatalf("%s: %v", step.edit.Op, err)
 		}
 		if got := check(string(step.edit.Op), step.at); got[0] != step.want {
-			t.Errorf("after %s: %d Live Photos in the folder, want %d", step.edit.Op, got[0], step.want)
+			t.Errorf("after %s: %d items in the folder, want %d", step.edit.Op, got[0], step.want)
 		}
 	}
 	if err := Confirm(ctx, h.d, tree); err != nil {

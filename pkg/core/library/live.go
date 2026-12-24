@@ -22,7 +22,7 @@ type LiveVideo struct {
 // In one folder's files, the video of a photo listed there is part of that
 // photo; any other video is shown on its own.
 func (r *Review) LiveVideos(ctx context.Context) (map[string]LiveVideo, error) {
-	pairs, err := r.livePairs(ctx)
+	pairs, _, err := r.itemParts(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -33,39 +33,44 @@ func (r *Review) LiveVideos(ctx context.Context) (map[string]LiveVideo, error) {
 	return videos, nil
 }
 
-// LiveCounts is how many Live Photos each folder of tree, this review's Tree,
-// holds both files of, its subfolders included, by Node.ID. A folder's
-// FileCount less this counts such a pair once. Refused as Files is.
-func (r *Review) LiveCounts(ctx context.Context, tree []vfs.Node) (map[int64]int, error) {
-	pairs, err := r.livePairs(ctx)
+// ItemCounts is how many items a person sees in each folder of tree, this
+// review's Tree, its subfolders included, by Node.ID: its files, a Live Photo
+// with both files there once, and no sidecars. Every folder of tree is in it.
+// Refused as Files is.
+func (r *Review) ItemCounts(ctx context.Context, tree []vfs.Node) (map[int64]int, error) {
+	pairs, sidecars, err := r.itemParts(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return vfs.LiveCounts(tree, pairs), nil
+	return vfs.ItemCounts(tree, pairs, sidecars), nil
 }
 
-// livePairs is the pairs of the plan the review was built over, read once.
-func (r *Review) livePairs(ctx context.Context) ([]vfs.LivePair, error) {
+// itemParts is what of the plan the review was built over isn't an item of its
+// own: its Live Photos and each stored folder's sidecars. Read once.
+func (r *Review) itemParts(ctx context.Context) (pairs []vfs.LivePair, sidecars map[int64]int, err error) {
 	ctx, cancel := r.s.bound(ctx)
 	defer cancel()
-	r.liveMu.Lock()
-	defer r.liveMu.Unlock()
+	r.itemMu.Lock()
+	defer r.itemMu.Unlock()
 	done, err := r.work.StartOnLibrary()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer done()
 	d := r.s.DB()
 	if r.Stale() || d == nil {
-		return nil, ErrStaleReview
+		return nil, nil, ErrStaleReview
 	}
-	if !r.liveRead {
-		if r.live, err = vfs.PlannedLivePairs(ctx, d); err != nil {
-			return nil, err
+	if r.sidecars == nil { // set last, once both are read
+		if pairs, err = vfs.PlannedLivePairs(ctx, d); err != nil {
+			return nil, nil, err
 		}
-		r.liveRead = true
+		if sidecars, err = vfs.PlannedSidecars(ctx, d); err != nil {
+			return nil, nil, err
+		}
+		r.pairs, r.sidecars = pairs, sidecars
 	}
-	return r.live, nil
+	return r.pairs, r.sidecars, nil
 }
 
 // CopiedLiveVideos is the Live Photos copied into the library, opening it
