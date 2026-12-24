@@ -16,6 +16,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -50,8 +51,8 @@ const maxReadBudget = 16
 
 // unreadFiles is the one definition of "still to read": no metadata row.
 // Handing a file out writes nothing. A file that failed before is retried
-// every run (most failures are a cable or card reader); the forward-only cursor
-// tries it once per run.
+// every run (most failures are a cable or card reader), once per run: a volume's
+// files are listed before any is read.
 //
 // a file exiftool hangs on costs its full timeout every add; skip
 // after N attempts (errors.attempts) if that adds up.
@@ -81,7 +82,7 @@ func NotRead(ctx context.Context, database *db.DB, since int64) ([]string, error
 	return paths, nil
 }
 
-// readBatchSize is how many unread files one page asks for. 256 keeps the
+// readBatchSize is how many listed files one page loads. 256 keeps the
 // worker channel (2*workers) fed without holding a long-running statement open.
 const readBatchSize = 256
 
@@ -238,8 +239,9 @@ func (e *Extractor) Run(ctx context.Context) (int, error) {
 }
 
 // producer drains one volume at a time, fastest first, so an interrupted run
-// has the cheap files done. Within a volume, id order is walk order: keep it,
-// it is the most seek-friendly order available.
+// has the cheap files done. Within a volume the largest files go first, so none
+// is left alone at the end with the other workers idle; files of one size keep
+// walk order (id order).
 func (e *Extractor) producer(ctx context.Context, cancel context.CancelFunc, toRead chan<- fileRecord, producerErr chan<- error) {
 	defer close(toRead)
 
@@ -263,17 +265,22 @@ func (e *Extractor) producer(ctx context.Context, cancel context.CancelFunc, toR
 			fail(fmt.Errorf("list drained volumes: %w", err))
 			return
 		}
-		// Forward-only cursor: the predicate only ever shrinks, so it can
-		// neither repeat a file nor skip one.
-		var cursor int64
-		for {
-			batch, err := e.nextBatch(ctx, v, cursor, string(excluded))
+		// listed once, so pages can neither repeat a file nor skip one, and the
+		// sort by size, which no index serves, runs once and not per page
+		var ids []int64
+		if err := e.db.SQL.SelectContext(ctx, &ids, `
+			SELECT f.id `+unreadFiles+`
+			  AND (? OR f.volume_uuid = ?)
+			  AND f.volume_uuid NOT IN (SELECT value FROM json_each(?))
+			ORDER BY f.file_size DESC, f.id`, v.all, v.uuid, string(excluded)); err != nil {
+			fail(fmt.Errorf("list unread files: %w", err))
+			return
+		}
+		for page := range slices.Chunk(ids, readBatchSize) {
+			batch, err := e.nextBatch(ctx, v, page)
 			if err != nil {
 				fail(err)
 				return
-			}
-			if len(batch) == 0 {
-				break // this volume is drained; move to the next
 			}
 			for _, record := range batch {
 				select {
@@ -283,7 +290,6 @@ func (e *Extractor) producer(ctx context.Context, cancel context.CancelFunc, toR
 					return
 				}
 			}
-			cursor = batch[len(batch)-1].id
 		}
 		drained = append(drained, v.uuid)
 	}
@@ -350,17 +356,17 @@ func (e *Extractor) classOf(uuid, sampleDir string) volume.Class {
 	return class
 }
 
-// nextBatch pages one volume's unread files after cursor (during the closing
-// sweep, every volume not in excluded, a JSON uuid array). Claims nothing:
+// nextBatch loads one page of v's listed files, largest first. Claims nothing:
 // files in flight when a run stops are simply read again.
-func (e *Extractor) nextBatch(ctx context.Context, v pendingVolume, cursor int64, excluded string) ([]fileRecord, error) {
+func (e *Extractor) nextBatch(ctx context.Context, v pendingVolume, page []int64) ([]fileRecord, error) {
+	ids, err := json.Marshal(page)
+	if err != nil {
+		return nil, fmt.Errorf("page unread files: %w", err)
+	}
 	rows, err := e.db.QueryContext(ctx, `
 		SELECT f.id, f.file_dir, f.file_name, COALESCE(f.media_type, ''), f.volume_uuid, f.file_size `+unreadFiles+`
-		  AND (? OR f.volume_uuid = ?)
-		  AND f.volume_uuid NOT IN (SELECT value FROM json_each(?))
-		  AND f.id > ?
-		ORDER BY f.id
-		LIMIT ?`, v.all, v.uuid, excluded, cursor, readBatchSize)
+		  AND f.id IN (SELECT value FROM json_each(?))
+		ORDER BY f.file_size DESC, f.id`, string(ids))
 	if err != nil {
 		return nil, fmt.Errorf("page unread files: %w", err)
 	}

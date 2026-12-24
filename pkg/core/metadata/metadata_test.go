@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"cmp"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -822,6 +823,41 @@ func TestExtractor(t *testing.T) {
 			want := []int64{3, 4, 5, 1, 2}
 			if !reflect.DeepEqual(claimed, want) {
 				t.Errorf("claim order = %v, want %v (fastest volume first)", claimed, want)
+			}
+		}},
+		// The biggest files go first, so no worker is left alone with one at the
+		// end; pages must keep that order while files are being marked read
+		{"RunReadsLargestFirstAcrossPages", func(t *testing.T) {
+			ctx := context.Background()
+			d := dbtest.New(t)
+			// three sizes, spread so every page mixes ids from all over
+			const files = readBatchSize*2 + 50
+			size := func(id int64) int64 { return 100 + id%3 }
+			var want []int64
+			for id := int64(1); id <= files; id++ {
+				dbtest.SeedFile(t, d, id, "/photos", fmt.Sprintf("photo-%d.jpg", id), size(id))
+				want = append(want, id)
+			}
+			slices.SortStableFunc(want, func(a, b int64) int { return cmp.Compare(size(b), size(a)) })
+
+			e := mustNew(t, d, installtest.Exiftool(t), 1)
+			toRead := make(chan fileRecord)
+			producerErr := make(chan error, 1)
+			ctxWithCancel, cancel := context.WithCancel(ctx)
+			defer cancel()
+			go e.producer(ctxWithCancel, cancel, toRead, producerErr)
+			var got []int64
+			for f := range toRead {
+				got = append(got, f.id)
+				if err := d.Writer.WriteSync(ctx, e.store(f.id, sums{md5: "md5:x", sha256: "sha256:x"}, classifier.CommonMetadata{})); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := <-producerErr; err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("read order = %v, want largest first, then by id, each once: %v", got, want)
 			}
 		}},
 		// A file of a length nothing else has is still read: placement, duplicate
