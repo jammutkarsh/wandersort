@@ -174,6 +174,6 @@ Settings and the plan are written together: a library never holds settings its p
 
 70. `[A]` a second process against the same library (`add`, `copy`, `check`, `admin db`) → "wandersort already has this library open (PID …). Stop it, then try again.", exit 4.
 71. `[A]` a session that opens no library → no log file, nothing written; one that only looks around a library changes nothing in it (its run log is kept).
-72. `[A]` `--plain` → plain line log on the console; the JSON log in `~/.wandersort/logs/` has full detail either way.
+72. `[A]` `--plain` → plain line log on the console; the JSON log in `~/.wandersort/logs/` has the detail either way, with counts of the files found and skipped instead of a line per file.
 73. `[H]` quit the app idle, mid scan and mid copy → it exits cleanly and the run's log ends with "Closing databases"; a settings change logs "Settings changed — re-proposing the folder structure".
 74. `[A]` `wandersort --bogus --json` → one JSON object with `"exit":2`, no crash; `check --json -o <empty folder>` → `"library"` names that folder, exit 1.

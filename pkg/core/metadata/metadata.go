@@ -105,7 +105,6 @@ type Extractor struct {
 	log  logger.Logger
 	db   *db.DB
 	pool *exiftool.Pool
-	path *wspath.Resolver
 
 	// reads admits byte reads by storage class: a spinning disk charges the
 	// whole budget, an SSD charges 1.
@@ -135,7 +134,6 @@ func New(database *db.DB, log logger.Logger, exiftoolPath string, workers int) (
 		db:      database,
 		log:     log,
 		pool:    pool,
-		path:    wspath.New(),
 		workers: workers,
 		reads:   semaphore.NewWeighted(budget),
 		budget:  budget,
@@ -487,7 +485,6 @@ func (e *Extractor) readOne(ctx context.Context, file fileRecord) (stored, keepG
 	}
 	op = opStore
 
-	e.log.Info("Reading", "file", e.path.RelativeToHome(file.absPath))
 	if !e.db.Writer.Write(e.store(file.id, read, meta)) {
 		e.log.Warn("Bulk writer closed; dropping metadata write", "fileId", file.id)
 		return false, false
