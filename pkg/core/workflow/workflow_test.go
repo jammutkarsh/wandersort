@@ -443,6 +443,9 @@ func TestAScansLogDoesNotGrowWithItsFiles(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if err := os.WriteFile(filepath.Join(photos, fmt.Sprintf("empty_%d.JPG", i)), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
 		logs := logger.NewFile(t.TempDir())
 		t.Cleanup(func() { logs.Close() }) // Windows can't remove an open file

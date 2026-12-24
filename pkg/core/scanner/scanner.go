@@ -367,7 +367,6 @@ func (s *Scanner) walkRoot(ctx context.Context, absRoot, volumeUUID string, sett
 		// an empty file holds no picture, whatever its name
 		if info.Size() == 0 {
 			skipped.empty++
-			s.log.Debug("Empty file", "walkingPath", s.path.RelativeToHome(p))
 			return nil
 		}
 
