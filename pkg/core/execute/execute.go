@@ -422,16 +422,19 @@ func cleanupPlacedDuplicates(ctx context.Context, database *db.DB, outputDir str
 		PlacedBytes int64  `db:"placed_size"`
 	}
 	if err := database.SQL.SelectContext(ctx, &rows, `
+		WITH waits AS MATERIALIZED (
+			SELECT DISTINCT w.file_dir, w.volume_uuid FROM file_registry w JOIN file_metadata wm ON wm.file_id = w.id
+			WHERE w.placed = 0 AND w.media_type IN (?, ?) AND NOT EXISTS (
+				SELECT 1 FROM file_metadata m JOIN file_registry p ON p.id = m.file_id AND p.placed = 1
+				WHERE m.file_hash = wm.file_hash AND m.file_sha256 = wm.file_sha256))
 		SELECT fm.file_id AS id, fr2.file_dir AS placed_dir,
 			fr2.file_name AS placed_name, fr2.file_size AS placed_size
 		FROM file_metadata fm
 		JOIN file_registry fr ON fr.id = fm.file_id
 		JOIN file_metadata fm2 ON fm2.file_hash = fm.file_hash AND fm2.file_sha256 = fm.file_sha256
 		JOIN file_registry fr2 ON fr2.id = fm2.file_id AND fr2.placed = 1
-		WHERE fr.placed = 0 AND (fr.file_dir, fr.volume_uuid) NOT IN (
-			SELECT w.file_dir, w.volume_uuid FROM file_registry w JOIN file_metadata wm ON wm.file_id = w.id
-			WHERE w.placed = 0 AND w.media_type IN (?, ?) AND (wm.file_hash, wm.file_sha256) NOT IN (
-				SELECT m.file_hash, m.file_sha256 FROM file_metadata m JOIN file_registry p ON p.id = m.file_id AND p.placed = 1))`,
+		WHERE fr.placed = 0 AND NOT EXISTS (
+			SELECT 1 FROM waits WHERE waits.file_dir = fr.file_dir AND waits.volume_uuid = fr.volume_uuid)`,
 		classifier.MediaTypeVideo, classifier.MediaTypeSidecar); err != nil {
 		return fmt.Errorf("find placed duplicates: %w", err)
 	}
