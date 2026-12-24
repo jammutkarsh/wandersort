@@ -98,7 +98,8 @@ func (s *Session) DB() *db.DB {
 	return s.db
 }
 
-// Settings is the open library's settings: what its plan was built from.
+// Settings is the open library's settings; its plan was built from them,
+// folder rules saved since aside (ErrRulesWait).
 func (s *Session) Settings() config.Settings {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -273,11 +274,12 @@ func (e *BusyError) Unwrap() error { return ErrBusy }
 // ErrSettingsChanged) rather than undo a change made since, such as a folder
 // rule. A change rebuilds the plan from them and writes both in one
 // transaction, so the library never holds settings its plan was not built
-// from: a save that fails or is cancelled leaves the library and Settings as
-// they were. A change to ignored folders alone shapes the next scan, not the
-// plan, so it is written without re-planning and the review's edits stay. It
-// waits for work running on the library, may take minutes on a large one,
-// and meanwhile refuses other saves and switches (ErrReplanning). A scan or
+// from, folder rules aside: a save that fails or is cancelled leaves the
+// library and Settings as they were. A change to folder rules alone waits for
+// the next scan, which sorts by it: it is written without re-planning, the
+// review's edits stay, and a copy that would go against the rules is refused
+// (ErrRulesWait). It waits for work running on the library, may take minutes
+// on a large one, and meanwhile refuses other saves and switches (ErrReplanning). A scan or
 // copy running refuses it (ErrBusy). places opens the location database the
 // plan names places from; it is waited for before the library is held, so a
 // download never keeps other work off the library. A save that would discard
@@ -345,21 +347,15 @@ func (s *Session) UpdateSettings(ctx context.Context, dir string, edit func(*con
 	if settings.Equal(before) {
 		return nil
 	}
-	// the plan's save checks too (vfs.Propose); a settings-only one has only this
-	if err := settings.CheckRuleFolders(); err != nil {
+	// the plan's save checks too (vfs.Propose); a rules-only one has only this
+	if err := vfs.CheckFolderRules(settings); err != nil {
 		return err
 	}
 	// the library can't be switched or closed while this holds it
 	cfg := s.Configuration()
 	cfg.Settings = settings
-	// looked up bounded, and given up on with the save: a hung share never holds the library
-	resolved := settings.Resolved(ctx, s.DB(), config.DiskSpelling)
-	replan, err := s.replans(ctx, before, settings, resolved)
-	if err != nil {
-		return err
-	}
-	if !replan {
-		if err := config.SaveSettings(ctx, s.DB(), cfg.Settings); err != nil {
+	if settings.SamePlan(before) {
+		if err := config.SaveFolderRules(ctx, s.DB(), before, cfg.Settings); err != nil {
 			return err
 		}
 	} else {
@@ -369,6 +365,8 @@ func (s *Session) UpdateSettings(ctx context.Context, dir string, edit func(*con
 				return ErrDiscardsEdits
 			}
 		}
+		// looked up bounded, and given up on with the save: a hung share never holds the library
+		resolved := settings.Resolved(ctx, s.DB(), config.DiskSpelling)
 		s.log.Info("Settings changed — re-proposing the folder structure", logger.UserKey, true)
 		s.Work.plan.Add(1)
 		if _, err := vfs.Propose(ctx, s.DB(), resolver, cfg, resolved.FolderRules, s.log); err != nil {
@@ -381,16 +379,28 @@ func (s *Session) UpdateSettings(ctx context.Context, dir string, edit func(*con
 	return nil
 }
 
-// replans reports whether saving after over before re-plans; resolved is after,
-// resolved. Call with the library held.
-func (s *Session) replans(ctx context.Context, before, after, resolved config.Settings) (bool, error) {
-	if after.Equal(before) {
-		return false, nil
+// ErrRulesWait refuses a copy that would go against folder rules saved since
+// the plan was made: a scan, of no folder at all too, sorts by them.
+var ErrRulesWait = errors.New("folder rules changed since the last scan; scan again before copying")
+
+// unlooked is a config.Spell that looks at no disk, so a UI goroutine may use
+// it: a rule takes its folder's every spelling recorded, letter case aside.
+func unlooked(string) (string, error) { return "", config.ErrNoAnswer }
+
+// rulesWait reports whether folder rules saved since the plan was made change
+// what a copy does (vfs.RulesWait), their folders spelled as spell says.
+func rulesWait(ctx context.Context, d *db.DB, spell config.Spell) (bool, error) {
+	rules, waiting, err := config.PlanRules(ctx, d)
+	if err != nil || !waiting {
+		return false, err
 	}
-	if !after.SamePlan(before) {
-		return true, nil
+	now, err := config.LoadSettings(ctx, d)
+	if err != nil {
+		return false, err
 	}
-	return vfs.IgnoringStrandsDuplicates(ctx, s.DB(), resolved.IgnoredFolders())
+	planned := now
+	planned.FolderRules = rules
+	return vfs.RulesWait(ctx, d, planned.Resolved(ctx, d, spell), now.Resolved(ctx, d, spell))
 }
 
 // SettingsPreview is what saving a settings change would do to the plan.
@@ -429,11 +439,10 @@ func (s *Session) PreviewSettings(ctx context.Context, edit func(*config.Setting
 	if err := cfg.Settings.CheckRuleFolders(); err != nil {
 		return SettingsPreview{}, err
 	}
-	resolved := cfg.Settings.Resolved(ctx, s.DB(), config.DiskSpelling)
-	replan, err := s.replans(ctx, before, cfg.Settings, resolved)
-	if err != nil || !replan {
-		return SettingsPreview{}, err
+	if cfg.Settings.SamePlan(before) {
+		return SettingsPreview{}, nil
 	}
+	resolved := cfg.Settings.Resolved(ctx, s.DB(), config.DiskSpelling)
 	tree, err := vfs.PreviewTree(ctx, s.DB(), resolver, cfg, resolved.FolderRules)
 	if err != nil {
 		return SettingsPreview{}, err
@@ -635,6 +644,10 @@ type State struct {
 	Running Job
 	// Replanning is a plan rewrite (a settings save) waiting or running.
 	Replanning bool
+	// RulesWait is true when folder rules saved since the plan was made change
+	// what a copy does: it is refused (ErrRulesWait) until a scan, which needs
+	// no folder.
+	RulesWait bool
 }
 
 // Idle reports no job and no re-plan on the library: nothing is about to
@@ -645,8 +658,9 @@ func (st State) Idle() bool { return st.Running == "" && !st.Replanning }
 // copy runs: it applies the draft and removes it, so an edit then is lost.
 func (st State) CanOrganise() bool { return st.Idle() && st.CanReview() }
 
-// CanCopy reports whether a copy can start now: files planned, nothing running.
-func (st State) CanCopy() bool { return st.Idle() && st.Planned > 0 }
+// CanCopy reports whether a copy can start now: files planned by the folder
+// rules as they are, nothing running.
+func (st State) CanCopy() bool { return st.Idle() && st.Planned > 0 && !st.RulesWait }
 
 // CanScan reports whether a scan can start now.
 func (st State) CanScan() bool { return st.Idle() }
@@ -713,6 +727,9 @@ func (s *Session) State(ctx context.Context) State {
 	}
 	if st.Placed, err = d.PlacedCount(ctx); err != nil {
 		s.log.Warn("could not count the placed files", "error", err)
+	}
+	if st.RulesWait, err = rulesWait(ctx, d, unlooked); err != nil {
+		s.log.Warn("could not check the folder rules against the plan", "error", err)
 	}
 	return st
 }

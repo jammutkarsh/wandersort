@@ -5,7 +5,9 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/jammutkarsh/wandersort/pkg/config"
 	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
+	"github.com/jammutkarsh/wandersort/pkg/db"
 
 	"github.com/jammutkarsh/wandersort/pkg/core/verify"
 
@@ -22,7 +24,8 @@ import (
 // other scan or re-plan overlaps it, and reads the database, folder and
 // settings only once it holds the library. Once it returns, Review is the
 // review of the plan it made (vfs.ErrNothingNew when nothing is left to
-// copy); a review asked for while it runs is refused as busy.
+// copy); a review asked for while it runs is refused as busy. No paths finds
+// nothing new and plans again, by folder rules saved since the last plan.
 func (s *Session) Scan(ctx context.Context, paths []string, force bool, deps workflow.Deps) (workflow.Result, error) {
 	ctx, cancel := s.bound(ctx)
 	defer cancel()
@@ -71,6 +74,9 @@ func (s *Session) Copy(ctx context.Context, o execute.Options) (CopyResult, erro
 		return CopyResult{}, err
 	}
 	d, outputDir := s.DB(), s.OutputDir()
+	if err := checkRulesWait(ctx, d, config.DiskSpelling); err != nil {
+		return CopyResult{}, err
+	}
 	applied := o.OnApplied
 	o.OnApplied = func() {
 		// the peeks showed the plan before its edits; nothing is left to peek at
@@ -98,6 +104,16 @@ func (s *Session) Copy(ctx context.Context, o execute.Options) (CopyResult, erro
 	}
 	res.Page = s.saveFailurePage(res.Failures, outputDir)
 	return res, nil
+}
+
+// checkRulesWait is ErrRulesWait when a copy now would go against the folder
+// rules, their folders spelled as spell says.
+func checkRulesWait(ctx context.Context, d *db.DB, spell config.Spell) error {
+	waits, err := rulesWait(ctx, d, spell)
+	if err == nil && waits {
+		err = ErrRulesWait
+	}
+	return err
 }
 
 // saveFailurePage writes failures beside this run's log and returns its path;
@@ -210,6 +226,9 @@ func (s *Session) CopyPlan(ctx context.Context) (CopyPlan, error) {
 		return CopyPlan{}, err
 	}
 	d, outputDir := s.DB(), s.OutputDir()
+	if err := checkRulesWait(ctx, d, unlooked); err != nil {
+		return CopyPlan{}, err
+	}
 	var p CopyPlan
 	if p.Files, p.Bytes, err = execute.Pending(ctx, d); err != nil {
 		return CopyPlan{}, err

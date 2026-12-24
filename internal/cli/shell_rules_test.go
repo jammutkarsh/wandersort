@@ -16,6 +16,7 @@ import (
 	"github.com/jammutkarsh/wandersort/pkg/config"
 	"github.com/jammutkarsh/wandersort/pkg/core/library"
 	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
+	"github.com/jammutkarsh/wandersort/pkg/db/dbtest"
 	"github.com/jammutkarsh/wandersort/pkg/install/installtest"
 	"github.com/jammutkarsh/wandersort/pkg/location"
 	"github.com/jammutkarsh/wandersort/pkg/path"
@@ -174,43 +175,59 @@ func answerYes(m shellModel) (shellModel, tea.Cmd) {
 	return next.(shellModel), cmd
 }
 
-// A rule that re-plans over Organise edits asks and saves nothing until
-// confirmed, then the receipt names the folders of the drop it refused too;
-// ignoring a folder re-plans nothing, so it doesn't ask.
-func TestAddTabAsksBeforeEditsStartOver(t *testing.T) {
+// A folder rule waits for the next scan, so saving one over Organise edits asks
+// nothing and keeps them; the receipt names the folders of a drop it refused too.
+func TestAddTabSavesRulesOverEditsUnasked(t *testing.T) {
 	m := savingShell(t)
 	walls, source := folder(t, "walls")
 	year, _ := folder(t, "2023")
-	edits := func() int {
-		n, err := vfs.CountEdits(m.a.OutputDir())
-		if err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-
 	m = settle(t, m, func() tea.Msg { return tui.FolderRuleMsg{Dirs: []string{walls, year}, Mode: tui.ModeCopyAsIs} })
-	if v := addTab(m); m.replanning() || len(m.a.Settings().FolderRules) != 0 || edits() != 1 || !strings.Contains(v, "Start your Organise edits over?") {
-		t.Fatalf("rules %+v, %d edits; want nothing saved and a question:\n%s", m.a.Settings().FolderRules, edits(), v)
-	}
-	no, _ := m.Update(tui.KeyMsgFor("esc"))
-	if v := addTab(no.(shellModel)); strings.Contains(v, "Copying") || strings.Contains(v, "→ walls/") {
-		t.Errorf("answered no, yet the tab says it was saved:\n%s", v)
-	}
-
-	m, yes := answerYes(m)
-	m = settle(t, m, yes)
+	edits, err := vfs.CountEdits(m.a.OutputDir())
 	want := []config.FolderRule{{Source: source, SendTo: "walls"}}
 	// a long path wraps the receipt
-	if v := strings.Join(strings.Fields(addTab(m)), " "); !slices.Equal(m.a.Settings().FolderRules, want) || edits() != 0 || !strings.Contains(v, "Your Organise edits were for") || !strings.Contains(v, "2023 would sit among the year folders") {
-		t.Fatalf("confirmed: rules %+v, %d edits; want %+v saved, the edits gone and the receipt saying so and why 2023 wasn't saved:\n%s", m.a.Settings().FolderRules, edits(), want, v)
+	v := strings.Join(strings.Fields(addTab(m)), " ")
+	if err != nil || !slices.Equal(m.a.Settings().FolderRules, want) || edits != 1 || strings.Contains(v, "start over") || !strings.Contains(v, "2023 would sit among the year folders") {
+		t.Fatalf("rules %+v, %d edits (%v); want %+v saved, the edit kept and why 2023 wasn't saved:\n%s", m.a.Settings().FolderRules, edits, err, want, v)
+	}
+}
+
+// A rule that waits takes Copy off the tabs, a copy screen built before it too,
+// and the scan that sorts by it asks before it drops the Organise edits.
+func TestScanForWaitingRulesAsksOverEdits(t *testing.T) {
+	m := savingShell(t)
+	walls, source := folder(t, "walls")
+	dbtest.SeedFile(t, m.a.DB(), 1, source, "sea.jpg", 5)
+	dbtest.SeedHash(t, m.a.DB(), 1, "sea")
+	dbtest.SeedEntry(t, m.a.DB(), 1, source+"/sea.jpg", "2024/sea.jpg")
+	m.refresh()
+	copyMarked := func() bool { return strings.Contains(ansi.Strip(m.tabParts()[tabCopy]), "●") }
+	if !copyMarked() {
+		t.Fatal("Copy isn't marked with a file to copy")
+	}
+	m.screens[tabCopy] = &probe{name: "copy"}
+	m = settle(t, m, func() tea.Msg { return tui.FolderRuleMsg{Dirs: []string{walls}, Mode: tui.ModeCopyAsIs} })
+	if m.screens[tabCopy] != nil || copyMarked() {
+		t.Errorf("Copy screen kept %v, marked %v; want it gone until a scan", m.screens[tabCopy] != nil, copyMarked())
 	}
 
-	seedDraft(t, m.a.OutputDir(), vfs.Edit{Seq: 1, Op: vfs.OpDelete})
-	skip, _ := folder(t, "skip")
-	m = settle(t, m, func() tea.Msg { return tui.FolderRuleMsg{Dirs: []string{skip}, Mode: tui.ModeIgnore} })
-	if v := strings.Join(strings.Fields(addTab(m)), " "); len(m.a.Settings().FolderRules) != 2 || edits() != 1 || strings.Contains(v, "Your Organise edits") {
-		t.Errorf("ignoring: rules %+v, %d edits; want it saved without a question:\n%s", m.a.Settings().FolderRules, edits(), v)
+	next, cmd := m.Update(tui.StartScanMsg{})
+	m = next.(shellModel)
+	if v := addTab(m); cmd != nil || !strings.Contains(v, "Start your Organise edits over?") {
+		t.Fatalf("the scan started unasked:\n%s", v)
+	}
+	no, _ := m.Update(tui.KeyMsgFor("esc"))
+	if v := addTab(no.(shellModel)); strings.Contains(v, "Start your Organise edits over?") {
+		t.Errorf("answered no, still asked:\n%s", v)
+	}
+	m, cmd = answerYes(m)
+	if cmd == nil {
+		t.Fatal("answered yes, nothing happened")
+	}
+	if _, cmd = m.Update(cmd()); cmd == nil {
+		t.Fatal("answered yes, no scan")
+	}
+	if ready, ok := cmd().(scanReadyMsg); !ok || ready.err != nil {
+		t.Errorf("answered yes = %#v, want the scan ready", ready)
 	}
 }
 

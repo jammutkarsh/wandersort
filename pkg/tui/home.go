@@ -19,10 +19,11 @@ import (
 )
 
 // StartScanMsg asks the shell to scan Paths. Force re-reads every file
-// already added.
+// already added; OverEdits is the answer that Organise's edits may go.
 type StartScanMsg struct {
-	Paths []string
-	Force bool
+	Paths     []string
+	Force     bool
+	OverEdits bool
 }
 
 // DiscardPlanMsg asks the shell to take every file not yet copied off the list, so the
@@ -151,7 +152,11 @@ func (m HomeModel) pickFolder() tea.Cmd {
 // HomeLibraryMsg is where the open library's files stand, for the status above
 // the input: Planned wait to be copied (ctrl+r discards them), Placed are in
 // the library, Edits wait in Organise's draft.
-type HomeLibraryMsg struct{ Planned, Sidecars, Placed, Edits int } // Planned counts Sidecars (edit files that travel with a photo)
+type HomeLibraryMsg struct {
+	Planned, Sidecars, Placed, Edits int // Planned counts Sidecars (edit files that travel with a photo)
+	// RulesWait is true while folder rules changed since the last scan keep a copy off: a scan needs no folder then.
+	RulesWait bool
+}
 
 // messageFor is how long a warning or note stays above the footer.
 const messageFor = 5 * time.Second
@@ -666,11 +671,11 @@ func (m HomeModel) Folders() []string {
 }
 
 // enter adds the typed folder to the list, or starts the scan when the input
-// is empty and a folder is listed.
+// is empty and a folder is listed, or folder rules wait for one.
 func (m HomeModel) enter() (tea.Model, tea.Cmd) {
 	if strings.TrimSpace(m.ti.Value()) == "" {
 		paths := m.scanPaths()
-		if len(paths) == 0 {
+		if len(paths) == 0 && !m.lib.RulesWait {
 			return m, m.show(fmt.Errorf("Add a folder"), "")
 		}
 		return m, func() tea.Msg { return StartScanMsg{Paths: paths} }
@@ -895,7 +900,7 @@ func (m HomeModel) inputView() string {
 // libraryLines is where the library's files stand: planned (and edited in
 // Organise) but not copied, and copied in. Empty for an empty library.
 func (m HomeModel) libraryLines() []string {
-	if m.lib.Planned == 0 && m.lib.Placed == 0 {
+	if m.lib.Planned == 0 && m.lib.Placed == 0 && !m.lib.RulesWait {
 		return nil
 	}
 	planned := "nothing"
@@ -907,6 +912,9 @@ func (m HomeModel) libraryLines() []string {
 		if m.lib.Edits > 0 {
 			planned += ", " + human.Plural(m.lib.Edits, "edit", "edits") + " from Organise"
 		}
+	}
+	if m.lib.RulesWait {
+		planned += " (scan first: folder rules changed)"
 	}
 	return []string{
 		DimText.Render("To copy          ") + Text.Render(planned),
@@ -934,7 +942,7 @@ func (m HomeModel) footer() string {
 	}
 	// enter scans once folders are listed and the line is empty, else adds in
 	// the mode shown
-	if len(m.scanPaths()) > 0 && m.ti.Value() == "" {
+	if (len(m.scanPaths()) > 0 || m.lib.RulesWait) && m.ti.Value() == "" {
 		hints = append(hints, KeyHint("enter", "scan"))
 	} else {
 		hints = append(hints, KeyHint("enter", modeNames[m.mode]))

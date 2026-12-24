@@ -379,6 +379,9 @@ func (m ScanModel) heading() string {
 	for i, p := range m.cfg.Paths {
 		names[i] = filepath.Base(p)
 	}
+	if len(names) == 0 {
+		return Text.Bold(true).Render("Sorting your files again")
+	}
 	folders := "folders"
 	if len(names) == 1 {
 		folders = "folder"

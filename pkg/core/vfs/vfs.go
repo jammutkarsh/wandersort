@@ -224,17 +224,15 @@ func LibraryPhotos(ctx context.Context, database *db.DB, n int) ([]string, error
 	return out, nil
 }
 
-// IgnoringStrandsDuplicates reports whether ignoring the folders ignored
-// (source-path form, every spelling) would leave a photo copied by nobody: a
-// planned file under them has a twin outside them, unplaced, that the plan
-// never elected. A copy leaves the ignored file out, so only a new plan, which
-// elects the twin, brings the photo in.
-func IgnoringStrandsDuplicates(ctx context.Context, database *db.DB, ignored []string) (bool, error) {
-	if len(ignored) == 0 {
-		return false, nil
-	}
-	under, args := db.UnderAny("fr.file_dir", ignored)
-	twinUnder, twinArgs := db.UnderAny("fr2.file_dir", ignored)
+// RulesWait reports whether a copy now would go against folder rules saved
+// since the plan was built from the rules planned: a file it would put
+// somewhere else than the library's rules do, or a photo it would leave out,
+// its planned copy ignored since and a twin outside the ignored folders not
+// planned. A scan, which plans again, brings both right. Both are resolved
+// (config.Settings.Resolved), to match files by.
+func RulesWait(ctx context.Context, database *db.DB, planned, now config.Settings) (bool, error) {
+	ignored, args := db.UnderAny("fr.file_dir", now.IgnoredFolders())
+	twinIgnored, twinArgs := db.UnderAny("fr2.file_dir", now.IgnoredFolders())
 	var stranded bool
 	if err := database.SQL.GetContext(ctx, &stranded, `SELECT EXISTS (
 		SELECT 1 FROM virtual_fs_entries ve
@@ -242,11 +240,23 @@ func IgnoringStrandsDuplicates(ctx context.Context, database *db.DB, ignored []s
 		JOIN file_metadata fm ON fm.file_id = fr.id
 		JOIN file_metadata fm2 ON fm2.file_hash = fm.file_hash AND fm2.file_sha256 = fm.file_sha256 AND fm2.file_id != fr.id
 		JOIN file_registry fr2 ON fr2.id = fm2.file_id AND fr2.placed = 0
-		WHERE `+under+` AND NOT `+twinUnder+`
-		AND fr2.id NOT IN (SELECT file_id FROM virtual_fs_entries))`, append(args, twinArgs...)...); err != nil {
+		WHERE `+ignored+` AND NOT `+twinIgnored+`
+		AND fr2.id NOT IN (SELECT file_id FROM virtual_fs_entries))`, append(slices.Clone(args), twinArgs...)...); err != nil {
 		return false, fmt.Errorf("look for duplicates an ignore strands: %w", err)
 	}
-	return stranded, nil
+	if stranded {
+		return true, nil
+	}
+	var dirs []string
+	if err := database.SQL.SelectContext(ctx, &dirs, `
+		SELECT DISTINCT fr.file_dir FROM virtual_fs_entries ve
+		JOIN file_registry fr ON fr.id = ve.file_id AND fr.placed = 0
+		WHERE NOT `+ignored, args...); err != nil {
+		return false, fmt.Errorf("list the folders planned: %w", err)
+	}
+	return slices.ContainsFunc(dirs, func(dir string) bool {
+		return CopiedAsIsTo(planned.FolderRules, dir) != CopiedAsIsTo(now.FolderRules, dir)
+	}), nil
 }
 
 // placedPaths is every library-relative path a placed file holds; new names
@@ -364,10 +374,14 @@ func (v *VFS) forgetIgnored(ctx context.Context, tx *sqlx.Tx) error {
 
 // persist replaces the pending part of the plan in one synchronous
 // transaction and leaves decided rows (placed, or TRANSFER error) alone, except
-// a failed row whose file is no longer an elected master, and the files under
-// ignored folders, which it forgets.
+// a failed row whose file is no longer an elected master or that a folder rule
+// saved since moves, and the files under ignored folders, which it forgets.
 func (v *VFS) persist(ctx context.Context, masters []masterFile) (int, error) {
-	err := v.db.Writer.WriteSync(ctx, func(ctx context.Context, tx *sqlx.Tx) error {
+	oldRules, rulesWaited, err := config.PlanRules(ctx, v.db)
+	if err != nil {
+		return 0, err
+	}
+	err = v.db.Writer.WriteSync(ctx, func(ctx context.Context, tx *sqlx.Tx) error {
 		if err := v.forgetIgnored(ctx, tx); err != nil {
 			return err
 		}
@@ -377,7 +391,8 @@ func (v *VFS) persist(ctx context.Context, masters []masterFile) (int, error) {
 			}
 		}
 		// A placed file's row is kept unconditionally. A failed row stays only
-		// while its file is still the elected master of its hash.
+		// while its file is still the elected master of its hash and the folder
+		// rules send it where they did.
 		var failedIDs []int64
 		if err := tx.SelectContext(ctx, &failedIDs, `
 			SELECT file_id FROM virtual_fs_entries
@@ -385,13 +400,14 @@ func (v *VFS) persist(ctx context.Context, masters []masterFile) (int, error) {
 			AND file_id NOT IN (SELECT id FROM file_registry WHERE placed = 1)`); err != nil {
 			return fmt.Errorf("load failed vfs entries: %w", err)
 		}
-		elected := make(map[int64]bool, len(masters))
+		stays := make(map[int64]bool, len(masters))
 		for i := range masters {
-			elected[masters[i].FileID] = true
+			m := &masters[i]
+			stays[m.FileID] = !rulesWaited || CopiedAsIsTo(oldRules, m.FileDir) == strings.Join(m.sendTo, "/")
 		}
 		var stale []int64
 		for _, id := range failedIDs {
-			if !elected[id] {
+			if !stays[id] {
 				stale = append(stale, id)
 			}
 		}
