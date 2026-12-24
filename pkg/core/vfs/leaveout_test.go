@@ -128,6 +128,59 @@ func TestLeaveOutTakesEveryCopyAndCompanion(t *testing.T) {
 	}
 }
 
+// A photo in the library is told to be of the same capture by its name, time and
+// device, and keeps the capture's video and sidecar from going with a photo left
+// out; any other photo there doesn't.
+func TestLeaveOutLooksForTheCaptureInTheLibrary(t *testing.T) {
+	const otherDay = "2020:01:09 10:00:00"
+	for _, tc := range []struct {
+		name          string
+		copied        string // its name in the library
+		content       string
+		taken         string
+		device, video string // models of the copied photo and of the video
+		want          []string
+	}{
+		{"same capture", "IMG_1.JPG", "kept", shutter, "", "", []string{"sidecar", "video"}},
+		{"under a number of the copy's", "IMG_1_2.jpg", "kept", shutter, "", "", []string{"sidecar", "video"}},
+		{"with no time of its own", "IMG_1.JPG", "kept", "", "", "", []string{"sidecar", "video"}},
+		{"the photo left out itself, under another name", "beach.JPG", "edited", shutter, "", "", []string{"sidecar", "video"}},
+		{"a counter used again", "IMG_1.JPG", "kept", otherDay, "", "", nil},
+		{"the next shot", "IMG_2.JPG", "kept", shutter, "", "", nil},
+		{"another camera's", "IMG_1.JPG", "kept", shutter, "Pixel", "", []string{"video"}},
+		{"another camera's, the video not", "IMG_1.JPG", "kept", shutter, "Pixel", "iPhone", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			h := newHarness(t)
+			for _, s := range []source{
+				{"a/IMG_E1.JPG", "edited", shutter, ""},
+				{"a/IMG_1.MOV", "video", shutter, ""},
+				{"a/IMG_1.AAE", "sidecar", "", ""},
+				{"b/" + tc.copied, tc.content, tc.taken, ""},
+			} {
+				h.addSource(t, s)
+			}
+			for _, set := range [][2]string{{"IMG_E1.JPG", "iPhone"}, {"IMG_1.MOV", tc.video}, {tc.copied, tc.device}} {
+				if _, err := h.d.SQL.Exec(`UPDATE file_metadata SET exif_make = NULL, exif_model = NULLIF(?, '')
+					WHERE file_id = (SELECT id FROM file_registry WHERE file_name = ?)`, set[1], set[0]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := h.d.SQL.Exec(`UPDATE file_registry SET placed = 1, file_dir = '2024' WHERE file_name = ?`, tc.copied); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := LeaveOut(ctx, h.d, nil, []string{"edited"}, "why"); err != nil {
+				t.Fatal(err)
+			}
+			h.build(t, DefaultConfig(), nil)
+			if got := h.toCopy(t); !slices.Equal(got, tc.want) {
+				t.Errorf("a copy brings in %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // A sidecar whose content a photo that stays also has is planned beside that
 // photo, not on its own where the photo left out was.
 func TestLeaveOutPlansTheSidecarOfThePhotoThatStays(t *testing.T) {
@@ -172,6 +225,48 @@ func TestPutBackIsOneStepWithItsPlan(t *testing.T) {
 	}
 	if row, err := LeftOutRow(ctx, h.d); err != nil || row.FileCount != 1 {
 		t.Errorf("Left out row = %+v, %v; want the photo still in it", row, err)
+	}
+}
+
+// Folder rules and the companions they decide are saved together or not at all.
+func TestSaveFolderRulesIsOneStepWithTheCompanions(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	for _, s := range []source{{"a/IMG_1.JPG", "photo", shutter, ""}, {"a/IMG_1.MOV", "video", shutter, ""}, {"junk/holiday.MOV", "video", shutter, ""}} {
+		h.addSource(t, s)
+	}
+	if _, _, err := LeaveOut(ctx, h.d, nil, []string{"photo"}, "why"); err != nil {
+		t.Fatal(err)
+	}
+	before := config.DefaultSettings()
+	after := before
+	after.FolderRules = []config.FolderRule{{Source: "/src/junk"}}
+	saved := func() (rules, companions int) {
+		t.Helper()
+		if err := h.d.SQL.QueryRow(`SELECT (SELECT count(*) FROM library_settings), (SELECT count(*) FROM left_out_companions)`).Scan(&rules, &companions); err != nil {
+			t.Fatal(err)
+		}
+		return rules, companions
+	}
+	for _, table := range []string{"library_settings", "left_out_companions"} {
+		if _, err := h.d.SQL.Exec(`CREATE TRIGGER fail_save BEFORE INSERT ON ` + table + ` BEGIN SELECT RAISE(ABORT, 'disk gone'); END`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := SaveFolderRules(ctx, h.d, before, after, after.IgnoredFolders); err == nil {
+			t.Fatalf("saved without %s", table)
+		}
+		if rules, companions := saved(); rules != 0 || companions != 0 {
+			t.Errorf("%s failed, yet %d settings and %d companions are saved", table, rules, companions)
+		}
+		if _, err := h.d.SQL.Exec(`DROP TRIGGER fail_save`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if changed, err := SaveFolderRules(ctx, h.d, before, after, after.IgnoredFolders); err != nil || !changed {
+		t.Fatalf("SaveFolderRules = %v, %v; want the companions changed", changed, err)
+	}
+	if rules, companions := saved(); rules != 1 || companions != 1 {
+		t.Errorf("%d settings and %d companions are saved, want one of each", rules, companions)
 	}
 }
 

@@ -494,15 +494,16 @@ func TestAScanCountsWhatIsLeftOut(t *testing.T) {
 		t.Errorf("the scan says %q", said)
 	}
 
-	// the library holds the photo after all: its copy on the card is safe to lose
+	// the library holds the photo after all: its copy on the card is safe to
+	// lose, and its video is copied to it
 	if _, err := d.SQL.Exec(`INSERT INTO file_registry (id, file_dir, file_name, file_size, file_modified_at, file_extension, media_type, discovered_at, last_seen_at, placed)
 		VALUES (900, '2024', 'IMG_1.JPG', 6, 'm', '.JPG', 'IMAGE', 'd', 's', 1);
 		INSERT INTO file_metadata (file_id, file_hash, file_sha256) SELECT 900, fm.file_hash, fm.file_sha256
 		FROM file_metadata fm JOIN file_registry fr ON fr.id = fm.file_id WHERE fr.file_name = 'IMG_1.JPG' AND fr.placed = 0`); err != nil {
 		t.Fatal(err)
 	}
-	if res := scan(card); res.LeftOut != 1 || !strings.Contains(said, "1 left out · 1 skipped: already in the library") {
-		t.Errorf("with the photo in the library: %d left out, says %q; want its video alone left out", res.LeftOut, said)
+	if res := scan(card); res.LeftOut != 0 || res.Planned != 2 || !strings.Contains(said, "Sorted 2 files into folders · 1 skipped: already in the library") {
+		t.Errorf("with the photo in the library: %d left out, %d planned, says %q; want none and 2", res.LeftOut, res.Planned, said)
 	}
 }
 

@@ -125,7 +125,7 @@ type addResult struct {
 	// Sidecars is the edit files (.AAE) not yet copied anywhere in the library, travelling with a photo; Planned counts them too.
 	Sidecars   int `json:"sidecars"`
 	Unreadable int `json:"unreadable"`
-	// LeftOut is how many of the files found are left out of the library, in none of the counts above but Found.
+	// LeftOut is how many of the files found are left out of the library; Planned and Sidecars don't count them.
 	LeftOut int `json:"leftOut"`
 	// Unopened is how many folders and files the walk could not look into.
 	Unopened int `json:"unopened"`

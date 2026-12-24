@@ -96,7 +96,7 @@ func (s Settings) Equal(o Settings) bool {
 }
 
 // SamePlan reports whether s and o differ at most in their folder rules, which
-// the next scan sorts by: saving them changes no plan (SaveFolderRules).
+// the next scan sorts by: saving them changes no plan (vfs.SaveFolderRules).
 func (s Settings) SamePlan(o Settings) bool {
 	s.FolderRules, o.FolderRules = nil, nil
 	return s.Equal(o)
@@ -407,10 +407,11 @@ func SettingsSaved(ctx context.Context, database *db.DB) (bool, error) {
 	return saved, nil
 }
 
-// SaveFolderRules writes s, which differs from before, the library's settings
+// WriteFolderRules writes s, which differs from before, the library's settings
 // now, in its folder rules alone, and keeps the rules the plan was built from
-// (PlanRules) until a plan is built from s.
-func SaveFolderRules(ctx context.Context, database *db.DB, before, s Settings) error {
+// (PlanRules) until a plan is built from s. vfs.SaveFolderRules calls it, in one
+// transaction with what else the rules decide.
+func WriteFolderRules(ctx context.Context, tx *sqlx.Tx, before, s Settings) error {
 	planned, err := json.Marshal(before.FolderRules, json.Deterministic(true))
 	if err != nil {
 		return fmt.Errorf("save folder rules: %w", err)
@@ -419,15 +420,13 @@ func SaveFolderRules(ctx context.Context, database *db.DB, before, s Settings) e
 	if err != nil {
 		return fmt.Errorf("save folder rules: %w", err)
 	}
-	return database.Writer.WriteSync(ctx, func(ctx context.Context, tx *sqlx.Tx) error {
-		// the first save since the plan names its rules; later ones keep them
-		if _, err := tx.ExecContext(ctx, `INSERT INTO library_settings (id, settings, plan_rules) VALUES (1, ?, ?)
-			ON CONFLICT(id) DO UPDATE SET settings = excluded.settings, plan_rules = COALESCE(plan_rules, excluded.plan_rules)`,
-			string(encoded), string(planned)); err != nil {
-			return fmt.Errorf("save folder rules: %w", err)
-		}
-		return nil
-	})
+	// the first save since the plan names its rules; later ones keep them
+	if _, err := tx.ExecContext(ctx, `INSERT INTO library_settings (id, settings, plan_rules) VALUES (1, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET settings = excluded.settings, plan_rules = COALESCE(plan_rules, excluded.plan_rules)`,
+		string(encoded), string(planned)); err != nil {
+		return fmt.Errorf("save folder rules: %w", err)
+	}
+	return nil
 }
 
 // PlanRules is the folder rules the plan was built from when rules saved since

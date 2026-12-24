@@ -355,16 +355,12 @@ func (s *Session) UpdateSettings(ctx context.Context, dir string, edit func(*con
 	cfg := s.Configuration()
 	cfg.Settings = settings
 	if settings.SamePlan(before) {
-		// first: a failure here then changes no rule
-		changed, err := vfs.RecheckCompanions(ctx, s.DB(), func() []string { return s.ignored(ctx, settings) })
+		changed, err := vfs.SaveFolderRules(ctx, s.DB(), before, settings, func() []string { return s.ignored(ctx, settings) })
 		if err != nil {
 			return err
 		}
 		if changed {
 			s.Work.plan.Add(1)
-		}
-		if err := config.SaveFolderRules(ctx, s.DB(), before, cfg.Settings); err != nil {
-			return err
 		}
 	} else {
 		// no edit lands from here on: a review refuses them during a rewrite

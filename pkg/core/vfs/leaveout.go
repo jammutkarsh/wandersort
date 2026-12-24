@@ -17,7 +17,9 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	"github.com/jammutkarsh/wandersort/pkg/classifier"
+	"github.com/jammutkarsh/wandersort/pkg/config"
 	"github.com/jammutkarsh/wandersort/pkg/db"
+	"github.com/jammutkarsh/wandersort/pkg/path"
 )
 
 // LevelLeftOut is the level of the review's one Left out row, LeftOutID its id.
@@ -125,22 +127,26 @@ func dropLeftOut(ctx context.Context, tx *sqlx.Tx, contents []string) error {
 	return nil
 }
 
-// RecheckCompanions works out again which companions go with the photos left
-// out, for folder rules that changed since: a companion stays for a file of the
-// same content elsewhere only while that file's folder isn't ignored. ignored is
-// asked for only when something is left out.
-func RecheckCompanions(ctx context.Context, database *db.DB, ignored func() []string) (changed bool, err error) {
+// SaveFolderRules writes settings, which differ from before in their folder
+// rules alone, and works out again which companions go with the photos left out:
+// one stays for a file of the same content elsewhere only while that file's
+// folder isn't ignored. changed is whether any did. ignored is asked for only
+// when something is left out.
+func SaveFolderRules(ctx context.Context, database *db.DB, before, settings config.Settings, ignored func() []string) (changed bool, err error) {
 	var any bool
 	if err := database.SQL.GetContext(ctx, &any, `SELECT EXISTS (SELECT 1 FROM left_out)`); err != nil {
 		return false, fmt.Errorf("read what is left out: %w", err)
 	}
-	if !any {
-		return false, nil
+	var folders []string
+	if any {
+		folders = ignored()
 	}
-	folders := ignored()
 	err = database.Writer.WriteSync(ctx, func(ctx context.Context, tx *sqlx.Tx) error {
-		var before []int64
-		if err := tx.SelectContext(ctx, &before, `SELECT file_id FROM left_out_companions ORDER BY file_id`); err != nil {
+		if err := config.WriteFolderRules(ctx, tx, before, settings); err != nil || !any {
+			return err
+		}
+		var was []int64
+		if err := tx.SelectContext(ctx, &was, `SELECT file_id FROM left_out_companions ORDER BY file_id`); err != nil {
 			return fmt.Errorf("read the companions left out: %w", err)
 		}
 		left, err := workOutLeftOut(ctx, tx, folders, nil)
@@ -148,7 +154,7 @@ func RecheckCompanions(ctx context.Context, database *db.DB, ignored func() []st
 			return err
 		}
 		slices.Sort(left.companions)
-		if changed = !slices.Equal(before, left.companions); !changed {
+		if changed = !slices.Equal(was, left.companions); !changed {
 			return nil
 		}
 		return writeCompanions(ctx, tx, left.companions)
@@ -183,9 +189,9 @@ type leftOut struct {
 }
 
 // workOutLeftOut is what left_out, less the contents being put back, keeps out.
-// A companion stays while another photo of its capture does, or while a file of
-// the same content stands on its own outside the ignored folders: a content is
-// out everywhere or nowhere.
+// A companion stays while another photo of its capture does or is in the library,
+// or while a file of the same content stands on its own outside the ignored
+// folders: a content is out everywhere or nowhere.
 func workOutLeftOut(ctx context.Context, q sqlx.QueryerContext, ignored, puttingBack []string) (left leftOut, err error) {
 	var contents []string
 	if err := sqlx.SelectContext(ctx, q, &contents, `SELECT file_hash FROM left_out`); err != nil {
@@ -220,18 +226,27 @@ func workOutLeftOut(ctx context.Context, q sqlx.QueryerContext, ignored, putting
 	isPhoto := func(m *masterFile) bool {
 		return m.MediaType != classifier.MediaTypeVideo && m.MediaType != classifier.MediaTypeSidecar
 	}
-	photoOut, photoStays := map[capture]bool{}, map[capture]bool{}
+	photoOut, photoStays := map[capture][]*masterFile{}, map[capture]bool{}
 	for i := range files {
 		if m := &files[i]; m.pairKey != "" && isPhoto(m) {
 			if listed[m.FileHash] {
-				photoOut[captureOf(m)] = true
+				photoOut[captureOf(m)] = append(photoOut[captureOf(m)], m)
 			} else {
 				photoStays[captureOf(m)] = true
 			}
 		}
 	}
+	copied, err := loadCopiedPhotos(ctx, q)
+	if err != nil {
+		return left, err
+	}
+	// one the library holds stays, on the list or not
+	for c, photos := range photoOut {
+		photoStays[c] = photoStays[c] || slices.ContainsFunc(photos, copied.hold)
+	}
 	follows := func(m *masterFile) bool {
-		return !isPhoto(m) && photoOut[captureOf(m)] && !photoStays[captureOf(m)]
+		return !isPhoto(m) && len(photoOut[captureOf(m)]) > 0 && !photoStays[captureOf(m)] &&
+			!(m.MediaType == classifier.MediaTypeVideo && copied.hold(m))
 	}
 	isIgnored := func(m *masterFile) bool {
 		return slices.ContainsFunc(ignored, func(folder string) bool {
@@ -269,6 +284,57 @@ func groupCaptures(ctx context.Context, files []masterFile) {
 	}
 	captureDirs(files, nil, Config{})
 	pairLiveVideos(files)
+}
+
+// copiedPhotos is the photos in the library, to tell which of them a file not
+// copied yet was taken with. A copy forgets the folder a photo came from and
+// keeps its name, but for a _N, and its metadata.
+type copiedPhotos struct {
+	contents map[string]bool
+	byStem   map[string][]*masterFile
+}
+
+func loadCopiedPhotos(ctx context.Context, q sqlx.QueryerContext) (copiedPhotos, error) {
+	var files []masterFile
+	if err := sqlx.SelectContext(ctx, q, &files, masterColumns+` WHERE fr.placed = 1 AND fr.media_type NOT IN (?, ?)`,
+		classifier.MediaTypeVideo, classifier.MediaTypeSidecar); err != nil {
+		return copiedPhotos{}, fmt.Errorf("read the photos in the library: %w", err)
+	}
+	deriveAll(ctx, files, Config{})
+	c := copiedPhotos{contents: map[string]bool{}, byStem: map[string][]*masterFile{}}
+	for i := range files {
+		m := &files[i]
+		m.device = caseName(m.device)
+		c.contents[m.contentID()] = true
+		// any _N may be the copy's or the camera's: take the name with and without
+		stem := copiedStem(m.FileName)
+		for {
+			c.byStem[stem] = append(c.byStem[stem], m)
+			cut := strings.LastIndexByte(stem, '_')
+			if cut < 0 || strings.Trim(stem[cut+1:], "0123456789") != "" {
+				break
+			}
+			stem = stem[:cut]
+		}
+	}
+	return c, nil
+}
+
+// copiedStem is captureStem of name as a copy spells it.
+func copiedStem(name string) string {
+	return nameKey(captureStem(path.SanitizeFileName(name)))
+}
+
+// hold reports whether the library holds m itself or a photo of m's capture, by
+// what captureDirs asks of one: name, and time and device where both are known.
+// Taking one too many only copies a companion that could have stayed behind.
+func (c copiedPhotos) hold(m *masterFile) bool {
+	return c.contents[m.contentID()] || slices.ContainsFunc(c.byStem[copiedStem(m.FileName)], func(p *masterFile) bool {
+		if m.device != "" && p.device != "" && m.device != p.device {
+			return false
+		}
+		return !m.hasExifTime() || !p.hasExifTime() || m.takenAt.Sub(p.takenAt).Abs() <= captureAgreementWindow
+	})
 }
 
 // waitingLeftOut is the SQL condition for a file fr, its metadata fm, left out

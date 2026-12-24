@@ -409,7 +409,9 @@ func run(ctx context.Context, database *db.DB, log logger.Logger, outputDir stri
 
 // cleanupPlacedDuplicates hard-deletes every registry row whose hashes match a
 // placed file (election losers, re-scanned copies). Reads placed fresh each
-// run, so a stopped run is picked up next time.
+// run, so a stopped run is picked up next time. One beside a video or sidecar
+// still to copy stays until that is in: it may be the only record of whose the
+// video is, its photo copied from another folder under another name.
 func cleanupPlacedDuplicates(ctx context.Context, database *db.DB, outputDir string) error {
 	// every metadata row sharing a placed file's hashes, read up front as a fixed
 	// id list, with the placed file's path to check first
@@ -426,7 +428,11 @@ func cleanupPlacedDuplicates(ctx context.Context, database *db.DB, outputDir str
 		JOIN file_registry fr ON fr.id = fm.file_id
 		JOIN file_metadata fm2 ON fm2.file_hash = fm.file_hash AND fm2.file_sha256 = fm.file_sha256
 		JOIN file_registry fr2 ON fr2.id = fm2.file_id AND fr2.placed = 1
-		WHERE fr.placed = 0`); err != nil {
+		WHERE fr.placed = 0 AND (fr.file_dir, fr.volume_uuid) NOT IN (
+			SELECT w.file_dir, w.volume_uuid FROM file_registry w JOIN file_metadata wm ON wm.file_id = w.id
+			WHERE w.placed = 0 AND w.media_type IN (?, ?) AND (wm.file_hash, wm.file_sha256) NOT IN (
+				SELECT m.file_hash, m.file_sha256 FROM file_metadata m JOIN file_registry p ON p.id = m.file_id AND p.placed = 1))`,
+		classifier.MediaTypeVideo, classifier.MediaTypeSidecar); err != nil {
 		return fmt.Errorf("find placed duplicates: %w", err)
 	}
 

@@ -479,3 +479,119 @@ func TestFolderRulesDecideTheVideoOfAPhotoLeftOut(t *testing.T) {
 		}
 	}
 }
+
+// The video or sidecar of a photo the library already holds is copied, though
+// another photo of the capture is left out: a copy that stopped or failed
+// between the two leaves it for the next, whatever is saved or scanned meanwhile.
+func TestTheVideoOfACopiedPhotoStillFollowsIt(t *testing.T) {
+	ctx := context.Background()
+	live := []string{"trip/IMG_1.jpg", "trip/IMG_E1.jpg", "trip/IMG_1.mov"}
+	raw := []string{"trip/IMG_1.dng", "trip/IMG_1.jpg", "trip/IMG_1.aae"}
+	leaveOut := func(names ...string) func(*testing.T, *Session, string) {
+		return func(t *testing.T, s *Session, _ string) {
+			t.Helper()
+			for _, name := range names {
+				if _, _, err := s.LeaveOut(ctx, s.OutputDir(), []string{contentOf(t, s, name)}, "why"); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	saveRule := func(t *testing.T, s *Session, base string) { setIgnored(t, s, filepath.Join(base, "zoo"), true) }
+	saveLayout := func(t *testing.T, s *Session, _ string) {
+		t.Helper()
+		byDevice := func(st *config.Settings) error { st.Rules = []string{vfs.RuleDevice}; return nil }
+		if err := s.UpdateSettings(ctx, s.OutputDir(), byDevice, noPlaces, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scanOther := func(t *testing.T, s *Session, _ string) {
+		t.Helper()
+		other := t.TempDir()
+		writeSources(t, other, time.Date(2023, 1, 5, 12, 0, 0, 0, time.UTC), "new.jpg")
+		exiftool := installtest.Exiftool(t)
+		if _, err := s.Scan(ctx, []string{other}, false, workflow.Deps{
+			Exiftool: func(context.Context) (string, error) { return exiftool, nil }, Location: noPlaces,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		files []string // the photo kept, the one left out, and the companion of both
+		fails bool     // the companion fails to copy; else the copy stops before it
+		after bool     // the photo is left out only once the copy ended
+		then  func(t *testing.T, s *Session, base string)
+	}{
+		{"stopped, an unrelated photo left out", live, false, false, leaveOut("hut.jpg")},
+		{"stopped, a folder rule saved", live, false, false, saveRule},
+		{"stopped, the layout saved", live, false, false, saveLayout},
+		{"stopped, another folder scanned", live, false, false, scanOther},
+		{"stopped, the photo left out after", live, false, true, leaveOut("IMG_E1.jpg")},
+		{"stopped, the copied photo left out too", live, false, false, leaveOut("IMG_1.jpg")},
+		{"failed, an unrelated photo left out", live, true, false, leaveOut("hut.jpg")},
+		{"failed, a folder rule saved", live, true, false, saveRule},
+		{"failed, the layout saved", live, true, false, saveLayout},
+		{"a raw photo's sidecar, an unrelated photo left out", raw, true, false, leaveOut("hut.jpg")},
+		{"a raw photo's sidecar, the layout saved", raw, true, false, saveLayout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base, err := path.New().RealPath(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, scan := scanned(t, base, append([]string{"zoo/hut.jpg"}, tc.files...)...)
+			if _, err := s.DB().SQL.Exec(`UPDATE file_metadata SET exif_date_time_original = '2024:06:03 12:00:00'
+				WHERE file_id IN (SELECT id FROM file_registry WHERE media_type != 'SIDECAR')`); err != nil {
+				t.Fatal(err)
+			}
+			scan() // plans by those times
+			kept, out, companion := filepath.Base(tc.files[0]), filepath.Base(tc.files[1]), filepath.Base(tc.files[2])
+			if !tc.after {
+				leaveOut(out)(t, s, base)
+			}
+
+			copyCtx, stop := context.WithCancel(ctx)
+			defer stop()
+			source := filepath.Join(base, filepath.FromSlash(tc.files[2]))
+			var o execute.Options
+			if tc.fails {
+				if err := os.WriteFile(source, []byte("unreadable"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				o.OnProgress = func(target string, _ int64, _, _ int) {
+					if filepath.Base(target) == kept {
+						stop()
+					}
+				}
+			}
+			_, _ = s.Copy(copyCtx, o) // how it ended shows in what it copied
+			if got := copiedNames(t, s); !slices.Contains(got, kept) || slices.Contains(got, companion) {
+				t.Fatalf("the first copy brought in %v, want %s without %s", got, kept, companion)
+			}
+			writeSources(t, base, time.Date(2024, 6, 3, 12, 0, 0, 0, time.UTC), tc.files[2])
+
+			tc.then(t, s, base)
+			if _, err := s.Copy(ctx, execute.Options{}); err != nil {
+				t.Fatal(err)
+			}
+			got := copiedNames(t, s)
+			if !slices.Contains(got, companion) {
+				t.Errorf("the library holds %v, want %s beside %s", got, companion, kept)
+			}
+			if !tc.after && slices.Contains(got, out) {
+				t.Errorf("the library holds %v, but %s is left out", got, out)
+			}
+		})
+	}
+}
+
+// copiedNames is the name of every file the library records as copied.
+func copiedNames(t *testing.T, s *Session) (names []string) {
+	t.Helper()
+	if err := s.DB().SQL.Select(&names, `SELECT file_name FROM file_registry WHERE placed = 1 ORDER BY file_name`); err != nil {
+		t.Fatal(err)
+	}
+	return names
+}
