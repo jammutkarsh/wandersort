@@ -74,7 +74,7 @@ func (s *Session) Copy(ctx context.Context, o execute.Options) (CopyResult, erro
 		return CopyResult{}, err
 	}
 	d, outputDir := s.DB(), s.OutputDir()
-	if err := checkRulesWait(ctx, d); err != nil {
+	if err := checkRulesWait(ctx, d, config.DiskSpelling); err != nil {
 		return CopyResult{}, err
 	}
 	applied := o.OnApplied
@@ -106,9 +106,10 @@ func (s *Session) Copy(ctx context.Context, o execute.Options) (CopyResult, erro
 	return res, nil
 }
 
-// checkRulesWait is ErrRulesWait when a copy now would go against the folder rules.
-func checkRulesWait(ctx context.Context, d *db.DB) error {
-	waits, err := rulesWait(ctx, d, config.DiskSpelling)
+// checkRulesWait is ErrRulesWait when a copy now would go against the folder
+// rules, their folders spelled as spell says.
+func checkRulesWait(ctx context.Context, d *db.DB, spell config.Spell) error {
+	waits, err := rulesWait(ctx, d, spell)
 	if err == nil && waits {
 		err = ErrRulesWait
 	}
@@ -225,7 +226,7 @@ func (s *Session) CopyPlan(ctx context.Context) (CopyPlan, error) {
 		return CopyPlan{}, err
 	}
 	d, outputDir := s.DB(), s.OutputDir()
-	if err := checkRulesWait(ctx, d); err != nil {
+	if err := checkRulesWait(ctx, d, unlooked); err != nil {
 		return CopyPlan{}, err
 	}
 	var p CopyPlan

@@ -19,10 +19,11 @@ import (
 )
 
 // StartScanMsg asks the shell to scan Paths. Force re-reads every file
-// already added.
+// already added; OverEdits is the answer that Organise's edits may go.
 type StartScanMsg struct {
-	Paths []string
-	Force bool
+	Paths     []string
+	Force     bool
+	OverEdits bool
 }
 
 // DiscardPlanMsg asks the shell to take every file not yet copied off the list, so the
@@ -899,7 +900,7 @@ func (m HomeModel) inputView() string {
 // libraryLines is where the library's files stand: planned (and edited in
 // Organise) but not copied, and copied in. Empty for an empty library.
 func (m HomeModel) libraryLines() []string {
-	if m.lib.Planned == 0 && m.lib.Placed == 0 {
+	if m.lib.Planned == 0 && m.lib.Placed == 0 && !m.lib.RulesWait {
 		return nil
 	}
 	planned := "nothing"
@@ -911,9 +912,9 @@ func (m HomeModel) libraryLines() []string {
 		if m.lib.Edits > 0 {
 			planned += ", " + human.Plural(m.lib.Edits, "edit", "edits") + " from Organise"
 		}
-		if m.lib.RulesWait {
-			planned += ", once a scan sorts them by the folder rules you changed"
-		}
+	}
+	if m.lib.RulesWait {
+		planned += " (scan first: folder rules changed)"
 	}
 	return []string{
 		DimText.Render("To copy          ") + Text.Render(planned),

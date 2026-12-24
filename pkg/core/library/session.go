@@ -98,7 +98,8 @@ func (s *Session) DB() *db.DB {
 	return s.db
 }
 
-// Settings is the open library's settings: what its plan was built from.
+// Settings is the open library's settings; its plan was built from them,
+// folder rules saved since aside (ErrRulesWait).
 func (s *Session) Settings() config.Settings {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -273,12 +274,12 @@ func (e *BusyError) Unwrap() error { return ErrBusy }
 // ErrSettingsChanged) rather than undo a change made since, such as a folder
 // rule. A change rebuilds the plan from them and writes both in one
 // transaction, so the library never holds settings its plan was not built
-// from, folder rules aside: a save that fails or is cancelled leaves the library and Settings as
-// they were. A change to folder rules alone waits for the next scan, which
-// sorts by it: it is written without re-planning, the review's edits stay, and
-// a copy that would go against the rules is refused (ErrRulesWait). It
-// waits for work running on the library, may take minutes on a large one,
-// and meanwhile refuses other saves and switches (ErrReplanning). A scan or
+// from, folder rules aside: a save that fails or is cancelled leaves the
+// library and Settings as they were. A change to folder rules alone waits for
+// the next scan, which sorts by it: it is written without re-planning, the
+// review's edits stay, and a copy that would go against the rules is refused
+// (ErrRulesWait). It waits for work running on the library, may take minutes
+// on a large one, and meanwhile refuses other saves and switches (ErrReplanning). A scan or
 // copy running refuses it (ErrBusy). places opens the location database the
 // plan names places from; it is waited for before the library is held, so a
 // download never keeps other work off the library. A save that would discard
@@ -382,9 +383,12 @@ func (s *Session) UpdateSettings(ctx context.Context, dir string, edit func(*con
 // the plan was made: a scan, of no folder at all too, sorts by them.
 var ErrRulesWait = errors.New("folder rules changed since the last scan; scan again before copying")
 
+// unlooked is a config.Spell that looks at no disk, so a UI goroutine may use
+// it: a rule takes its folder's every spelling recorded, letter case aside.
+func unlooked(string) (string, error) { return "", config.ErrNoAnswer }
+
 // rulesWait reports whether folder rules saved since the plan was made change
-// what a copy does (vfs.RulesWait). With spell it matches folders as the disk
-// spells them now: call it off a UI goroutine; nil matches them as stored.
+// what a copy does (vfs.RulesWait), their folders spelled as spell says.
 func rulesWait(ctx context.Context, d *db.DB, spell config.Spell) (bool, error) {
 	rules, waiting, err := config.PlanRules(ctx, d)
 	if err != nil || !waiting {
@@ -396,10 +400,7 @@ func rulesWait(ctx context.Context, d *db.DB, spell config.Spell) (bool, error) 
 	}
 	planned := now
 	planned.FolderRules = rules
-	if spell != nil {
-		planned, now = planned.Resolved(ctx, d, spell), now.Resolved(ctx, d, spell)
-	}
-	return vfs.RulesWait(ctx, d, planned, now)
+	return vfs.RulesWait(ctx, d, planned.Resolved(ctx, d, spell), now.Resolved(ctx, d, spell))
 }
 
 // SettingsPreview is what saving a settings change would do to the plan.
@@ -727,7 +728,7 @@ func (s *Session) State(ctx context.Context) State {
 	if st.Placed, err = d.PlacedCount(ctx); err != nil {
 		s.log.Warn("could not count the placed files", "error", err)
 	}
-	if st.RulesWait, err = rulesWait(ctx, d, nil); err != nil {
+	if st.RulesWait, err = rulesWait(ctx, d, unlooked); err != nil {
 		s.log.Warn("could not check the folder rules against the plan", "error", err)
 	}
 	return st

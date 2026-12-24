@@ -16,6 +16,7 @@ import (
 	"github.com/jammutkarsh/wandersort/pkg/config"
 	"github.com/jammutkarsh/wandersort/pkg/core/library"
 	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
+	"github.com/jammutkarsh/wandersort/pkg/db/dbtest"
 	"github.com/jammutkarsh/wandersort/pkg/install/installtest"
 	"github.com/jammutkarsh/wandersort/pkg/location"
 	"github.com/jammutkarsh/wandersort/pkg/path"
@@ -187,6 +188,46 @@ func TestAddTabSavesRulesOverEditsUnasked(t *testing.T) {
 	v := strings.Join(strings.Fields(addTab(m)), " ")
 	if err != nil || !slices.Equal(m.a.Settings().FolderRules, want) || edits != 1 || strings.Contains(v, "start over") || !strings.Contains(v, "2023 would sit among the year folders") {
 		t.Fatalf("rules %+v, %d edits (%v); want %+v saved, the edit kept and why 2023 wasn't saved:\n%s", m.a.Settings().FolderRules, edits, err, want, v)
+	}
+}
+
+// A rule that waits takes Copy off the tabs, a copy screen built before it too,
+// and the scan that sorts by it asks before it drops the Organise edits.
+func TestScanForWaitingRulesAsksOverEdits(t *testing.T) {
+	m := savingShell(t)
+	walls, source := folder(t, "walls")
+	dbtest.SeedFile(t, m.a.DB(), 1, source, "sea.jpg", 5)
+	dbtest.SeedHash(t, m.a.DB(), 1, "sea")
+	dbtest.SeedEntry(t, m.a.DB(), 1, source+"/sea.jpg", "2024/sea.jpg")
+	m.refresh()
+	copyMarked := func() bool { return strings.Contains(ansi.Strip(m.tabParts()[tabCopy]), "●") }
+	if !copyMarked() {
+		t.Fatal("Copy isn't marked with a file to copy")
+	}
+	m.screens[tabCopy] = &probe{name: "copy"}
+	m = settle(t, m, func() tea.Msg { return tui.FolderRuleMsg{Dirs: []string{walls}, Mode: tui.ModeCopyAsIs} })
+	if m.screens[tabCopy] != nil || copyMarked() {
+		t.Errorf("Copy screen kept %v, marked %v; want it gone until a scan", m.screens[tabCopy] != nil, copyMarked())
+	}
+
+	next, cmd := m.Update(tui.StartScanMsg{})
+	m = next.(shellModel)
+	if v := addTab(m); cmd != nil || !strings.Contains(v, "Start your Organise edits over?") {
+		t.Fatalf("the scan started unasked:\n%s", v)
+	}
+	no, _ := m.Update(tui.KeyMsgFor("esc"))
+	if v := addTab(no.(shellModel)); strings.Contains(v, "Start your Organise edits over?") {
+		t.Errorf("answered no, still asked:\n%s", v)
+	}
+	m, cmd = answerYes(m)
+	if cmd == nil {
+		t.Fatal("answered yes, nothing happened")
+	}
+	if _, cmd = m.Update(cmd()); cmd == nil {
+		t.Fatal("answered yes, no scan")
+	}
+	if ready, ok := cmd().(scanReadyMsg); !ok || ready.err != nil {
+		t.Errorf("answered yes = %#v, want the scan ready", ready)
 	}
 }
 

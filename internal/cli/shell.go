@@ -331,6 +331,12 @@ func (m shellModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, msgCmd(scanReadyMsg{err: err})
 		}
+		if m.lib.RulesWait && m.lib.Edits > 0 && !msg.OverEdits {
+			// the rule was saved unasked, its edits kept: this is what drops them
+			msg.OverEdits = true
+			m.tab = tabScan // asked where its folders are
+			return m, m.forward(tabScan, startOver(msg))
+		}
 		// opened here, before the scan screen: opening is quick (the lock never
 		// waits), and after the check, so a refused scan makes no library
 		if err := m.a.Open(m.ctx); err != nil {
@@ -469,6 +475,9 @@ func (m shellModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.a.settingsToSave, m.a.saveEdit = nil, nil // landed or not, the library's own settings are the ones to show
 		rules := m.refresh()                        // the plan was just rewritten
 		if msg.err == nil {
+			if m.lib.RulesWait && !m.copyRunning() {
+				m.screens[tabCopy] = nil // its numbers are of a copy refused now
+			}
 			return m, rules
 		}
 		if errors.Is(msg.err, library.ErrDiscardsEdits) {
@@ -743,12 +752,17 @@ func (m *shellModel) askOverEdits(s settingsSave) tea.Cmd {
 	m.tab = s.tab
 	return tea.Batch(open,
 		m.forward(tabScan, tui.HomeNoteMsg{}), // its receipt: nothing was saved
-		m.forward(s.tab, tui.AskMsg{Ask: tui.Ask{
-			Title:  "Start your Organise edits over?",
-			Detail: "This sorts the files not copied yet again, so the edits made in Organise are lost.",
-			Action: "go ahead",
-			Msg:    s,
-		}}))
+		m.forward(s.tab, startOver(s)))
+}
+
+// startOver asks before yes drops the Organise edits.
+func startOver(yes tea.Msg) tui.AskMsg {
+	return tui.AskMsg{Ask: tui.Ask{
+		Title:  "Start your Organise edits over?",
+		Detail: "This sorts the files not copied yet again, so the edits made in Organise are lost.",
+		Action: "go ahead",
+		Msg:    yes,
+	}}
 }
 
 // saveFolderRule works out the folder rules the Add tab asked for off the UI
@@ -1184,7 +1198,7 @@ func (m shellModel) tabParts() []string {
 			parts = append(parts, tui.Text.Render(" "+name+" ")+tui.Title.Render("●"))
 		case i == tabReview:
 			parts = append(parts, tui.FaintTxt.Render(" "+name+" "))
-		case i == tabCopy && (m.copyRunning() || m.lib.Planned > 0):
+		case i == tabCopy && (m.copyRunning() || m.now().CanCopy()):
 			parts = append(parts, tui.Text.Render(" "+name+" ")+tui.Title.Render("●"))
 		case i == tabCopy:
 			parts = append(parts, tui.FaintTxt.Render(" "+name+" "))

@@ -558,9 +558,12 @@ func TestHomeWalkKeepsItsPlaceWhenTheListShrinks(t *testing.T) {
 func TestHomeScansForWaitingRules(t *testing.T) {
 	m := NewHomeModel(HomeConfig{})
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-	next, _ = next.Update(HomeLibraryMsg{Planned: 3, RulesWait: true})
-	if v := ansi.Strip(next.View()); !strings.Contains(v, "once a scan sorts them by the folder rules you changed") {
-		t.Errorf("nothing says a scan is needed:\n%s", v)
+	// the only file planned may be the one an ignore leaves out
+	for planned, want := range map[int]string{3: "3 files (scan first", 0: "nothing (scan first"} {
+		next, _ = next.Update(HomeLibraryMsg{Planned: planned, RulesWait: true})
+		if v := ansi.Strip(next.View()); !strings.Contains(v, want) {
+			t.Errorf("%d planned: nothing says a scan is needed:\n%s", planned, v)
+		}
 	}
 	_, cmd := next.Update(KeyMsgFor("enter"))
 	if cmd == nil {

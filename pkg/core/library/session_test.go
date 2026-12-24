@@ -437,6 +437,13 @@ func TestFolderRulesWaitForAScan(t *testing.T) {
 	planned(2, junk, "IMG_1.jpg")
 	seed(3, walls, "sea.jpg", "sea")
 	planned(3, walls, "sea.jpg")
+	// the last copy could not bring these in: one the rules move, one they don't
+	seed(4, walls, "sky.jpg", "sky")
+	planned(4, walls, "sky.jpg")
+	dbtest.SeedTransferError(t, s.DB(), 4, "drive gone")
+	seed(5, dir("plain"), "hill.jpg", "hill")
+	planned(5, dir("plain"), "hill.jpg")
+	dbtest.SeedTransferError(t, s.DB(), 5, "drive gone")
 	draft := filepath.Join(s.OutputDir(), vfs.DraftFileName)
 	if err := os.WriteFile(draft, []byte(`{"seq":1,"op":"drop"}`+"\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -485,12 +492,39 @@ func TestFolderRulesWaitForAScan(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	var target string
-	if err := s.DB().SQL.GetContext(ctx, &target, `SELECT target_path FROM virtual_fs_entries WHERE file_id = 3`); err != nil {
+	if st := s.State(ctx); st.RulesWait || !st.CanCopy() {
+		t.Errorf("after the scan: waits %v, can copy %v; want a copy possible", st.RulesWait, st.CanCopy())
+	}
+	for id, want := range map[int64]string{3: "card/walls/sea.jpg", 4: "card/walls/sky.jpg", 5: "2024/hill.jpg"} {
+		var target string
+		if err := s.DB().SQL.GetContext(ctx, &target, `SELECT target_path FROM virtual_fs_entries WHERE file_id = ?`, id); err != nil || target != want {
+			t.Errorf("after the scan file %d goes to %q (%v), want %q", id, target, err, want)
+		}
+	}
+}
+
+// A rule saved for a folder renamed in letter case since the scan waits in the
+// state too, not only once a copy is refused.
+func TestStateSeesARenamedFoldersRuleWait(t *testing.T) {
+	ctx := context.Background()
+	s := testSession(t)
+	if err := s.Open(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if st := s.State(ctx); st.RulesWait || !st.CanCopy() || target != "card/walls/sea.jpg" {
-		t.Errorf("after the scan: waits %v, can copy %v, sea.jpg goes to %q; want it sorted by the rule", st.RulesWait, st.CanCopy(), target)
+	base := t.TempDir()
+	was := path.ToSourcePath(filepath.Join(base, "Walls"))
+	dbtest.SeedFile(t, s.DB(), 1, was, "sea.jpg", 5)
+	dbtest.SeedHash(t, s.DB(), 1, "sea")
+	dbtest.SeedEntry(t, s.DB(), 1, was+"/sea.jpg", "2024/sea.jpg")
+	if err := s.UpdateSettings(ctx, s.OutputDir(), func(st *config.Settings) error {
+		st.FolderRules = []config.FolderRule{{Source: path.ToSourcePath(filepath.Join(base, "walls")), SendTo: "walls"}}
+		return nil
+	}, noPlaces, false); err != nil {
+		t.Fatal(err)
+	}
+	_, planErr := s.CopyPlan(ctx)
+	if st := s.State(ctx); !st.RulesWait || st.CanCopy() || !errors.Is(planErr, ErrRulesWait) {
+		t.Errorf("waits %v, can copy %v, CopyPlan %v; want a scan asked for", st.RulesWait, st.CanCopy(), planErr)
 	}
 }
 
