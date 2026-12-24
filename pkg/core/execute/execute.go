@@ -44,7 +44,7 @@ type Options struct {
 	// freeSpace reports the output volume's free and total bytes; nil means
 	// volume.Space. Tests set it to run out of room.
 	freeSpace func(path string) (free, total uint64, err error)
-	// volumeOf names the drive a path is on; nil means volume.ForPath. Tests
+	// volumeOf names the drive a path is on; nil means volume.Proven. Tests
 	// set it to unplug one.
 	volumeOf func(path string) string
 	// DryRun touches nothing and reports the paths a real run would use, review
@@ -336,7 +336,7 @@ func run(ctx context.Context, database *db.DB, log logger.Logger, outputDir stri
 	var rep Report
 	deleted := deletions{volumeOf: o.volumeOf, looks: map[uint64]driveLook{}}
 	if deleted.volumeOf == nil {
-		deleted.volumeOf = volume.ForPath
+		deleted.volumeOf = volume.Proven
 	}
 	for i, r := range rows {
 		if ctx.Err() != nil {
@@ -372,14 +372,17 @@ func run(ctx context.Context, database *db.DB, log logger.Logger, outputDir stri
 
 		landed, size, xerr := xfer(ctx, src, dst, r.scanned(), commit)
 		if committed == "" && failedOp(xerr) == opStat && errors.Is(xerr, fs.ErrNotExist) {
-			gone, err := deleted.photo(ctx, database, r.FileID)
-			if err != nil {
+			gone, everyCopy, err := deleted.photo(ctx, database, r.FileID)
+			if err != nil && ctx.Err() == nil {
 				log.Warn("could not tell a deleted file from an unplugged drive", "source", src, "error", err)
 			}
-			if gone {
+			if everyCopy {
 				rep.Gone++
 				log.Debug("skipped a file whose original was deleted", "source", src)
 				continue
+			}
+			if gone {
+				xerr = &stepError{opStat, fmt.Errorf("%w: %w", db.ErrDeletedCopy, xerr)}
 			}
 		}
 		if xerr != nil && committed == "" && ctx.Err() != nil {

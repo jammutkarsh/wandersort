@@ -2,8 +2,11 @@ package execute
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jammutkarsh/wandersort/pkg/db"
@@ -133,23 +136,26 @@ func TestRunFailsAPhotoWhoseDriveCameBackAsItLooked(t *testing.T) {
 }
 
 // The plan holds one copy of a photo found twice. Deleting that one doesn't
-// pass the photo over while the other copy is there, or may be.
+// pass the photo over while the other copy is there, or may be. The failure
+// says so when the original is known deleted: plugging in a drive won't help.
 func TestRunFailsADeletedPhotoWithAnotherCopyLeft(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
+		drive        string // the deleted one's
 		otherDrive   string
 		otherDeleted bool
-		gone         bool
+		kind         string // "" for skipped
 	}{
-		{"the other copy is there", "the-drive", false, false},
-		{"the other copy's drive is unplugged", "unplugged", true, false},
-		{"both deleted", "the-drive", true, true},
+		{"the other copy is there", "the-drive", "the-drive", false, db.KindDeletedCopy},
+		{"the other copy's drive is unplugged", "the-drive", "unplugged", true, db.KindDeletedCopy},
+		{"its own drive is unplugged", "unplugged", "the-drive", false, db.KindNotFound},
+		{"both deleted", "the-drive", "the-drive", true, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d, out := dbtest.New(t), libraryDir(t)
 			dir := t.TempDir()
 			src, other := filepath.Join(dir, "photo.jpg"), filepath.Join(dir, "copies", "photo.jpg")
-			seedOnDrive(t, d, 1, src, "the-drive")
+			seedOnDrive(t, d, 1, src, tc.drive)
 			dbtest.SeedEntry(t, d, 1, src, "2024/photo.jpg")
 			seedOnDrive(t, d, 2, other, tc.otherDrive)
 			remove(t, src)
@@ -159,13 +165,48 @@ func TestRunFailsADeletedPhotoWithAnotherCopyLeft(t *testing.T) {
 			o := Options{volumeOf: func(string) string { return "the-drive" }}
 			rep, err := Run(context.Background(), d, logger.NewNoopLogger(), out, o)
 			want := Report{Failed: 1}
-			if tc.gone {
+			if tc.kind == "" {
 				want = Report{Gone: 1}
 			}
 			if err != nil || rep != want {
 				t.Errorf("copy = %+v, %v; want %+v", rep, err, want)
 			}
+			var kinds []string
+			if err := d.SQL.Select(&kinds, `SELECT kind FROM errors`); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Join(kinds, " "); got != tc.kind {
+				t.Errorf("failed as %q, want %q", got, tc.kind)
+			}
 		})
+	}
+}
+
+// warnings is a Logger keeping the warnings a run gives.
+type warnings struct {
+	logger.Logger
+	got []string
+}
+
+func (w *warnings) Warn(msg string, _ ...any) { w.got = append(w.got, msg) }
+
+// A copy stopped while it looks at a missing photo leaves it planned, and
+// doesn't warn of the look it cut short.
+func TestRunStoppedWhileLookingAtAMissingPhoto(t *testing.T) {
+	d := dbtest.New(t)
+	seedApproved(t, d, 1, "2024/photo.jpg", "hello")
+	ctx, cancel := context.WithCancel(context.Background())
+	stopThenMiss := func(_ context.Context, _, dst string, _ scanned, _ commitFn) (string, int64, error) {
+		cancel()
+		return dst, 0, &stepError{opStat, fs.ErrNotExist}
+	}
+	log := &warnings{Logger: logger.NewNoopLogger()}
+	rep, err := run(ctx, d, log, libraryDir(t), Options{}, stopThenMiss)
+	if !errors.Is(err, context.Canceled) || rep != (Report{}) || len(log.got) > 0 {
+		t.Errorf("copy = %+v, %v, warned %q; want it stopped, nothing counted or warned", rep, err, log.got)
+	}
+	if status, _ := rowStatus(t, d, 1); status != statePending {
+		t.Errorf("status = %q, want %q", status, statePending)
 	}
 }
 
@@ -175,9 +216,9 @@ func TestRunSkipsAPhotoDeletedFromThisComputer(t *testing.T) {
 	src := filepath.Join(t.TempDir(), "trip", "photo.jpg")
 	seedOnDrive(t, d, 1, src, "")
 	dbtest.SeedEntry(t, d, 1, src, "2024/photo.jpg")
-	drive := volume.ForPath(filepath.Dir(src))
+	drive := volume.Proven(filepath.Dir(src))
 	if drive == "" {
-		t.Skip("this computer names no volumes")
+		t.Skip("this disk's id proves nothing")
 	}
 	if _, err := d.SQL.Exec(`UPDATE file_registry SET volume_uuid = ?`, drive); err != nil {
 		t.Fatal(err)

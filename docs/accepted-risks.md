@@ -71,3 +71,20 @@ edits made against it are gone.
 
 **Accepted because:** a re-plan means the user changed settings or added
 files, and the plan is meant to be reviewed again afterwards.
+
+## A missing photo can read as deleted when its drive can't be told apart
+
+`copy` skips a photo whose original is missing, and a scan forgets the last
+photos of an emptied folder, once `volume.Proven` says the drive that held them
+is there. That is wrong when:
+
+- two drives have one id (a cloned drive, two FAT cards with the same serial)
+  and the other one is mounted at the same path: photos missing from it read as
+  deleted;
+- on Linux, a folder bind-mounted from the same filesystem is unmounted: the
+  empty folder under it has the same id, and nothing says a mount was there;
+- on macOS 13, iCloud offloads a photo: it leaves a placeholder of another name.
+
+**Accepted because:** no original is touched, `copy` says how many files it
+skipped and leaves them planned, and a scan with the photos there plans them
+again. Telling these apart needs more recorded with each file than its volume.

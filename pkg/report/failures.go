@@ -75,6 +75,8 @@ func Reason(stage, kind string) (reason, next string) {
 		return "Changed since it was read", "Add its folder again to pick up the change, then copy."
 	case kind == db.KindNotFound:
 		return "Original is gone", "Plug in the drive it was on, or add the folder it moved to."
+	case kind == db.KindDeletedCopy: // its record keeps the other copy off the plan until then
+		return "Original was deleted, but another copy was found", "Add the folder it was deleted from again, or the one above if that's gone, then copy."
 	case kind == db.KindPermissionDenied:
 		return "Not allowed to read or write it", "Check the folder's permissions, then try again."
 	case kind == db.KindNoSpace:

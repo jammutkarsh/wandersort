@@ -22,8 +22,8 @@ const driveLookAge = 2 * time.Second
 // deletions tells a photo the user deleted from one whose drive isn't here.
 // Only the first may be skipped, so whatever it can't tell is no deletion.
 type deletions struct {
-	volumeOf func(path string) string
-	looks    map[uint64]driveLook // by device number
+	volumeOf func(path string) string // "" where a name can't prove the drive is there
+	looks    map[uint64]driveLook     // by device number
 }
 
 type driveLook struct {
@@ -31,10 +31,10 @@ type driveLook struct {
 	at     time.Time
 }
 
-// photo reports whether the file was deleted, and so was every copy of it the
-// scan found and left out of the plan: one still there, or on a drive that
-// isn't, can take its place.
-func (d *deletions) photo(ctx context.Context, database *db.DB, fileID int64) (bool, error) {
+// photo reports whether the file was deleted, and whether so was every copy of
+// it the scan found and left out of the plan: one still there, or on a drive
+// that isn't, can take its place.
+func (d *deletions) photo(ctx context.Context, database *db.DB, fileID int64) (deleted, everyCopy bool, err error) {
 	var copies []struct {
 		Dir    string `db:"file_dir"`
 		Name   string `db:"file_name"`
@@ -46,16 +46,18 @@ func (d *deletions) photo(ctx context.Context, database *db.DB, fileID int64) (b
 			SELECT ? UNION
 			SELECT twin.file_id FROM file_metadata fm
 			JOIN file_metadata twin ON twin.file_hash = fm.file_hash AND twin.file_sha256 = fm.file_sha256
-			WHERE fm.file_id = ? AND NOT EXISTS (SELECT 1 FROM virtual_fs_entries ve WHERE ve.file_id = twin.file_id))`,
-		fileID, fileID); err != nil {
-		return false, fmt.Errorf("find the copies of a missing file: %w", err)
+			WHERE fm.file_id = ? AND NOT EXISTS (SELECT 1 FROM virtual_fs_entries ve WHERE ve.file_id = twin.file_id))
+		ORDER BY id != ?`,
+		fileID, fileID, fileID); err != nil {
+		return false, false, fmt.Errorf("find the copies of a missing file: %w", err)
 	}
-	for _, c := range copies {
+	for _, c := range copies { // the file itself first
 		if !d.deleted(filepath.Join(wspath.FromSourcePath(c.Dir), c.Name), c.Volume) {
-			return false, nil
+			return deleted, false, nil
 		}
+		deleted = true
 	}
-	return len(copies) > 0, nil
+	return deleted, deleted, nil
 }
 
 // deleted reports whether nothing is at p while the drive it was scanned from

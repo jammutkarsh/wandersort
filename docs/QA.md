@@ -111,7 +111,7 @@ Settings and the plan are written together, but for folder rules, which wait for
 25. `[A]` add the same unchanged folder twice → identical plan, no duplicate proposals.
 25a. `[A]` a library v0.2.1-beta made, opened with this build → refused, exit 1, with a plain sentence ("Nothing in it was changed.", no `app db:`) and the `wandersort add -o … -p <its folder>,…` command naming its folder; v0.2.1-beta still opens it; that command copies its photos into a new library and `check --full` is clean.
 26. `[A]` delete files on disk, add again → their rows are gone; add new files → only they are read.
-26a. `[A]` delete every photo of an added folder, keep the folder, add it again → nothing of it is planned any more.
+26a. `[A]` delete every photo of an added folder, keep the folder, add it again → nothing of it is planned any more. From a card on Windows, or from btrfs → all of it stays planned, with "Folder looks empty…".
 26b. `[H]` eject a card added before, make an empty folder at its path (`sudo mkdir /Volumes/<card>`), add that folder → "Folder looks empty; kept its files…", the plan is unchanged.
 
 ## 4. Plan (vfs)
@@ -155,8 +155,9 @@ Settings and the plan are written together, but for folder rules, which wait for
 56. `[A]` after `copy`, every source file is byte-identical and still in place.
 56a. `[H]` `copy` in a terminal → Copy tab: size, free space, edits; sizes in KB/MB/GB; enter runs Check space / Apply edits (only with edits) / Back up records / Copy & check with a byte bar; ends with "All done" or the files left out by reason.
 57. `[A]` a source edited after the scan (same size) → `checksum-mismatch` error, nothing lands, source kept; exit 3; `~/.wandersort/logs/<run>.html` lists it under its drive with what to do.
-57a. `[A]` delete a planned photo's original, then `copy` → "Skipped 1 file whose original was deleted or moved", not a failure, exit 0; put it back and `copy` → it is copied.
+57a. `[A]` delete a planned photo's original, then `copy` → "Skipped 1 file whose original was deleted or moved", not a failure, exit 0; put it back and `copy` → it is copied. From a card on Windows, or from btrfs → a failure, "Original is gone".
 57b. `[H]` eject the card holding planned photos, then `copy` → each is a failure ("Original is gone", plug in the drive), exit 3, never skipped; the same with another card of the same name in its place.
+57c. `[A]` two identical photos in two folders, delete the planned one, `copy` → "Original was deleted, but another copy was found", exit 3; add the folder it was deleted from (the one above if that is gone) and `copy` → the other one is copied.
 58. `[A]` an occupied target name → lands at `_1`, nothing overwritten; the same file already there → recorded, not copied twice.
 59. `[A]` kill mid-run, run again → resumes; nothing copied twice; files that failed last run are tried again.
 60. `[A]` re-add the same card after copy → nothing proposed again.
