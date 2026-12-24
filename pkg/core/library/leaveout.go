@@ -43,22 +43,25 @@ func (s *Session) LeaveOut(ctx context.Context, dir string, contents []string, l
 		return nil, nil, err
 	}
 	defer done()
-	ignored := s.Settings().Resolved(ctx, s.DB(), unlooked).IgnoredFolders()
-	added, unknown, err = vfs.LeaveOut(ctx, s.DB(), ignored, contents, label)
+	added, unknown, err = vfs.LeaveOut(ctx, s.DB(), s.ignored(ctx, s.Settings()), contents, label)
 	if err != nil || len(added) > 0 {
 		s.Work.plan.Add(1)
 	}
 	return added, unknown, err
 }
 
-// PutBack takes contents off the list LeaveOut made, for the library in dir;
-// one not on it is skipped. Until a plan is made again the files are still where
-// the plan had them, so they are back there at once and Organise edits stay. A
-// plan made since has no place for them: a new one is made, as for a settings
-// change (see UpdateSettings), refused with ErrDiscardsEdits, nothing changed,
-// while Organise edits wait, unless overEdits. Only then is places asked for the
-// location database that plan names places from, with the library free
-// meanwhile. The plan changed either way. Refused as LeaveOut is.
+// PutBack takes contents off the list LeaveOut made, for the library in dir.
+// One not on it is skipped, without an error: so is a video or sidecar the Left
+// out row shows because its photo is out, which comes back with that photo.
+// Until a plan is made again the files are still where the plan had them, so
+// they are back there once this returns and Organise edits stay. Unless the
+// list ends up empty it reads every file not copied yet, about as long as
+// LeaveOut takes, so put many back in one call. A plan made since has no place
+// for them: a new one is made, as for a settings change (see UpdateSettings),
+// refused with ErrDiscardsEdits, nothing changed, while Organise edits wait,
+// unless overEdits. Only then is places asked for the location database that
+// plan names places from, with the library free meanwhile. The plan changed
+// either way. Refused as LeaveOut is.
 func (s *Session) PutBack(ctx context.Context, dir string, contents []string, places func(context.Context) (*location.Resolver, error), overEdits bool) error {
 	ctx, cancel := s.bound(ctx)
 	defer cancel()
@@ -87,7 +90,7 @@ func (s *Session) putBack(ctx context.Context, dir string, contents []string, ov
 	}
 	defer done()
 	cfg := s.Configuration()
-	replan, err = vfs.PutBack(ctx, s.DB(), cfg.Settings.Resolved(ctx, s.DB(), unlooked).IgnoredFolders(), contents)
+	replan, err = vfs.PutBack(ctx, s.DB(), s.ignored(ctx, cfg.Settings), contents)
 	if err != nil || !replan {
 		s.Work.plan.Add(1)
 		return false, err
@@ -105,6 +108,12 @@ func (s *Session) putBack(ctx context.Context, dir string, contents []string, ov
 		return false, fmt.Errorf("re-plan: %w", err)
 	}
 	return false, nil
+}
+
+// ignored is the folders settings ignore as a copy matches them: every spelling,
+// looked up on disk for a bounded time.
+func (s *Session) ignored(ctx context.Context, settings config.Settings) []string {
+	return settings.Resolved(ctx, s.DB(), config.DiskSpelling).IgnoredFolders()
 }
 
 // rewrite holds the library in dir, opened if it is there, for a change to its

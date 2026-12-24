@@ -283,7 +283,8 @@ func TestRulesWaitLooksPastFilesLeftOut(t *testing.T) {
 	if waits, err := RulesWait(ctx, h.d, config.Settings{}, now); err != nil || !waits {
 		t.Fatalf("RulesWait = %v, %v; want the rules to wait", waits, err)
 	}
-	if _, _, err := LeaveOut(ctx, h.d, nil, []string{"wall", "twin"}, "why"); err != nil {
+	// left out once the rules are saved: the planned twin is in an ignored folder
+	if _, _, err := LeaveOut(ctx, h.d, now.IgnoredFolders(), []string{"wall", "twin"}, "why"); err != nil {
 		t.Fatal(err)
 	}
 	if waits, err := RulesWait(ctx, h.d, config.Settings{}, now); err != nil || waits {

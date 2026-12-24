@@ -31,9 +31,9 @@ type VFS struct {
 	// library never holds settings its plan was not built from
 	settings *config.Settings
 	// putBack is contents this plan takes off the left-out list, in its own
-	// transaction; leftOut the files loadMasters found left out
-	putBack []string
-	leftOut []int64
+	// transaction; companions what loadMasters found left out with its photo
+	putBack    []string
+	companions []int64
 }
 
 func New(db *db.DB, resolver *location.Resolver, log logger.Logger, cfg Config) *VFS {
@@ -240,7 +240,7 @@ func RulesWait(ctx context.Context, database *db.DB, planned, now config.Setting
 		JOIN file_metadata fm ON fm.file_id = fr.id
 		JOIN file_metadata fm2 ON fm2.file_hash = fm.file_hash AND fm2.file_sha256 = fm.file_sha256 AND fm2.file_id != fr.id
 		JOIN file_registry fr2 ON fr2.id = fm2.file_id AND fr2.placed = 0
-		WHERE `+ignored+` AND NOT `+twinIgnored+` AND NOT `+db.LeftOut("fr.id")+`
+		WHERE `+ignored+` AND NOT `+twinIgnored+` AND NOT `+db.LeftOut("fr2.id")+`
 		AND fr2.id NOT IN (SELECT file_id FROM virtual_fs_entries))`, append(slices.Clone(args), twinArgs...)...); err != nil {
 		return false, fmt.Errorf("look for duplicates an ignore strands: %w", err)
 	}
@@ -332,13 +332,13 @@ func (v *VFS) placedTimes(ctx context.Context) ([]time.Time, error) {
 // re-imported card isn't copied again. Ordered by (file_dir, file_name, volume_uuid) so
 // election, clustering and suffixes are deterministic.
 func (v *VFS) loadMasters(ctx context.Context) ([]masterFile, error) {
-	out, passedOver, err := leftOutFiles(ctx, v.db.SQL, v.cfg.Ignored, v.putBack)
+	left, err := workOutLeftOut(ctx, v.db.SQL, v.cfg.Ignored, v.putBack)
 	if err != nil {
 		return nil, err
 	}
-	v.leftOut = out
-	skip := make(map[int64]bool, len(out)+len(passedOver))
-	for _, id := range slices.Concat(out, passedOver) {
+	v.companions = left.companions
+	skip := make(map[int64]bool, len(left.files)+len(left.passedOver))
+	for _, id := range slices.Concat(left.files, left.passedOver) {
 		skip[id] = true
 	}
 	ignored, args := db.UnderAny("fr.file_dir", v.cfg.Ignored)
@@ -398,7 +398,7 @@ func (v *VFS) persist(ctx context.Context, masters []masterFile) (int, error) {
 		if err := dropLeftOut(ctx, tx, v.putBack); err != nil {
 			return err
 		}
-		if err := writeLeftOutFiles(ctx, tx, v.leftOut); err != nil {
+		if err := writeCompanions(ctx, tx, v.companions); err != nil {
 			return err
 		}
 		if v.settings != nil {

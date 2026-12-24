@@ -22,7 +22,7 @@ var pinned = map[uint]string{
 	5: "19856d6266446c2d6aea8906bff4707ac32535780355116d7d0e90aea15e0e39",
 	6: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
 	7: "4c97c6e7ba0a6eb2a91bb1c02cb6f841a22cac90318214ecb759f48b895a07bf",
-	8: "4246c820688320c8636e93af3b84bb8a40675146781dbec9a8f8e88594b4adbd",
+	8: "0bdbd8be386e3043243cef3f0d9c06803d215518c117e3c782d4b2713eb71722",
 }
 
 func TestMigrationsNeverChange(t *testing.T) {
@@ -193,7 +193,7 @@ func TestLibraryUpgradesToLeavingFilesOut(t *testing.T) {
 	}
 	var files, out int
 	if err := db.QueryRow(`SELECT (SELECT count(*) FROM file_registry r JOIN file_metadata m ON m.file_id = r.id),
-		(SELECT count(*) FROM left_out) + (SELECT count(*) FROM left_out_files)`).Scan(&files, &out); err != nil || files != 1 || out != 0 {
+		(SELECT count(*) FROM left_out) + (SELECT count(*) FROM left_out_companions)`).Scan(&files, &out); err != nil || files != 1 || out != 0 {
 		t.Errorf("after the upgrade: %d files, %d left out (%v), want 1 and 0", files, out, err)
 	}
 

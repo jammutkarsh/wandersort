@@ -15,10 +15,12 @@ var schema008 = Migration{
 			added_at  TEXT NOT NULL
 		) STRICT`,
 
-		// The files not copied yet that left_out keeps out, a left-out photo's
-		// Live Photo video and sidecars included. Worked out from left_out by
-		// each plan and each change to left_out, never edited on its own
-		`CREATE TABLE left_out_files (
+		// The Live Photo videos and sidecars, not copied yet, that go with a
+		// photo left out. Worked out from left_out by each plan, each change to
+		// left_out and each change to the folder rules, never edited on its own.
+		// The files of left_out's own contents are never here: they are found by
+		// their hash (db.LeftOut), so none can be missed
+		`CREATE TABLE left_out_companions (
 			file_id INTEGER PRIMARY KEY REFERENCES file_registry(id) ON DELETE CASCADE
 		) STRICT`,
 	},

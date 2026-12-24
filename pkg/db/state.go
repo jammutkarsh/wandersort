@@ -23,9 +23,12 @@ func PendingTransfer(fileID string) string {
 
 // LeftOut is the SQL predicate for "the library leaves this file out": still
 // recorded, and planned until a plan is next made, but shown in no folder of
-// the plan, counted in no planned total and copied by no copy.
+// the plan, counted in no planned total and copied by no copy. It matches the
+// list itself, so a file of a listed content is out however it came to be
+// planned; the list drives the join, so its index answers it.
 func LeftOut(fileID string) string {
-	return fileID + ` IN (SELECT file_id FROM left_out_files)`
+	return fileID + ` IN (SELECT file_id FROM left_out_companions UNION ALL
+		SELECT m.file_id FROM left_out CROSS JOIN file_metadata m ON m.file_hash = left_out.file_hash)`
 }
 
 // MarkPlaced records a file as in the library at target (library-relative, so

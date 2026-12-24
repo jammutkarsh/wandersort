@@ -223,7 +223,7 @@ func (s *Session) closeLibrary(d *db.DB, l *lock.Lock) {
 
 // ErrReplanning refuses changing the settings or the library while a plan
 // rewrite, which reads both, is waiting or running.
-var ErrReplanning = errors.New("still saving the new settings; try again in a moment")
+var ErrReplanning = errors.New("still saving the last change; try again in a moment")
 
 // ErrLibraryChanged refuses a settings save whose library was switched away
 // while the save waited: the settings were chosen for the other one.
@@ -355,6 +355,14 @@ func (s *Session) UpdateSettings(ctx context.Context, dir string, edit func(*con
 	cfg := s.Configuration()
 	cfg.Settings = settings
 	if settings.SamePlan(before) {
+		// first: a failure here then changes no rule
+		changed, err := vfs.RecheckCompanions(ctx, s.DB(), func() []string { return s.ignored(ctx, settings) })
+		if err != nil {
+			return err
+		}
+		if changed {
+			s.Work.plan.Add(1)
+		}
 		if err := config.SaveFolderRules(ctx, s.DB(), before, cfg.Settings); err != nil {
 			return err
 		}
@@ -645,7 +653,8 @@ type State struct {
 
 	// Running is the job running on the library, "" for none.
 	Running Job
-	// Replanning is a plan rewrite (a settings save) waiting or running.
+	// Replanning is a plan rewrite (a settings save, a change to what is left
+	// out) waiting or running.
 	Replanning bool
 	// RulesWait is true when folder rules saved since the plan was made change
 	// what a copy does: it is refused (ErrRulesWait) until a scan, which needs

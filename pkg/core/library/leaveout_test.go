@@ -382,3 +382,100 @@ func TestLeaveOutInsideACopyAsIsFolder(t *testing.T) {
 		t.Errorf("the library holds %v, want walls/two.jpg alone", got)
 	}
 }
+
+// setIgnored saves or drops the rule ignoring dir, as a front end does.
+func setIgnored(t *testing.T, s *Session, dir string, ignore bool) {
+	t.Helper()
+	if err := s.UpdateSettings(context.Background(), s.OutputDir(), func(c *config.Settings) error {
+		if !ignore {
+			c.DropFolderRule(path.New(), dir)
+			return nil
+		}
+		_, err := c.IgnoreFolder(path.New(), dir)
+		return err
+	}, noPlaces, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A photo left out while its folder is ignored is still out once the folder
+// isn't, whatever was put back meanwhile: the plan held it all along.
+func TestLeftOutInAFolderIgnoredForAWhile(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		// order says which comes first: leaving junk/a.jpg out or ignoring junk
+		ignoredFirst bool
+	}{{"left out while ignored", true}, {"ignored after, another photo put back", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			base, err := path.New().RealPath(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, _ := scanned(t, base, "junk/a.jpg", "keep/b.jpg", "keep/c.jpg")
+			dir, junk := s.OutputDir(), filepath.Join(base, "junk")
+			a, c := contentOf(t, s, "a.jpg"), contentOf(t, s, "c.jpg")
+			if tc.ignoredFirst {
+				setIgnored(t, s, junk, true)
+			}
+			if added, _, err := s.LeaveOut(ctx, dir, []string{a, c}, "why"); err != nil || len(added) != 2 {
+				t.Fatalf("LeaveOut = %v, %v; want both added", added, err)
+			}
+			setIgnored(t, s, junk, true)
+			if err := s.PutBack(ctx, dir, []string{c}, noPlaces, false); err != nil {
+				t.Fatal(err)
+			}
+			setIgnored(t, s, junk, false)
+
+			if st := s.State(ctx); st.Planned != 2 || st.LeftOut != 1 || st.RulesWait {
+				t.Errorf("state = %d planned, %d left out, rules wait %v; want 2, 1 and no", st.Planned, st.LeftOut, st.RulesWait)
+			}
+			if got := inReview(t, openReview(t, s)); !slices.Equal(got, []string{"b.jpg", "c.jpg"}) {
+				t.Errorf("review = %v, want b and c", got)
+			}
+			if _, err := s.Copy(ctx, execute.Options{}); err != nil {
+				t.Fatal(err)
+			}
+			if got := libraryFiles(t, s); len(got) != 2 || slices.ContainsFunc(got, func(p string) bool { return filepath.Base(p) == "a.jpg" }) {
+				t.Errorf("the library holds %v, want b and c", got)
+			}
+		})
+	}
+}
+
+// The video of a photo left out stays for a file of the same content elsewhere
+// only while that file's folder isn't ignored, as the rules are now, and a
+// review open over a change to that is stale.
+func TestFolderRulesDecideTheVideoOfAPhotoLeftOut(t *testing.T) {
+	ctx := context.Background()
+	base, err := path.New().RealPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, scan := scanned(t, base, "trip/IMG_1.jpg", "trip/IMG_1.mov", "trip/hut.jpg")
+	junk := filepath.Join(base, "junk")
+	if err := os.MkdirAll(junk, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(junk, "a holiday long ago.mov"), []byte("bytes of trip/IMG_1.mov"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	scan()
+	if _, _, err := s.LeaveOut(ctx, s.OutputDir(), []string{contentOf(t, s, "IMG_1.jpg")}, "why"); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		what            string
+		ignore          bool
+		planned, isLeft int
+	}{{"ignored", true, 1, 2}, {"no longer ignored", false, 2, 1}, {"ignored again", true, 1, 2}} {
+		before := openReview(t, s)
+		setIgnored(t, s, junk, step.ignore)
+		if st := s.State(ctx); st.Planned != step.planned || st.LeftOut != step.isLeft || st.RulesWait {
+			t.Errorf("%s: %d planned, %d left out, rules wait %v; want %d, %d and no", step.what, st.Planned, st.LeftOut, st.RulesWait, step.planned, step.isLeft)
+		}
+		if !before.Stale() {
+			t.Errorf("%s: the review that showed it otherwise isn't stale", step.what)
+		}
+	}
+}

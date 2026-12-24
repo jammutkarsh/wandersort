@@ -439,7 +439,7 @@ func TestAddTabSavesFoldersDroppedTogether(t *testing.T) {
 		t.Errorf("the receipt should name both folders:\n%s", v)
 	}
 	// a second change while the first saves is refused, and says why
-	if v := addTab(ruleAsked(m, tui.FolderRuleMsg{Dirs: []string{first}, Mode: tui.ModeAdd})); !strings.Contains(v, "still saving the new settings") {
+	if v := addTab(ruleAsked(m, tui.FolderRuleMsg{Dirs: []string{first}, Mode: tui.ModeAdd})); !strings.Contains(v, "still saving the last change") {
 		t.Errorf("a change while one saves should say the settings are still saving:\n%s", v)
 	}
 }

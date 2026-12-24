@@ -46,8 +46,8 @@ type Review struct {
 	LeftOut vfs.Node
 }
 
-// Review is the review of the library's plan, opening the library first: one per plan, shared by
-// every caller, since two would each rewrite the journal from their own edits.
+// Review is the review of the library's plan, opening the library first: one
+// per plan, shared by every caller, since two would each rewrite the journal from their own edits.
 // A review whose plan moved on is replaced. places supplies the location
 // resolver when one is built (nil, or an error, disables place suggestions);
 // it is waited for before the library is held. Nothing planned and nothing left
@@ -140,9 +140,10 @@ func (r *Review) Peek(ctx context.Context, node vfs.Node) (string, error) {
 }
 
 // Files is every source file planned under node, a folder of this review's
-// tree, or left out for its LeftOut row, as full paths ready to open. They are read while the library can't be
-// switched; once the plan moved on (another library, a scan, a copy) the
-// folder may not exist, so it is ErrStaleReview.
+// tree, or left out when node is its LeftOut row, as full paths ready to open.
+// They are read while the library can't be switched; once the plan moved on
+// (another library, a scan, a copy) the folder may not exist, so it is
+// ErrStaleReview.
 func (r *Review) Files(ctx context.Context, node vfs.Node) ([]string, error) {
 	ctx, cancel := r.s.bound(ctx)
 	defer cancel()
@@ -164,7 +165,8 @@ func (r *Review) Plan() uint64 { return r.plan }
 // Stale reports whether the library's plan has moved on since the review was built.
 func (r *Review) Stale() bool { return r.work.Plan() != r.plan }
 
-// Tree is the plan with every edit applied, without the files left out. It is shared: read it, don't change it.
+// Tree is the plan with every edit applied, without the files left out. It is
+// shared: read it, don't change it.
 func (r *Review) Tree() []vfs.Node {
 	r.mu.Lock()
 	defer r.mu.Unlock()

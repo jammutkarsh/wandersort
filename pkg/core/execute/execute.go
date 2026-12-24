@@ -81,11 +81,9 @@ func (e *NotEnoughSpaceError) Error() string {
 
 // Pending counts every planned file not yet in the library, and their total
 // size: what a transfer started now would copy, since it retries earlier
-// failures too, and leaves out the folders the library ignores and the files
-// left out. Review edits
-// never change sizes.
+// failures too, but not what notCopied matches. Review edits never change sizes.
 func Pending(ctx context.Context, database *db.DB) (files int, bytes int64, err error) {
-	ignored, args, err := ignoredFolders(ctx, database, nil)
+	ignored, args, err := notCopied(ctx, database, nil)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -104,10 +102,10 @@ func Pending(ctx context.Context, database *db.DB) (files int, bytes int64, err 
 
 // PendingSidecars counts the planned, not yet placed files that are edit
 // sidecars (Photos' .AAE and the like): they travel with a photo, so they are
-// part of Pending but not of "how many photos". Like Pending, it leaves out
-// the folders the library ignores and the files left out.
+// part of Pending but not of "how many photos". Like Pending, it doesn't count
+// what notCopied matches.
 func PendingSidecars(ctx context.Context, database *db.DB) (int, error) {
-	ignored, args, err := ignoredFolders(ctx, database, nil)
+	ignored, args, err := notCopied(ctx, database, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -121,13 +119,13 @@ func PendingSidecars(ctx context.Context, database *db.DB) (int, error) {
 	return n, nil
 }
 
-// ignoredFolders is the SQL condition, with its arguments, matching the files
-// under a folder the library ignores now, or left out (db.LeftOut). The plan
-// keeps them until it is next made, but no copy brings them in. With spell, the folders are matched
-// under every spelling (config.Settings.Resolved: files recorded before a
-// rename in letter case); without it, as stored, which looks at no disk: the
-// counts shown on a UI goroutine (Pending) take that.
-func ignoredFolders(ctx context.Context, database *db.DB, spell config.Spell) (string, []any, error) {
+// notCopied is the SQL condition, with its arguments, matching the files left
+// out (db.LeftOut) or under a folder the library ignores now. The plan keeps
+// them until it is next made, but no copy brings them in. With spell, the
+// folders are matched under every spelling (config.Settings.Resolved: files
+// recorded before a rename in letter case); without it, as stored, which looks
+// at no disk: the counts shown on a UI goroutine (Pending) take that.
+func notCopied(ctx context.Context, database *db.DB, spell config.Spell) (string, []any, error) {
 	settings, err := config.LoadSettings(ctx, database)
 	if err != nil {
 		return "", nil, err
@@ -145,7 +143,7 @@ func ignoredFolders(ctx context.Context, database *db.DB, spell config.Spell) (s
 // looks at the ignored folders on disk: call it off a UI goroutine.
 func LeftBehind(ctx context.Context, database *db.DB) ([]string, error) {
 	// none under an ignored folder: no copy is meant to bring those in
-	ignored, args, err := ignoredFolders(ctx, database, config.DiskSpelling)
+	ignored, args, err := notCopied(ctx, database, config.DiskSpelling)
 	if err != nil {
 		return nil, err
 	}
@@ -198,7 +196,7 @@ func (r pendingRow) scanned() scanned {
 	return scanned{hash: r.FileSHA256, size: r.Size}
 }
 
-// loadPending reads the rows a run places, but those ignored matches (see ignoredFolders).
+// loadPending reads the rows a run places, but those ignored matches (see notCopied).
 func loadPending(ctx context.Context, q sqlx.QueryerContext, ignored string, args []any) ([]pendingRow, error) {
 	var rows []pendingRow
 	if err := sqlx.SelectContext(ctx, q, &rows,
@@ -218,7 +216,7 @@ func loadPending(ctx context.Context, q sqlx.QueryerContext, ignored string, arg
 func prepare(ctx context.Context, database *db.DB, outputDir string, o Options) ([]pendingRow, error) {
 	// read first: a dry run's transaction holds the one connection; a copy
 	// runs off any UI goroutine, so it matches every spelling
-	ignored, args, err := ignoredFolders(ctx, database, config.DiskSpelling)
+	ignored, args, err := notCopied(ctx, database, config.DiskSpelling)
 	if err != nil {
 		return nil, err
 	}

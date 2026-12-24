@@ -33,7 +33,7 @@ func (d *DB) ResetAll(ctx context.Context) (ResetCounts, error) {
 			{"metadata", `DELETE FROM file_metadata`, &resp.FileMetadataDeleted},
 			{"files", `DELETE FROM file_registry`, &resp.FilesDeleted},
 			{"user labels", `DELETE FROM user_labels`, &resp.UserLabelsDeleted},
-			{"files left out", `DELETE FROM left_out`, nil}, // left_out_files went with the registry
+			{"files left out", `DELETE FROM left_out`, nil}, // left_out_companions went with the registry
 		}
 		for _, step := range steps {
 			result, err := tx.ExecContext(ctx, step.query)
