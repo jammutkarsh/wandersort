@@ -123,7 +123,7 @@ Settings and the plan are written together, but for folder rules, which wait for
 33. `[H]` every file one device and orientation → those levels collapse; adding a video brings `Photos/Videos` back on the next plan.
 34. `[A]` consecutive same-place days with merge on → one `02_04` range folder; a day split between places stays unmerged.
 35. `[A]` a trip crossing a month end → one run under its first month (`Aug_28-Sep_04`); a Jan 01 file pulled into December gets `Jan_01`, never a bare `01`.
-36. `[A]` Live Photo pair (same stem, same moment) → same suffix; two unrelated shoots reusing one filename counter → separate folders.
+36. `[A]` Live Photo pair (same stem, same moment) → same suffix, in two folders too (a layout with Media), also after an Organise merge that gives only the photos a new number; two unrelated shoots reusing one filename counter → separate folders.
 37. `[A]` photo + same-moment iOS video (UTC `CreateDate`, offset `CreationDate`) → same day.
 38. `[A]` unpaired `.AAE` → `orphan/`, not shown in review; the Organise header counts them (`· N more to orphan`), so its total matches Copy's.
 39. `[A]` two files planned to one name → earlier capture keeps it, later gets `_2`; a capture group shares one suffix.

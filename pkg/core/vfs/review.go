@@ -284,12 +284,13 @@ func confirm(ctx context.Context, tx *sqlx.Tx, roots []Node) error {
 	}
 	dirs := map[int64]string{}
 
-	// Moved folders can land two files on one name: unmoved rows and placed
-	// files keep theirs, moved rows take the next _N, one per capture group.
+	// Moved folders can land two files on one name: placed files, and captures
+	// with no file moved, keep theirs; the rest take the next _N, one per capture
+	// group. That renames a Live Photo's video in a folder that didn't move too:
+	// once copied, the two are known by their one name.
 	//
 	// groups are rebuilt from source dir + captureStem (no time
-	// window) and numbered in row order, not capture time. Stable, but a pair
-	// split across folders stays matched only when both move. Persist the
+	// window) and numbered in row order, not capture time. Stable. Persist the
 	// pair key if that bites.
 	placed, err := placedPaths(ctx, tx)
 	if err != nil {
@@ -304,6 +305,7 @@ func confirm(ctx context.Context, tx *sqlx.Tx, roots []Node) error {
 		captureFile
 	}
 	groups := map[string][]move{}
+	moved := map[string]bool{}
 	var keys []string
 	for _, e := range entries {
 		// split and merged-away folders' entries were moved above
@@ -313,17 +315,25 @@ func confirm(ctx context.Context, tx *sqlx.Tx, roots []Node) error {
 		}
 		nodeID = edits.survivor(nodeID)
 		newDir := folderPath(folders, dirs, nodeID)
-		if newDir == path.Dir(e.TargetPath) {
-			taken[nameKey(e.TargetPath)] = true
-			continue
-		}
 		key := captureKey(path.Dir(e.SourcePath), path.Base(e.SourcePath))
 		if groups[key] == nil {
 			keys = append(keys, key)
 		}
+		moved[key] = moved[key] || newDir != path.Dir(e.TargetPath)
 		groups[key] = append(groups[key], move{e.ID, captureFile{newDir + "/" + path.Base(e.TargetPath), e.VolumeUUID}})
 	}
+	for key, members := range groups {
+		if moved[key] {
+			continue
+		}
+		for _, m := range members {
+			taken[nameKey(m.path)] = true
+		}
+	}
 	for _, key := range keys {
+		if !moved[key] {
+			continue
+		}
 		members := groups[key]
 		paths := make([]string, len(members))
 		assignSuffix(taken, paths, func(k int) captureFile { return members[k].captureFile })

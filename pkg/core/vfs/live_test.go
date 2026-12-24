@@ -381,3 +381,36 @@ func TestLiveCountsFollowEdits(t *testing.T) {
 		t.Errorf("copied as edited: %v, want %v", got, want)
 	}
 }
+
+// An edit that moves only the photos onto a taken name renames their videos,
+// in the folders it left alone, too: a copied pair is known by its one name.
+func TestEditKeepsOneNameForAPairInTwoFolders(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	for _, s := range []source{
+		{"a/IMG_1.HEIC", "one", "2024:06:03 10:00:00", ""},
+		{"a/IMG_1.MOV", "one video", "2024:06:03 10:00:00", ""},
+		{"b/IMG_1.HEIC", "two", "2024:06:10 10:00:00", ""},
+		{"b/IMG_1.MOV", "two video", "2024:06:10 10:00:00", ""},
+	} {
+		h.addSource(t, s)
+	}
+	h.build(t, bySourceMedia(), nil)
+	tree, err := BuildTree(ctx, h.d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := folderIDs(t, h.d)
+	tree, _, err = applyEdit(tree, Edit{Op: OpMerge, Nodes: []int64{ids["2024/06_June/03/Photos"], ids["2024/06_June/10/Photos"]}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Confirm(ctx, h.d, tree); err != nil {
+		t.Fatal(err)
+	}
+	h.copyIn(t)
+	pairs, err := CopiedLivePairs(ctx, h.d)
+	if got, want := h.contents(t, pairs, err), map[string]string{"one": "one video", "two": "two video"}; !maps.Equal(got, want) {
+		t.Errorf("pairs = %v, want %v", got, want)
+	}
+}
