@@ -172,6 +172,8 @@ Settings and the plan are written together, but for folder rules, which wait for
 68. `[A]` `admin db --restore --yes` → data back, `.wandersort.db.before-restore` kept; with the database open elsewhere → refused.
 68b. `[A]` a library with only its backup, `admin db --restore --yes` killed at any moment → `add`, `copy` and `check` still refuse and name the restore, or the library is whole; never empty.
 68a. `[A]` `admin db --restore --yes` while another `wandersort` holds the library → the busy message of 70 alone, no "restore failed:" in front; exit 4.
+68c. `[A]` `admin left-out` → "Nothing is left out.", or each reason with its count and files; `--put-back <reason>` puts them back in the plan (with Organise edits waiting and a scan since they were left out, it asks first; `--yes` skips that); an unknown reason → exit 2.
+68d. `[A]` with a photo left out (`Session.LeaveOut`), `add` its folder again, then `copy` → neither it, a duplicate elsewhere, nor its `.MOV`/`.AAE` is copied; Organise counts it as "1 left out", in no folder.
 69. `[A]` `admin report` → zip in the current directory: `about.txt`, up to 5 recent logs (`$HOME` in place of the home directory), `errors.json`; `--include-db` adds the database; `--redact-paths` replaces paths and leaves logs out.
 
 ## 9. Concurrency & logs

@@ -52,6 +52,9 @@ func (m Model) header() string {
 		// the copy counts them too, so its total matches
 		right += fmt.Sprintf(" · %d more to %s", m.orphans, vfs.OrphanDir)
 	}
+	if m.leftOut > 0 {
+		right += fmt.Sprintf(" · %d left out", m.leftOut)
+	}
 	if n := len(m.draft.Edits()); n > 0 {
 		right += " · " + human.Plural(n, "edit", "edits")
 	}

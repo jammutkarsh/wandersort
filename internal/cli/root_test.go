@@ -61,6 +61,7 @@ func TestNewRootCmdWiresSubcommands(t *testing.T) {
 		{"admin"},
 		{"admin", "clear"},
 		{"admin", "db"},
+		{"admin", "left-out"},
 		{"admin", "report"},
 	}
 	for _, path := range want {
