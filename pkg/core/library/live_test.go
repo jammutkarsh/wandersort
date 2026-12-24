@@ -30,6 +30,12 @@ func TestLiveVideosFromReviewToLibrary(t *testing.T) {
 	// the content LeaveOut and a scan know the video by, before a copy and after
 	want := LiveVideo{video, contentOf(t, s, "IMG_1.mov")}
 	stale := openReview(t, s)
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := stale.LiveVideos(cancelled); !errors.Is(err, context.Canceled) {
+		t.Errorf("LiveVideos cancelled = %v, want context.Canceled", err)
+	}
+	// the review keeps nothing of a call that was cut short
 	if videos, err := stale.LiveVideos(ctx); err != nil || len(videos) != 2 || videos[photo] != want {
 		t.Fatalf("LiveVideos = %v, %v; want both pairs", videos, err)
 	}

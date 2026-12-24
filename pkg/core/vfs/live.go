@@ -8,10 +8,13 @@ package vfs
 import (
 	"cmp"
 	"context"
+	"encoding/json/v2"
 	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
+
+	"github.com/jmoiron/sqlx"
 
 	"github.com/jammutkarsh/wandersort/pkg/classifier"
 	"github.com/jammutkarsh/wandersort/pkg/db"
@@ -50,7 +53,10 @@ func PlannedLivePairs(ctx context.Context, database *db.DB) ([]LivePair, error) 
 	for _, e := range entries {
 		folderOf[e.FileID] = e.Folder
 	}
-	pairs := livePairs(ctx, files, captureKey)
+	pairs, err := livePairs(ctx, files, captureKey)
+	if err != nil {
+		return nil, err
+	}
 	for i, p := range pairs {
 		pairs[i].photoFolder, pairs[i].videoFolder = folderOf[p.photoID], folderOf[p.videoID]
 	}
@@ -71,14 +77,17 @@ func CopiedLivePairs(ctx context.Context, database *db.DB) ([]LivePair, error) {
 	files = slices.DeleteFunc(files, func(m masterFile) bool {
 		return m.MediaType == classifier.MediaTypeVideo && !m.hasExifTime()
 	})
-	return livePairs(ctx, files, func(_, name string) string { return captureStem(name) }), nil
+	return livePairs(ctx, files, func(_, name string) string { return captureStem(name) })
 }
 
 // livePairs pairs the videos of files, in path order, with their photos by the
 // plan's rule; key is pairLiveVideos'. Of several videos of one photo it takes
 // one in the photo's own folder, then the first by name; the rest stand alone.
-func livePairs(ctx context.Context, files []masterFile, key func(dir, name string) string) []LivePair {
+func livePairs(ctx context.Context, files []masterFile, key func(dir, name string) string) ([]LivePair, error) {
 	photoOf := groupCaptures(ctx, files, key)
+	if ctx.Err() != nil { // cut short, files are left with no time or device
+		return nil, ctx.Err()
+	}
 	otherFolder := func(video int) int {
 		if files[video].FileDir == files[photoOf[video]].FileDir {
 			return 0
@@ -99,7 +108,37 @@ func livePairs(ctx context.Context, files []masterFile, key func(dir, name strin
 		paired[photoOf[v]] = true
 		pairs = append(pairs, LivePair{Photo: fullPath(photo), Video: fullPath(video), VideoContent: video.FileHash, photoID: photo.FileID, videoID: video.FileID})
 	}
-	return pairs
+	return pairs, nil
+}
+
+// capture is one capture's files: a pairKey, of one volume, since two cards
+// mounted in turn at one path hold different captures.
+type capture struct{ key, volume string }
+
+// capturesOf is which capture each file is in, as the plan groups them: a photo,
+// its Live Photo video, edits and sidecars are one. A file on its own has none.
+func capturesOf(ctx context.Context, q sqlx.QueryerContext, fileIDs []int64) (map[int64]capture, error) {
+	list, err := json.Marshal(fileIDs)
+	if err != nil {
+		return nil, err
+	}
+	var files []masterFile
+	if err := sqlx.SelectContext(ctx, q, &files, masterColumns+`
+		WHERE fr.id IN (SELECT value FROM json_each(?))
+		ORDER BY fr.file_dir, fr.file_name, fr.volume_uuid`, string(list)); err != nil {
+		return nil, fmt.Errorf("read the files of one name: %w", err)
+	}
+	groupCaptures(ctx, files, captureKey)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	out := map[int64]capture{}
+	for _, m := range files {
+		if m.pairKey != "" {
+			out[m.FileID] = capture{m.pairKey, m.VolumeUUID}
+		}
+	}
+	return out, nil
 }
 
 // LiveCounts is how many of pairs each folder of tree holds both files of, its

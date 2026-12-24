@@ -285,6 +285,7 @@ func workOutLeftOut(ctx context.Context, q sqlx.QueryerContext, ignored, putting
 
 // groupCaptures gives each file the pairKey the plan would: a photo, its Live
 // Photo video and its sidecars share one. key and photoOf are pairLiveVideos'.
+// A cancelled ctx cuts it short: check ctx.Err() before using the answer.
 func groupCaptures(ctx context.Context, files []masterFile, key func(dir, name string) string) (photoOf map[int]int) {
 	deriveAll(ctx, files, Config{})
 	for i := range files {

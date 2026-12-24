@@ -2,9 +2,11 @@ package vfs
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"path"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jmoiron/sqlx"
@@ -382,35 +384,155 @@ func TestLiveCountsFollowEdits(t *testing.T) {
 	}
 }
 
-// An edit that moves only the photos onto a taken name renames their videos,
-// in the folders it left alone, too: a copied pair is known by its one name.
-func TestEditKeepsOneNameForAPairInTwoFolders(t *testing.T) {
-	ctx := context.Background()
-	h := newHarness(t)
-	for _, s := range []source{
-		{"a/IMG_1.HEIC", "one", "2024:06:03 10:00:00", ""},
-		{"a/IMG_1.MOV", "one video", "2024:06:03 10:00:00", ""},
-		{"b/IMG_1.HEIC", "two", "2024:06:10 10:00:00", ""},
-		{"b/IMG_1.MOV", "two video", "2024:06:10 10:00:00", ""},
+// targets is each planned file's path in the library, by content.
+func (h *harness) targets(t *testing.T) map[string]string {
+	t.Helper()
+	var rows []struct {
+		Content string `db:"file_hash"`
+		Target  string `db:"target_path"`
+	}
+	if err := h.d.SQL.Select(&rows, `SELECT fm.file_hash, ve.target_path
+		FROM virtual_fs_entries ve JOIN file_metadata fm ON fm.file_id = ve.file_id`); err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]string{}
+	for _, r := range rows {
+		out[r.Content] = r.Target
+	}
+	return out
+}
+
+// A merge that lands files on taken names renames them, and of the files in
+// other folders only the rest of a renamed file's own capture: a copied pair is
+// known by its one name, and a stranger of that name is nobody's business.
+func TestMergeRenamesOnlyWhatMovedAndItsCapture(t *testing.T) {
+	const june3, june10, sept = "2024:06:03 10:00:00", "2024:06:10 10:00:00", "2024:09:09 10:00:00"
+	photos, videos := []string{"03/Photos", "10/Photos"}, []string{"03/Videos", "10/Videos"}
+	for _, tc := range []struct {
+		name    string
+		files   []source
+		cfg     Config
+		merge   []string          // under 2024/06_June
+		renamed map[string]string // outside the merged folder: content → its name now
+	}{
+		{"another card's photo at the same path", []source{
+			{"a/IMG_1.JPG", "first", june3, ""}, {"DCIM/IMG_1.JPG", "second", june10, "ONE"}, {"DCIM/IMG_1.JPG", "stranger", sept, "TWO"},
+		}, DefaultConfig(), []string{"03", "10"}, nil},
+		{"a video of the same name months later", []source{
+			{"a/IMG_1.HEIC", "first", june3, ""}, {"b/IMG_1.HEIC", "second", june10, ""}, {"b/IMG_1.MOV", "stranger", sept, ""},
+		}, DefaultConfig(), []string{"03", "10"}, nil},
+		{"a stranger with a number already", []source{
+			{"a/IMG_1.HEIC", "first", june3, ""},
+			{"b/IMG_1.HEIC", "second", june10, ""},
+			{"c/IMG_1.MOV", "third", "2024:09:09 09:00:00", ""},
+			{"b/IMG_1.MOV", "stranger", sept, ""},
+		}, DefaultConfig(), []string{"03", "10"}, nil},
+		{"the photo's video", []source{
+			{"a/IMG_1.HEIC", "first", june3, ""},
+			{"a/IMG_1.MOV", "first video", june3, ""},
+			{"b/IMG_1.HEIC", "second", june10, ""},
+			{"b/IMG_1.MOV", "second video", june10, ""},
+		}, bySourceMedia(), photos, map[string]string{"second video": "IMG_1_2.MOV"}},
+		{"the video's photo and its sidecar", []source{
+			{"a/IMG_1.HEIC", "first", june3, ""},
+			{"a/IMG_1.MOV", "first video", june3, ""},
+			{"b/IMG_1.HEIC", "second", june10, ""},
+			{"b/IMG_1.MOV", "second video", june10, ""},
+			{"b/IMG_1.AAE", "sidecar", "", ""},
+		}, bySourceMedia(), videos, map[string]string{"second": "IMG_1_2.HEIC", "sidecar": "IMG_1_2.AAE"}},
+		{"the photo's video, not another card's", []source{
+			{"a/IMG_1.HEIC", "first", june3, ""},
+			{"DCIM/IMG_1.HEIC", "second", june10, "ONE"},
+			{"DCIM/IMG_1.MOV", "second video", june10, "ONE"},
+			{"DCIM/IMG_1.HEIC", "stranger", sept, "TWO"},
+			{"DCIM/IMG_1.MOV", "stranger's video", sept, "TWO"},
+		}, bySourceMedia(), photos, map[string]string{"second video": "IMG_1_2.MOV"}},
 	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			h := newHarness(t)
+			for _, s := range tc.files {
+				h.addSource(t, s)
+			}
+			h.build(t, tc.cfg, nil)
+			before := h.targets(t)
+			tree, err := BuildTree(ctx, h.d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids := folderIDs(t, h.d)
+			tree, _, err = applyEdit(tree, Edit{Op: OpMerge, Nodes: []int64{ids["2024/06_June/"+tc.merge[0]], ids["2024/06_June/"+tc.merge[1]]}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			planned, err := PlannedLivePairs(ctx, h.d)
+			pairs := h.contents(t, planned, err)
+			if err := Confirm(ctx, h.d, tree); err != nil {
+				t.Fatal(err)
+			}
+			after := h.targets(t)
+			for content, was := range before {
+				if slices.Contains(tc.merge, strings.TrimPrefix(path.Dir(was), "2024/06_June/")) {
+					continue // in a merged folder
+				}
+				want := was
+				if name := tc.renamed[content]; name != "" {
+					want = path.Dir(was) + "/" + name
+				}
+				if after[content] != want {
+					t.Errorf("%s was %s, is %s, want %s", content, was, after[content], want)
+				}
+			}
+			h.copyIn(t)
+			copied, err := CopiedLivePairs(ctx, h.d)
+			if got := h.contents(t, copied, err); !maps.Equal(got, pairs) {
+				t.Errorf("copied pairs = %v, want those planned, %v", got, pairs)
+			}
+		})
+	}
+}
+
+// cancelledAfter is a context that is cancelled once Err was asked so many times.
+type cancelledAfter struct {
+	context.Context
+	calls *int
+}
+
+func (c cancelledAfter) Err() error {
+	if *c.calls == 0 {
+		return context.Canceled
+	}
+	*c.calls--
+	return nil
+}
+
+// Cut short at any file, the pairs are an error, never a wrong answer: files
+// not reached have no time or device, and strangers of one name would pair.
+func TestLivePairsCancelledAreNoAnswer(t *testing.T) {
+	h := newHarness(t)
+	files := []source{
+		{"a/IMG_1.HEIC", "photo", shutter, ""},
+		{"a/IMG_1.MOV", "video", shutter, ""},
+		{"a/IMG_2.HEIC", "stranger", shutter, ""},
+		{"a/IMG_2.MOV", "stranger's video", "2024:09:09 10:00:00", ""},
+	}
+	for _, s := range files {
 		h.addSource(t, s)
 	}
-	h.build(t, bySourceMedia(), nil)
-	tree, err := BuildTree(ctx, h.d)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ids := folderIDs(t, h.d)
-	tree, _, err = applyEdit(tree, Edit{Op: OpMerge, Nodes: []int64{ids["2024/06_June/03/Photos"], ids["2024/06_June/10/Photos"]}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := Confirm(ctx, h.d, tree); err != nil {
-		t.Fatal(err)
-	}
-	h.copyIn(t)
-	pairs, err := CopiedLivePairs(ctx, h.d)
-	if got, want := h.contents(t, pairs, err), map[string]string{"one": "one video", "two": "two video"}; !maps.Equal(got, want) {
-		t.Errorf("pairs = %v, want %v", got, want)
+	h.build(t, DefaultConfig(), nil)
+	want := map[string]string{"photo": "video"}
+	for _, read := range []func(context.Context, *db.DB) ([]LivePair, error){PlannedLivePairs, CopiedLivePairs} {
+		for n := range len(files) + 1 {
+			calls := n
+			pairs, err := read(cancelledAfter{context.Background(), &calls}, h.d)
+			if n < len(files) && !errors.Is(err, context.Canceled) {
+				t.Errorf("cancelled at file %d: %v, %v; want it refused", n, pairs, err)
+			}
+		}
+		pairs, err := read(context.Background(), h.d)
+		if got := h.contents(t, pairs, err); !maps.Equal(got, want) {
+			t.Errorf("pairs = %v, want %v", got, want)
+		}
+		h.copyIn(t)
 	}
 }
