@@ -17,11 +17,12 @@ import (
 	"github.com/jammutkarsh/wandersort/pkg/config"
 	"github.com/jammutkarsh/wandersort/pkg/core/library"
 	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
+	"github.com/jammutkarsh/wandersort/pkg/core/workflow"
 	"github.com/jammutkarsh/wandersort/pkg/db"
 	"github.com/jammutkarsh/wandersort/pkg/db/dbtest"
+	"github.com/jammutkarsh/wandersort/pkg/location"
 	"github.com/jammutkarsh/wandersort/pkg/lock"
 	"github.com/jammutkarsh/wandersort/pkg/logger"
-	"github.com/jammutkarsh/wandersort/pkg/path"
 	"github.com/jammutkarsh/wandersort/pkg/tui"
 )
 
@@ -72,7 +73,7 @@ func fakeProposal(t *testing.T, a *app) {
 // this runs the real path rather than faking one. A non-nil err fails the run.
 func finishedScan(t *testing.T, err error) tui.ScanModel {
 	t.Helper()
-	m := tui.NewScanModel(tui.ScanConfig{Pipeline: func() error { return err }})
+	m := tui.NewScanModel(tui.ScanConfig{Pipeline: func(func(workflow.Step), func(workflow.Progress)) error { return err }})
 	for _, msg := range flattenTeaCmd(m.Init()) {
 		next, _ := m.Update(msg)
 		m = next.(tui.ScanModel)
@@ -127,7 +128,7 @@ func TestShellModel(t *testing.T) {
 			m.screens[tabScan], m.screens[tabSettings] = scan, cfg
 			m.tab = tabSettings
 
-			event := tui.LogEventMsg{Event: logger.Event{Message: "hashing"}}
+			event := tui.LogEventMsg{Event: logger.Event{Message: "low disk"}}
 			m.Update(event)
 			if !scan.got(event) || !cfg.got(event) {
 				t.Errorf("log events must reach every live screen: scan=%v config=%v",
@@ -314,7 +315,7 @@ func TestShellModel(t *testing.T) {
 		// esc on a failed run goes back to its folders, listed again to fix.
 		{"EscFromAFailedScanKeepsItsFolders", func(t *testing.T) {
 			m := testShell(t)
-			scan := tui.NewScanModel(tui.ScanConfig{Paths: []string{"/pics"}, Pipeline: func() error { return errors.New("disk went away") }})
+			scan := tui.NewScanModel(tui.ScanConfig{Paths: []string{"/pics"}, Pipeline: func(func(workflow.Step), func(workflow.Progress)) error { return errors.New("disk went away") }})
 			for _, msg := range flattenTeaCmd(scan.Init()) {
 				next, _ := scan.Update(msg)
 				scan = next.(tui.ScanModel)
@@ -536,9 +537,11 @@ func TestShellModel(t *testing.T) {
 			m.refresh()
 			built := m.a.Work.Plan()
 			m.scanPlan = built
-			enter, _ := m.a.Work.StartRewrite()
-			done, _ := enter()
-			done()
+			noPlaces := func(context.Context) (*location.Resolver, error) { return nil, nil }
+			byDevice := func(s *config.Settings) error { s.Rules = []string{vfs.RuleDevice}; return nil }
+			if err := m.a.Session.UpdateSettings(m.ctx, m.a.OutputDir(), byDevice, noPlaces, false); err != nil {
+				t.Fatal(err)
+			}
 			next, _ := m.Update(replanDoneMsg{})
 			m = next.(shellModel)
 
@@ -817,8 +820,8 @@ func flattenTeaCmd(cmd tea.Cmd) []tea.Msg {
 	return []tea.Msg{msg}
 }
 
-// TestConfigSavedReplansOnlyOnAChange: a settings save re-plans at once,
-// without asking, but *only* when the settings really moved — a trip through
+// TestConfigSavedReplansOnlyOnAChange: with no edits waiting a settings save
+// re-plans at once, without asking, but *only* when the settings really moved — a trip through
 // the wizard that lands back where it started must not throw away the plan or
 // the review edits made against it.
 func TestConfigSavedReplansOnlyOnAChange(t *testing.T) {
@@ -860,42 +863,6 @@ func TestConfigSavedReplansOnlyOnAChange(t *testing.T) {
 			}
 			if m.screens[tabReview] != open || m.replanning() || cmd == nil {
 				t.Error("a save that changed nothing must not drop the open review or shut the plan")
-			}
-		})
-	}
-}
-
-// A change to ignored folders alone keeps the Organise edits, so the receipt
-// doesn't say they start over; a layout change does.
-func TestConfigSavedSaysWhenEditsStartOver(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		change    func(*testing.T, *config.Settings)
-		startOver bool
-	}{
-		{"an ignored folder", func(t *testing.T, s *config.Settings) {
-			if _, err := s.IgnoreFolder(path.New(), t.TempDir()); err != nil {
-				t.Fatal(err)
-			}
-		}, false},
-		{"the layout", func(_ *testing.T, s *config.Settings) { s.Rules = []string{"device"} }, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			m := testShell(t)
-			if err := m.a.Open(context.Background()); err != nil {
-				t.Fatal(err)
-			}
-			draft := filepath.Join(m.a.OutputDir(), vfs.DraftFileName)
-			if err := os.WriteFile(draft, []byte(`{"seq":1,"op":"drop"}`+"\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			s := m.a.Settings()
-			tc.change(t, &s)
-			m.a.settingsToSave = &s
-			m.settingsSaved("Settings saved.") // its Cmd saves; only the receipt is under test
-			v := ansi.Strip(m.screens[tabScan].View())
-			if got := strings.Contains(v, "start over"); got != tc.startOver {
-				t.Errorf("receipt says the edits start over: %v, want %v:\n%s", got, tc.startOver, v)
 			}
 		})
 	}

@@ -4,27 +4,31 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 
 	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
+	"github.com/jammutkarsh/wandersort/pkg/core/workflow"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/jammutkarsh/wandersort/pkg/human"
 	"github.com/jammutkarsh/wandersort/pkg/logger"
+	"github.com/jammutkarsh/wandersort/pkg/path"
 )
 
 // NothingNewMsg asks the shell to go back to the folder list with Text once a
 // scan has planned nothing to copy.
 type NothingNewMsg struct{ Text string }
 
-// LogEventMsg carries one logger.Event into the TUI. The scan command forwards
-// events from the TUI logger's sink into the program via program.Send.
+// LogEventMsg carries one warning or error from the TUI logger's sink into the program.
 type LogEventMsg struct{ Event logger.Event }
 
-// scanDoneMsg reports the pipeline goroutine returned.
+// scanStepMsg reports a step of the scan starting or ending.
+type scanStepMsg struct{ step workflow.Step }
+
+// scanDoneMsg reports the pipeline returned.
 type scanDoneMsg struct{ err error }
 
 // reviewReadyMsg reports ReviewNext (BuildTree and DB work) finished off the UI goroutine.
@@ -38,9 +42,9 @@ type OpenCopyMsg struct{}
 
 // ScanConfig wires the scan screen to the pipeline.
 type ScanConfig struct {
-	// Pipeline runs the scan (RunScan) and blocks until it finishes. Its
-	// user-facing/stream log lines must reach the screen via LogEventMsg.
-	Pipeline func() error
+	// Pipeline runs the scan and blocks until it finishes, calling onStep and
+	// onProgress as workflow.Deps does. Its warnings reach the screen as LogEventMsg.
+	Pipeline func(onStep func(workflow.Step), onProgress func(workflow.Progress)) error
 	// Cancel cancels the pipeline context on ctrl+c.
 	Cancel context.CancelFunc
 	// ReviewNext builds the review screen once the scan has returned; it is
@@ -63,9 +67,12 @@ type ScanModel struct {
 	review    Tab
 	reviewErr error
 
-	// cur is the stage key of the running phase, so a stream line's counts
-	// drive that phase's own bar — the stream carries no PhaseKey of its own
-	cur string
+	// events carries the run's steps and its end, in order; latest is its
+	// newest progress, drawn at each spinner tick so no file waits on the screen
+	events chan tea.Msg
+	latest *atomic.Pointer[workflow.Progress]
+	paths  *path.Resolver
+	cur    workflow.Phase // the step running
 
 	// quitting is a run stopped by ctrl+c: the app ends with it
 	quitting bool
@@ -137,22 +144,36 @@ func (m ScanModel) Paths() []string { return m.cfg.Paths }
 // history block once the session moves on from this scan.
 func (m ScanModel) Summary() []string { return m.sl.Summary() }
 
-// NewScanModel builds the scan screen; stage keys match logger.PhaseKey.
+// scanEvents is room for every step's start and end and the scan's end, so
+// the scan never waits for a screen that is gone.
+const scanEvents = 8
+
+// NewScanModel builds the scan screen; stage keys are the scan's phases.
 func NewScanModel(cfg ScanConfig) ScanModel {
 	sl := NewStageList(
 		nil,
-		&Stage{Key: "scan", Name: "Find files"},
-		&Stage{Key: "metadata", Name: "Read dates and places", HasBar: true},
-		&Stage{Key: "vfs", Name: "Sort into folders"},
+		&Stage{Key: string(workflow.PhaseWalk), Name: "Find files"},
+		&Stage{Key: string(workflow.PhaseRead), Name: "Read dates and places", HasBar: true},
+		&Stage{Key: string(workflow.PhasePlan), Name: "Sort into folders"},
 	)
-	return ScanModel{cfg: cfg, sl: sl}
+	return ScanModel{
+		cfg: cfg, sl: sl, paths: path.New(),
+		events: make(chan tea.Msg, scanEvents), latest: new(atomic.Pointer[workflow.Progress]),
+	}
 }
 
 func (m ScanModel) Init() tea.Cmd {
 	return tea.Batch(m.sl.Init(), func() tea.Msg {
-		return scanDoneMsg{err: m.cfg.Pipeline()}
-	})
+		m.events <- scanDoneMsg{err: m.cfg.Pipeline(
+			func(s workflow.Step) { m.events <- scanStepMsg{s} },
+			func(p workflow.Progress) { m.latest.Store(&p) },
+		)}
+		return nil
+	}, m.next)
 }
+
+// next waits for the scan's next step, or its end.
+func (m ScanModel) next() tea.Msg { return <-m.events }
 
 func (m ScanModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
@@ -163,7 +184,21 @@ func (m ScanModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		return m.handleKey(msg)
 	case LogEventMsg:
-		return m.handleEvent(msg.Event)
+		if msg.Event.UserFacing {
+			m.warnings = append(m.warnings, msg.Event.Message)
+		} else {
+			m.logWarnings++
+		}
+		return m, nil
+	case scanStepMsg:
+		key := string(msg.step.Phase)
+		if msg.step.Done {
+			m.sl.Done(key, msg.step.Text, "")
+		} else {
+			m.cur = msg.step.Phase
+			m.sl.Start(key, msg.step.Text)
+		}
+		return m, m.next
 	case reviewReadyMsg:
 		m.review, m.reviewErr = msg.model, msg.err
 		switch {
@@ -203,6 +238,10 @@ func (m ScanModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, func() tea.Msg { return SwitchMsg{Next: review, Open: true} }
 		}
 		return m, m.nothingNew()
+	}
+	if p := m.latest.Load(); p != nil && p.Phase == m.cur && p.File != "" {
+		m.sl.AddTail(m.paths.RelativeToHome(p.File))
+		m.sl.SetProgress(string(p.Phase), p.Done, p.Total)
 	}
 	return m, m.sl.Update(msg)
 }
@@ -301,55 +340,6 @@ func (m ScanModel) fetchReview() tea.Cmd {
 	}
 }
 
-func (m ScanModel) handleEvent(e logger.Event) (tea.Model, tea.Cmd) {
-	// phase transition: route to its stage row; strip " in <elapsed>" so the
-	// time shows once, in the right column
-	if p, ok := e.Attrs[logger.PhaseKey].(string); ok {
-		switch e.Attrs[logger.EventKey] {
-		case "start":
-			m.cur = p
-			m.sl.Start(p, e.Message)
-		case "done":
-			elapsed, _ := e.Attrs[logger.ElapsedKey].(string)
-			m.sl.Done(p, strings.TrimSuffix(e.Message, " in "+elapsed), elapsed)
-		}
-		return m, nil
-	}
-
-	// per-file feed line; metadata lines carry the running count
-	if e.Stream {
-		if f, ok := e.Attrs["file"].(string); ok {
-			m.sl.AddTail(f)
-		}
-		m.progress(e)
-		return m, nil
-	}
-
-	// Throttled progress milestones (plain-console lines) still move the bar —
-	// they're what's left if stream lines are ever filtered out.
-	if _, ok := toInt(e.Attrs["total"]); ok {
-		m.progress(e)
-		return m, nil
-	}
-
-	if e.Level >= slog.LevelWarn {
-		if e.UserFacing {
-			m.warnings = append(m.warnings, e.Message)
-		} else {
-			m.logWarnings++
-		}
-	}
-	return m, nil
-}
-
-// progress drives the running phase's bar from events carrying counts.
-func (m *ScanModel) progress(e logger.Event) {
-	total, _ := toInt(e.Attrs["total"])
-	if cur, ok := toInt(e.Attrs["extracted"]); ok {
-		m.sl.SetProgress(m.cur, cur, total)
-	}
-}
-
 func (m ScanModel) View() string {
 	var b strings.Builder
 	b.WriteString("\n")
@@ -358,7 +348,7 @@ func (m ScanModel) View() string {
 
 	switch m.state {
 	case scanRunning:
-		left := TimeLeft(m.sl.Remaining(m.cur))
+		left := TimeLeft(m.sl.Remaining(string(m.cur)))
 		if left != "" {
 			left += ". "
 		}
@@ -443,21 +433,6 @@ func (m ScanModel) keyFooter() string {
 		return Footer(KeyHint("esc", "back"), m.w)
 	}
 	return Footer(KeyHint("ctrl+c", "quit"), m.w)
-}
-
-// --- small helpers ---
-
-func toInt(v any) (int, bool) {
-	switch n := v.(type) {
-	case int:
-		return n, true
-	case int64:
-		return int(n), true
-	case float64:
-		return int(n), true
-	default:
-		return 0, false
-	}
 }
 
 func clamp(v, lo, hi int) int {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -144,26 +145,25 @@ func TestFilePersistPrunes(t *testing.T) {
 	}
 }
 
+// The full-screen interface hears warnings and errors only, each saying
+// whether it is worded for the user; the file log has every line.
 func TestNewTUIRoutesToSinkAndFile(t *testing.T) {
 	dir := t.TempDir()
 	f := NewFile(dir)
 	t.Cleanup(func() { f.Close() })
 
 	var events []Event
-	sink := func(e Event) { events = append(events, e) }
-
-	l := NewTUI(f, sink)
-	l.Info("tui milestone", UserKey, true)
-	l.Debug("hidden from sink at info level")
+	l := NewTUI(f, func(e Event) { events = append(events, e) })
+	l.Debug("only in the file")
+	l.Info("a milestone", UserKey, true)
+	l.Warn("low disk", "free", 1)
+	l.Error("a folder is shut", UserKey, true)
 	f.Persist()
 
-	if len(events) != 1 {
-		t.Fatalf("expected exactly 1 event forwarded to sink, got %d: %+v", len(events), events)
+	if want := []Event{{Message: "low disk"}, {Message: "a folder is shut", UserFacing: true}}; !slices.Equal(events, want) {
+		t.Errorf("events = %+v, want %+v", events, want)
 	}
-	if events[0].Message != "tui milestone" {
-		t.Errorf("sink event message = %q, want %q", events[0].Message, "tui milestone")
-	}
-	if !strings.Contains(readOnlyLog(t, dir), "hidden from sink at info level") {
-		t.Errorf("file log should still capture the debug line NewTUI's sink filtered out")
+	if !strings.Contains(readOnlyLog(t, dir), "only in the file") {
+		t.Error("the file log misses a line the sink doesn't get")
 	}
 }

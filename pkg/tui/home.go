@@ -93,24 +93,19 @@ func modeStyle(mode FolderMode) lipgloss.Style {
 
 // FolderRuleMsg asks the shell to make Mode the rule for each folder in Dirs
 // (as added), in one save: no rule at all for ModeAdd. Removed says the
-// folders left the list. Confirmed says the user already agreed to what it
-// costs.
+// folders left the list.
 type FolderRuleMsg struct {
-	Dirs      []string
-	Mode      FolderMode
-	Removed   bool
-	Confirmed bool
-	// Refused is what the shell said about folders of the same drop it
-	// didn't save, carried across its question to the receipt
-	Refused []string
+	Dirs    []string
+	Mode    FolderMode
+	Removed bool
 }
 
 // HomeRulesMsg is the saved folder rules whose folders are here now, listed
 // on the Add tab.
 type HomeRulesMsg struct{ Rules []config.FolderRule }
 
-// HomeAskMsg puts a question up on the Add tab before something hard to undo.
-type HomeAskMsg struct{ Ask Ask }
+// AskMsg puts a question up on the Add or Settings tab before something hard to undo.
+type AskMsg struct{ Ask Ask }
 
 // HomeConfig wires the home screen to the shell.
 type HomeConfig struct {
@@ -315,7 +310,7 @@ func (m HomeModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case HomeRulesMsg:
 		m.setRules(msg.Rules)
 		return m, nil
-	case HomeAskMsg:
+	case AskMsg:
 		m.ask = &msg.Ask
 		return m, nil
 	case folderPickedMsg:

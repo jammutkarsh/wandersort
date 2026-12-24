@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/jammutkarsh/wandersort/pkg/config"
+	"github.com/jammutkarsh/wandersort/pkg/core/library"
 	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
 	"github.com/jammutkarsh/wandersort/pkg/install"
 	"github.com/jammutkarsh/wandersort/pkg/location"
@@ -48,11 +49,16 @@ type settingsForm struct {
 	geonames func() (*location.Resolver, error)
 	paths    *path.Resolver
 
-	// base is the settings this edit started from, which the form shows;
-	// the save changes only what the form asks about, in the library dir it
-	// was opened on
+	// base is the settings this edit started from, which the form shows (a
+	// save still on its way included, which may yet be refused); the save
+	// changes only the answers that differ from it, in the library dir it was
+	// opened on
 	base config.Settings
 	dir  string
+	// baseRules is base's folder levels as the form answers them
+	baseRules []string
+	// creates: no library here yet, so the first save records every answer
+	creates bool
 
 	rulesField *tui.Field
 	ex         *settingsExamples
@@ -72,7 +78,8 @@ func (a *app) newSettingsForm(ctx context.Context, geonames func() (*location.Re
 		out:      paths.RelativeToHome(a.OutputDir()),
 		layout:   layoutChoice(s.Rules),
 		collapse: s.CollapseLevels, dateOnly: s.SavedPlacesDateOnly, mergeDays: s.MergeSameLocationDays,
-		home: s.HomeTown,
+		home:    s.HomeTown,
+		creates: a.DB() == nil && !a.LibraryExists(),
 	}
 	custom := s.Rules
 	if len(custom) == 0 || slices.Equal(custom, []string{vfs.RuleNone}) {
@@ -94,6 +101,7 @@ func (a *app) newSettingsForm(ctx context.Context, geonames func() (*location.Re
 		Description: "Tick the folders to make, top to bottom.",
 		Skip:        func() bool { return f.layout != customLayout },
 	}
+	f.baseRules = f.rules()
 	f.ex = &settingsExamples{answers: func() config.Settings {
 		answered := f.base
 		f.answer(f.home)(&answered)
@@ -160,6 +168,9 @@ func (f *settingsForm) layoutFields() []*tui.Field {
 		options = append(options, layoutName(l, " › "))
 	}
 	options = append(options, customLayout)
+	if slices.Equal(f.base.Rules, []string{vfs.RuleNone}) {
+		f.baseRules = f.base.Rules // the ticks shown are a suggestion: leaving them is an answer
+	}
 	return []*tui.Field{{
 		Kind:        tui.FieldSelect,
 		Title:       "How should folders be laid out?",
@@ -221,20 +232,37 @@ func (f *settingsForm) validateTown(s string) error {
 	return install.CheckTown(f.ctx, s, f.geonames)
 }
 
-// answer is the edit that sets the answers as they are now, home spelled as
-// given, and nothing else.
+// answer is the edit that sets the answers changed since the form opened, home
+// spelled as given, and nothing else.
 func (f *settingsForm) answer(home string) func(*config.Settings) {
 	rules, collapse, dateOnly, mergeDays := f.rules(), f.collapse, f.dateOnly, f.mergeDays
+	base, all := f.base, f.creates
+	newRules, newHome := !slices.Equal(rules, f.baseRules), f.home != base.HomeTown
 	return func(s *config.Settings) {
-		s.Rules = slices.Clone(rules)
-		s.CollapseLevels, s.SavedPlacesDateOnly, s.MergeSameLocationDays = collapse, dateOnly, mergeDays
-		s.SetHome(home)
+		if all || newRules {
+			s.Rules = slices.Clone(rules)
+		}
+		if all || collapse != base.CollapseLevels {
+			s.CollapseLevels = collapse
+		}
+		if all || dateOnly != base.SavedPlacesDateOnly {
+			s.SavedPlacesDateOnly = dateOnly
+		}
+		if all || mergeDays != base.MergeSameLocationDays {
+			s.MergeSameLocationDays = mergeDays
+		}
+		if all || newHome {
+			s.SetHome(home)
+		}
 	}
 }
 
-// save hands the answers to the shell, which sets them, and nothing else,
+// save hands the changed answers to the shell, which sets them, and nothing else,
 // on the settings of the library the form was opened on.
 func (f *settingsForm) save() error {
+	if f.a.replanning() { // another row's save: its state stays its own
+		return library.ErrReplanning
+	}
 	resolver, _ := f.geonames() // none: the typed town is kept as typed
 	home, err := resolver.TownName(f.ctx, f.home)
 	if err != nil {

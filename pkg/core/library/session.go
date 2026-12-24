@@ -232,6 +232,11 @@ var ErrLibraryChanged = errors.New("the library changed before these settings we
 // no longer holds: saving it would undo the change made since.
 var ErrSettingsChanged = errors.New("the settings changed since they were shown; nothing was saved, look again and save")
 
+// ErrDiscardsEdits refuses a settings save that would sort the files not copied
+// yet again while Organise edits wait, which it would lose: ask, then save with
+// overEdits.
+var ErrDiscardsEdits = errors.New("saving these settings would discard the edits made in Organise; nothing was saved")
+
 // ErrClosing refuses work once the session is shutting down.
 var ErrClosing = errors.New("shutting down")
 
@@ -275,16 +280,17 @@ func (e *BusyError) Unwrap() error { return ErrBusy }
 // and meanwhile refuses other saves and switches (ErrReplanning). A scan or
 // copy running refuses it (ErrBusy). places opens the location database the
 // plan names places from; it is waited for before the library is held, so a
-// download never keeps other work off the library. A change to some fields
-// only is UpdateSettings.
-func (s *Session) SaveSettings(ctx context.Context, dir string, base, settings config.Settings, places func(context.Context) (*location.Resolver, error)) error {
+// download never keeps other work off the library. A save that would discard
+// Organise edits is refused (ErrDiscardsEdits) unless overEdits. A change to
+// some fields only is UpdateSettings.
+func (s *Session) SaveSettings(ctx context.Context, dir string, base, settings config.Settings, places func(context.Context) (*location.Resolver, error), overEdits bool) error {
 	return s.UpdateSettings(ctx, dir, func(current *config.Settings) error {
 		if !current.Equal(base) {
 			return ErrSettingsChanged
 		}
 		*current = copySettings(settings)
 		return nil
-	}, places)
+	}, places, overEdits)
 }
 
 // UpdateSettings is SaveSettings for a change to part of the settings: edit
@@ -292,7 +298,10 @@ func (s *Session) SaveSettings(ctx context.Context, dir string, base, settings c
 // the library, so a front end never writes back a copy it read earlier. Two
 // changes asked for at once both land, and one asked for a library switched
 // away from is refused (ErrLibraryChanged). An edit that fails changes nothing.
-func (s *Session) UpdateSettings(ctx context.Context, dir string, edit func(*config.Settings) error, places func(context.Context) (*location.Resolver, error)) error {
+// Whether Organise edits would be lost is decided with the library held, after
+// every wait: ErrDiscardsEdits then changes nothing, and an open review stays
+// good. A draft that can't be read counts as edits, as in State.
+func (s *Session) UpdateSettings(ctx context.Context, dir string, edit func(*config.Settings) error, places func(context.Context) (*location.Resolver, error), overEdits bool) error {
 	ctx, cancel := s.bound(ctx)
 	defer cancel()
 	if s.Work.Rewriting() {
@@ -354,7 +363,14 @@ func (s *Session) UpdateSettings(ctx context.Context, dir string, edit func(*con
 			return err
 		}
 	} else {
+		// no edit lands from here on: a review refuses them during a rewrite
+		if !overEdits {
+			if n, err := vfs.CountEdits(dir); err != nil || n > 0 {
+				return ErrDiscardsEdits
+			}
+		}
 		s.log.Info("Settings changed — re-proposing the folder structure", logger.UserKey, true)
+		s.Work.plan.Add(1)
 		if _, err := vfs.Propose(ctx, s.DB(), resolver, cfg, resolved.FolderRules, s.log); err != nil {
 			return fmt.Errorf("re-plan: %w", err)
 		}
@@ -363,34 +379,6 @@ func (s *Session) UpdateSettings(ctx context.Context, dir string, edit func(*con
 	s.cfg.Settings = cfg.Settings
 	s.mu.Unlock()
 	return nil
-}
-
-// ReplansOverEdits reports whether saving edit now would re-plan while
-// Organise edits wait, so they would be lost: what a front end asks about
-// before it saves. An edit that fails says why. The edit may look at folders
-// on disk (the rule funcs do): call it off a UI goroutine.
-func (s *Session) ReplansOverEdits(ctx context.Context, edit func(*config.Settings) error) (bool, error) {
-	before := s.Settings()
-	after := copySettings(before)
-	if err := config.WithinBudget(ctx, func() error { return edit(&after) }); err != nil {
-		return false, err
-	}
-	if n, err := vfs.CountEdits(s.OutputDir()); err == nil && n == 0 {
-		return false, nil // unreadable counts as edits, as State does
-	}
-	if !after.SamePlan(before) {
-		return true, nil
-	}
-	if s.DB() == nil {
-		return false, nil
-	}
-	// an ignore alone re-plans when it would strand a duplicate (as UpdateSettings decides)
-	done, err := s.Work.StartOnLibrary()
-	if err != nil {
-		return false, err
-	}
-	defer done()
-	return vfs.IgnoringStrandsDuplicates(ctx, s.DB(), after.Resolved(ctx, s.DB(), config.DiskSpelling).IgnoredFolders())
 }
 
 // replans reports whether saving after over before re-plans; resolved is after,
@@ -742,7 +730,7 @@ type WorkGroup struct {
 	library sync.RWMutex
 	// rewrites counts plan rewrites registered and not yet ended
 	rewrites atomic.Int32
-	// plan counts changes to the plan ever registered (see Plan)
+	// plan counts changes to the plan (see Plan)
 	plan atomic.Uint64
 	// job is the scan or copy running, "" for none; guarded by mu
 	job Job
@@ -847,13 +835,14 @@ func (g *WorkGroup) StartOnLibrary() (done func(), err error) {
 }
 
 // StartRewrite registers work that replaces the library's whole plan: from
-// this call Rewriting is true until the work ends, and Plan moves on. enter,
-// called where the work runs, registers it with shutdown, waits for the work
-// already on the library, then holds it alone: rewrites run one at a time and
-// nothing else runs beside one. Shutdown waits only for a rewrite that
-// entered, so one never entered can't hang it; both calls refuse once shutdown
-// began (ErrClosing), and StartRewrite refuses while a job runs or holds the
-// library (*BusyError).
+// this call Rewriting is true until the work ends. The work moves Plan on just
+// before it replaces the plan, so work that ends up keeping it stales no
+// review. enter, called where the work runs, registers it with shutdown, waits
+// for the work already on the library, then holds it alone: rewrites run one at
+// a time and nothing else runs beside one. Shutdown waits only for a rewrite
+// that entered, so one never entered can't hang it; both calls refuse once
+// shutdown began (ErrClosing), and StartRewrite refuses while a job runs or
+// holds the library (*BusyError).
 func (g *WorkGroup) StartRewrite() (enter func() (done func(), err error), err error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -867,7 +856,6 @@ func (g *WorkGroup) StartRewrite() (enter func() (done func(), err error), err e
 		return nil, &BusyError{Job: g.holds[0]}
 	}
 	g.rewrites.Add(1)
-	g.plan.Add(1)
 	return func() (func(), error) {
 		stop, ok := g.Start()
 		if !ok {
@@ -886,7 +874,7 @@ func (g *WorkGroup) StartRewrite() (enter func() (done func(), err error), err e
 // Rewriting reports whether a plan rewrite is waiting or running.
 func (g *WorkGroup) Rewriting() bool { return g.rewrites.Load() > 0 }
 
-// Plan counts changes to the plan: a re-plan or job registered, a switch,
+// Plan counts changes to the plan: a job registered, a re-plan, a switch,
 // discard or restore. Anything built over the plan when Plan read n is stale
 // once it reads more.
 func (g *WorkGroup) Plan() uint64 { return g.plan.Load() }

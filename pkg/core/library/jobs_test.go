@@ -101,7 +101,7 @@ func TestStoppedScanKeepsEditsAfterAnIgnore(t *testing.T) {
 	if _, err := settings.IgnoreFolder(r, filepath.Join(base, "Screenshots")); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SaveSettings(ctx, s.OutputDir(), s.Settings(), settings, noPlaces); err != nil {
+	if err := s.SaveSettings(ctx, s.OutputDir(), s.Settings(), settings, noPlaces, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -143,7 +143,7 @@ func TestShutdownNeverWaitsOnAHungRuleFolder(t *testing.T) {
 	if _, err := settings.IgnoreFolder(path.New(), share); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SaveSettings(ctx, s.OutputDir(), s.Settings(), settings, noPlaces); err != nil {
+	if err := s.SaveSettings(ctx, s.OutputDir(), s.Settings(), settings, noPlaces, false); err != nil {
 		t.Fatal(err)
 	}
 	hung := make(chan struct{})
@@ -194,7 +194,7 @@ func TestAHungRuleFolderKeepsTheOthersApplying(t *testing.T) {
 	if _, err := settings.IgnoreFolder(r, filepath.Join(base, "Junk")); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SaveSettings(ctx, s.OutputDir(), s.Settings(), settings, noPlaces); err != nil {
+	if err := s.SaveSettings(ctx, s.OutputDir(), s.Settings(), settings, noPlaces, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Rename(filepath.Join(base, "Junk"), filepath.Join(base, "junk")); err != nil {
@@ -248,7 +248,7 @@ func TestScanNamesTheIgnoredFoldersItSkipped(t *testing.T) {
 	if _, err := settings.IgnoreFolder(r, filepath.Join(base, "Junk")); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SaveSettings(ctx, s.OutputDir(), s.Settings(), settings, noPlaces); err != nil {
+	if err := s.SaveSettings(ctx, s.OutputDir(), s.Settings(), settings, noPlaces, false); err != nil {
 		t.Fatal(err)
 	}
 	deps := workflow.Deps{

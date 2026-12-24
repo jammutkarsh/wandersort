@@ -232,6 +232,60 @@ func TestReviewSharedPerPlan(t *testing.T) {
 	}
 }
 
+// The review open is refused too while a save is about to replace its plan.
+func TestOpenReviewRefusedDuringARewrite(t *testing.T) {
+	ctx := context.Background()
+	s, _ := reviewSession(t)
+	open, err := s.Review(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enter, err := s.Work.StartRewrite()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Review(ctx, nil); !errors.Is(err, ErrReplanning) {
+		t.Errorf("review during a rewrite = %v, want ErrReplanning", err)
+	}
+	done, err := enter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	done()
+	if again, err := s.Review(ctx, nil); err != nil || again != open {
+		t.Errorf("review after a rewrite that kept the plan = %p, %v; want the one open, %p", again, err, open)
+	}
+}
+
+// A re-plan that fails has already dropped the edits' draft, so the review
+// open over them is stale: its edits could never be copied.
+func TestAFailedReplanLeavesTheReviewStale(t *testing.T) {
+	ctx := context.Background()
+	s, day := reviewSession(t)
+	dbtest.SeedHash(t, s.DB(), 1, "a")
+	r, err := s.Review(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Apply(vfs.Edit{Op: vfs.OpRename, Node: day, To: "Trip"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB().SQL.ExecContext(ctx, `CREATE TRIGGER no_plan BEFORE INSERT ON virtual_fs_entries
+		BEGIN SELECT RAISE(ABORT, 'the plan write fails'); END`); err != nil {
+		t.Fatal(err)
+	}
+	byDevice := func(st *config.Settings) error { st.Rules = []string{vfs.RuleDevice}; return nil }
+	if err := s.UpdateSettings(ctx, s.OutputDir(), byDevice, noPlaces, true); err == nil {
+		t.Fatal("the plan was written, want the write to fail")
+	}
+	if n, err := vfs.CountEdits(s.OutputDir()); err != nil || n != 0 {
+		t.Fatalf("%d edits left (%v), want the draft gone", n, err)
+	}
+	if !r.Stale() {
+		t.Error("the review whose edits are gone still counts as good")
+	}
+}
+
 // A review waits for the location database before it holds the library, and
 // shutdown stops the wait: a download never keeps a switch or a quit waiting.
 func TestReviewWaitsForPlacesOffTheLibrary(t *testing.T) {

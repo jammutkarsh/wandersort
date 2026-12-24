@@ -31,6 +31,23 @@ func Resolver(t testing.TB) *location.Resolver {
 	return resolver
 }
 
+// Location returns a started Coordinator whose Location is the real geonames
+// database; its exiftool may be missing. Call it before a test moves HOME.
+func Location(t testing.TB) *install.Coordinator {
+	t.Helper()
+	dir := depsDir(t)
+	c := install.New(install.Options{
+		ExecutablePath: filepath.Join(dir, "bin"),
+		LocationDBPath: filepath.Join(dir, config.LocationDBFileName),
+		Bundled:        true,
+	})
+	c.Start(context.Background())
+	if _, err := c.Location(context.Background()); err != nil {
+		t.Skipf("location.db unavailable (offline?): %v", err)
+	}
+	return c
+}
+
 // Exiftool returns the real exiftool the app installs, installing it once per
 // machine if missing.
 func Exiftool(t testing.TB) string {
