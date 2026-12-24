@@ -763,10 +763,15 @@ func pairLiveVideos(masters []masterFile, key func(dir, name string) string) (ph
 
 // otherName is 0 when a and b have one name but for the extension, else 1.
 func otherName(a, b *masterFile) int {
-	if strings.TrimSuffix(a.FileName, filepath.Ext(a.FileName)) == strings.TrimSuffix(b.FileName, filepath.Ext(b.FileName)) {
+	if sameStem(a.FileName, b.FileName) {
 		return 0
 	}
 	return 1
+}
+
+// sameStem reports whether two file names differ in their extension at most.
+func sameStem(a, b string) bool {
+	return strings.TrimSuffix(a, filepath.Ext(a)) == strings.TrimSuffix(b, filepath.Ext(b))
 }
 
 // nameKey is what two paths are compared by: NFC and case-folded, because

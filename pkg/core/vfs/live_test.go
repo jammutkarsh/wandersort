@@ -18,6 +18,7 @@ import (
 func bySourceMedia() Config {
 	cfg := DefaultConfig()
 	cfg.Rules = []string{RuleDate, RuleMedia}
+	cfg.CollapseLevels = false // also while there are photos only
 	return cfg
 }
 
@@ -547,5 +548,134 @@ func TestLivePairsCancelledAreNoAnswer(t *testing.T) {
 			t.Errorf("pairs = %v, want %v", got, want)
 		}
 		h.copyIn(t)
+	}
+}
+
+// A sidecar that waits for a copied photo keeps its name when a merge renumbers
+// a video: the copied photo keeps its own, and the plan had the sidecar go with
+// that photo, not with the one left out beside it.
+func TestMergeKeepsTheSidecarOfACopiedPhoto(t *testing.T) {
+	const june3, june10 = "2024:06:03 10:00:00", "2024:06:10 10:00:00"
+	for _, tc := range []struct {
+		name, other string // another photo of the capture, or of its name
+		otherDay    string // the day it was taken
+		waits       bool   // not left out
+		sidecar     string
+	}{
+		{"planned beside it", "IMG_E1.JPG", "10", false, "2024/06_June/10/Photos/IMG_1.AAE"},
+		{"planned beside it, the edit waiting", "IMG_E1.JPG", "10", true, "2024/06_June/10/Photos/IMG_1.AAE"},
+		{"planned beside it, the photo left out of the same name", "IMG_1.JPG", "10", false, "2024/06_June/10/Photos/IMG_1.AAE"},
+		{"planned with neither photo", "IMG_E1.JPG", "12", false, "orphan/IMG_1.AAE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			h := newHarness(t)
+			otherTaken := "2024:06:" + tc.otherDay + " 10:00:00"
+			for _, s := range []source{
+				{"a/IMG_1.HEIC", "first", june3, ""},
+				{"a/IMG_1.MOV", "first video", june3, ""},
+				{"b/IMG_1.HEIC", "kept", june10, ""},
+				{"b/IMG_1.AAE", "sidecar", "", ""},
+				{"b/" + tc.other, "other", otherTaken, ""},
+				{"b/IMG_1.MOV", "video", otherTaken, ""},
+			} {
+				h.addSource(t, s)
+			}
+			h.build(t, bySourceMedia(), nil)
+			ids := folderIDs(t, h.d)
+			tree, err := BuildTree(ctx, h.d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tree, _, err = applyEdit(tree, Edit{Op: OpMerge, Nodes: []int64{ids["2024/06_June/03/Videos"], ids["2024/06_June/"+tc.otherDay+"/Videos"]}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.copyIn(t, "kept")
+			if !tc.waits {
+				if _, _, err := LeaveOut(ctx, h.d, nil, []string{"other"}, "why"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := Confirm(ctx, h.d, tree); err != nil {
+				t.Fatal(err)
+			}
+			if got := h.targets(t); got["sidecar"] != tc.sidecar || path.Base(got["video"]) != "IMG_1_2.MOV" {
+				t.Errorf("sidecar is %s, video %s; want %s and a new number", got["sidecar"], got["video"], tc.sidecar)
+			}
+			// worked out again from the plan as it is named now
+			if _, _, err := LeaveOut(ctx, h.d, nil, []string{"first video"}, "why"); err != nil {
+				t.Fatal(err)
+			}
+			if got := h.toCopy(t); !slices.Contains(got, "sidecar") || slices.Contains(got, "other") != tc.waits {
+				t.Errorf("a copy brings in %v, want the sidecar and no photo left out", got)
+			}
+		})
+	}
+}
+
+// A photo and its video that both wait keep one name through a merge of the
+// videos, whatever photo of that name was copied before, and a sidecar goes with
+// its own photo.
+func TestMergeKeepsAWaitingPairBesideACopiedPhoto(t *testing.T) {
+	const june3, june10 = "2024:06:03 10:00:00", "2024:06:10 10:00:00"
+	first := []source{{"a/IMG_1.HEIC", "first", june3, ""}, {"a/IMG_1.MOV", "first video", june3, ""}}
+	for _, tc := range []struct {
+		name         string
+		copied, wait []source
+		photo, video string
+		names        map[string]string
+	}{
+		{
+			"an older import's",
+			[]source{{"old/IMG_1.JPG", "copied", "2024:06:10 08:00:00", ""}},
+			[]source{{"b/IMG_1.HEIC", "photo", june10, ""}, {"b/IMG_1.MOV", "video", june10, ""}, {"b/IMG_1.AAE", "sidecar", "", ""}},
+			"photo", "video",
+			map[string]string{"photo": "IMG_1_2.HEIC", "video": "IMG_1_2.MOV", "sidecar": "IMG_1_2.AAE"},
+		},
+		{
+			"the original of its edit",
+			[]source{{"b/IMG_1.HEIC", "copied", june10, ""}},
+			[]source{{"b/IMG_1.MOV", "video", june10, ""}, {"b/IMG_E1.HEIC", "edit", june10, ""}, {"b/IMG_E1.MOV", "edited video", june10, ""}},
+			"edit", "edited video",
+			map[string]string{"edit": "IMG_E1_2.HEIC", "edited video": "IMG_E1_2.MOV"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			h := newHarness(t)
+			for _, s := range tc.copied {
+				h.addSource(t, s)
+			}
+			h.build(t, bySourceMedia(), nil)
+			h.copyIn(t)
+			for _, s := range slices.Concat(first, tc.wait) {
+				h.addSource(t, s)
+			}
+			h.build(t, bySourceMedia(), nil)
+			tree, err := BuildTree(ctx, h.d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids := folderIDs(t, h.d)
+			tree, _, err = applyEdit(tree, Edit{Op: OpMerge, Nodes: []int64{ids["2024/06_June/03/Videos"], ids["2024/06_June/10/Videos"]}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := Confirm(ctx, h.d, tree); err != nil {
+				t.Fatal(err)
+			}
+			got := h.targets(t)
+			for content, want := range tc.names {
+				if path.Base(got[content]) != want {
+					t.Errorf("%s is %s, want %s", content, got[content], want)
+				}
+			}
+			h.copyIn(t)
+			pairs, err := CopiedLivePairs(ctx, h.d)
+			if got := h.contents(t, pairs, err); got[tc.photo] != tc.video {
+				t.Errorf("copied pairs = %v, want %s with its %s", got, tc.photo, tc.video)
+			}
+		})
 	}
 }
