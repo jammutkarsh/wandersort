@@ -42,7 +42,7 @@ func TestLiveVideosFromReviewToLibrary(t *testing.T) {
 		t.Fatalf("LiveVideos = %v, %v; want both pairs", videos, err)
 	}
 
-	if _, _, err := s.LeaveOut(ctx, s.OutputDir(), []string{contentOf(t, s, "IMG_2.jpg")}, "Blurry"); err != nil {
+	if _, err := s.LeaveOut(ctx, s.OutputDir(), []string{contentOf(t, s, "IMG_2.jpg")}, "Blurry"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := stale.LiveVideos(ctx); !errors.Is(err, ErrStaleReview) {

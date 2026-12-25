@@ -355,7 +355,7 @@ func (s *Session) UpdateSettings(ctx context.Context, dir string, edit func(*con
 	cfg := s.Configuration()
 	cfg.Settings = settings
 	if settings.SamePlan(before) {
-		changed, err := vfs.SaveFolderRules(ctx, s.DB(), before, settings, func() []string { return s.ignored(ctx, settings) })
+		changed, err := vfs.SaveFolderRules(ctx, s.DB(), before, settings, func() []config.FolderRule { return s.folderRules(ctx, settings) })
 		if err != nil {
 			return err
 		}
@@ -383,17 +383,22 @@ func (s *Session) UpdateSettings(ctx context.Context, dir string, edit func(*con
 	return nil
 }
 
-// ErrRulesWait refuses a copy that would go against folder rules saved since
-// the plan was made: a scan, of no folder at all too, sorts by them.
-var ErrRulesWait = errors.New("folder rules changed since the last scan; scan again before copying")
+// ErrRulesWait refuses a copy that would go against the folder rules: some were
+// saved since the plan was made, or a photo left out that stays in a folder
+// copied as is has no place in it. A scan, of no folder at all too, sorts by them.
+var ErrRulesWait = errors.New("the files aren't sorted by the folder rules yet; scan again before copying")
 
 // unlooked is a config.Spell that looks at no disk, so a UI goroutine may use
 // it: a rule takes its folder's every spelling recorded, letter case aside.
 func unlooked(string) (string, error) { return "", config.ErrNoAnswer }
 
 // rulesWait reports whether folder rules saved since the plan was made change
-// what a copy does (vfs.RulesWait), their folders spelled as spell says.
+// what a copy does (vfs.RulesWait), their folders spelled as spell says, or a
+// folder copied as is wouldn't be whole (vfs.AsIsWaits).
 func rulesWait(ctx context.Context, d *db.DB, spell config.Spell) (bool, error) {
+	if waits, err := vfs.AsIsWaits(ctx, d); err != nil || waits {
+		return waits, err
+	}
 	rules, waiting, err := config.PlanRules(ctx, d)
 	if err != nil || !waiting {
 		return false, err
@@ -653,7 +658,8 @@ type State struct {
 	// out) waiting or running.
 	Replanning bool
 	// RulesWait is true when folder rules saved since the plan was made change
-	// what a copy does: it is refused (ErrRulesWait) until a scan, which needs
+	// what a copy does, or the plan lacks a photo that a folder copied as is keeps
+	// though it is left out: it is refused (ErrRulesWait) until a scan, which needs
 	// no folder.
 	RulesWait bool
 }

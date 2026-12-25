@@ -17,51 +17,62 @@ type LeftOutFile struct {
 	Label   string `db:"label"`     // why, as LeaveOut was given it
 	Added   string `db:"added_at"`  // wall clock, as db.FormatTime writes it
 	Path    string `db:"-"`         // full, of one file with it; "" when none is recorded any more
+	// AsIs is true when it is copied all the same, from a folder copied as is
+	// (Path): on the list, but not left out while that rule stands
+	AsIs bool `db:"as_is"`
 }
 
 // LeaveOut keeps every file of contents (a LibraryFile.Content each, any
-// number) out of the library in dir, with label saying why: every copy of
-// them, copy-as-is folders included, now and on every later scan, until
-// PutBack. A photo takes its Live Photo video and sidecars with it, unless
-// another photo of the same capture stays. Files already copied stay.
+// number) out of the library in dir, with label saying why: every copy of them,
+// now and on every later scan, until PutBack. The photos of one shot go
+// together, whichever was asked for: a RAW, its JPG and an edited version
+// (IMG_E…), of one name, second and device in one folder, and their Live Photo
+// video and sidecars with them. Files already copied stay, and what is still to
+// copy of their shots does unless asked for by itself. So does every file in a
+// folder copied as is, which is copied whole: answer.AsIs names the contents
+// that are copied all the same, so say that they stay. The rule decides,
+// whenever it was made: take it away and what is on the list is left out there
+// too.
 //
 // No plan is made: the files are out of the review, its totals and any copy
 // once this returns, and Organise edits stay, those on a folder it empties too.
 // The plan changed, so an open review is stale (Review.Stale).
 //
-// added is the contents not left out before, what an undo puts back; one that
-// was keeps its first label and date. unknown is those the library has no
-// record of (never scanned, not read yet, or forgotten since): nothing is saved
-// for them, so ask again once a scan has read them. Refused beside a scan, copy
-// or check (*BusyError), for a library switched away from (ErrLibraryChanged)
-// and where there is none (ErrNotOpen).
-func (s *Session) LeaveOut(ctx context.Context, dir string, contents []string, label string) (added, unknown []string, err error) {
+// answer.Added is the contents not left out before, what an undo puts back, the
+// other photos of the shots among them; one that was keeps its first label and
+// date. answer.Unknown is those the library has no record of (never scanned,
+// not read yet, or forgotten since): nothing is saved for them, so ask again
+// once a scan has read them. Refused beside a scan, copy or check (*BusyError),
+// for a library switched away from (ErrLibraryChanged) and where there is none
+// (ErrNotOpen).
+func (s *Session) LeaveOut(ctx context.Context, dir string, contents []string, label string) (answer vfs.LeaveOutAnswer, err error) {
 	ctx, cancel := s.bound(ctx)
 	defer cancel()
 	done, err := s.rewrite(ctx, dir)
 	if err != nil {
-		return nil, nil, err
+		return vfs.LeaveOutAnswer{}, err
 	}
 	defer done()
-	added, unknown, err = vfs.LeaveOut(ctx, s.DB(), s.ignored(ctx, s.Settings()), contents, label)
-	if err != nil || len(added) > 0 {
+	answer, err = vfs.LeaveOut(ctx, s.DB(), s.folderRules(ctx, s.Settings()), contents, label)
+	if err != nil || len(answer.Added) > 0 {
 		s.Work.plan.Add(1)
 	}
-	return added, unknown, err
+	return answer, err
 }
 
-// PutBack takes contents off the list LeaveOut made, for the library in dir.
-// One not on it is skipped, without an error: so is a video or sidecar the Left
-// out row shows because its photo is out, which comes back with that photo.
-// Until a plan is made again the files are still where the plan had them, so
-// they are back there once this returns and Organise edits stay. Unless the
-// list ends up empty it reads every file not copied yet, about as long as
-// LeaveOut takes, so put many back in one call. A plan made since has no place
-// for them: a new one is made, as for a settings change (see UpdateSettings),
-// refused with ErrDiscardsEdits, nothing changed, while Organise edits wait,
-// unless overEdits. Only then is places asked for the location database that
-// plan names places from, with the library free meanwhile. The plan changed
-// either way. Refused as LeaveOut is.
+// PutBack takes contents off the list LeaveOut made, for the library in dir,
+// and with a photo every other of its shot, whichever was left out. One not on
+// it is skipped, without an error: so is a video or sidecar the Left out row
+// shows because its photo is out, which comes back with that photo. Until a
+// plan is made again the files are still where the plan had them, so they are
+// back there once this returns and Organise edits stay. Unless the list ends up
+// empty it reads every file not copied yet, about as long as LeaveOut takes, so
+// put many back in one call. A plan made since has no place for them: a new one
+// is made, as for a settings change (see UpdateSettings), refused with
+// ErrDiscardsEdits, nothing changed, while Organise edits wait, unless
+// overEdits. Only then is places asked for the location database that plan
+// names places from, with the library free meanwhile. The plan changed either
+// way. Refused as LeaveOut is.
 func (s *Session) PutBack(ctx context.Context, dir string, contents []string, places func(context.Context) (*location.Resolver, error), overEdits bool) error {
 	ctx, cancel := s.bound(ctx)
 	defer cancel()
@@ -90,7 +101,7 @@ func (s *Session) putBack(ctx context.Context, dir string, contents []string, ov
 	}
 	defer done()
 	cfg := s.Configuration()
-	replan, err = vfs.PutBack(ctx, s.DB(), s.ignored(ctx, cfg.Settings), contents)
+	replan, err = vfs.PutBack(ctx, s.DB(), s.folderRules(ctx, cfg.Settings), contents)
 	if err != nil || !replan {
 		s.Work.plan.Add(1)
 		return false, err
@@ -110,10 +121,10 @@ func (s *Session) putBack(ctx context.Context, dir string, contents []string, ov
 	return false, nil
 }
 
-// ignored is the folders settings ignore as a copy matches them: every spelling,
+// folderRules is settings' folder rules as a copy matches them: every spelling,
 // looked up on disk for a bounded time.
-func (s *Session) ignored(ctx context.Context, settings config.Settings) []string {
-	return settings.Resolved(ctx, s.DB(), config.DiskSpelling).IgnoredFolders()
+func (s *Session) folderRules(ctx context.Context, settings config.Settings) []config.FolderRule {
+	return settings.Resolved(ctx, s.DB(), config.DiskSpelling).FolderRules
 }
 
 // rewrite holds the library in dir, opened if it is there, for a change to its
@@ -160,11 +171,12 @@ func (s *Session) LeftOut(ctx context.Context) (dir string, files []LeftOutFile,
 	}
 	if err := s.DB().SQL.SelectContext(ctx, &rows, `
 		SELECT lo.file_hash, lo.label, lo.added_at, COALESCE(fr.file_dir, '') AS file_dir,
-			COALESCE(fr.file_name, '') AS file_name, COALESCE(fr.placed, 0) AS placed
+			COALESCE(fr.file_name, '') AS file_name, COALESCE(fr.placed, 0) AS placed,
+			COALESCE(fr.placed = 0 AND fr.id IN (SELECT file_id FROM left_out_as_is), 0) AS as_is
 		FROM left_out lo
 		LEFT JOIN file_metadata fm ON fm.file_hash = lo.file_hash
 		LEFT JOIN file_registry fr ON fr.id = fm.file_id
-		ORDER BY lo.rowid, fr.placed DESC, fr.id`); err != nil {
+		ORDER BY lo.rowid, fr.placed DESC, as_is DESC, fr.id`); err != nil {
 		return "", nil, fmt.Errorf("list the files left out: %w", err)
 	}
 	dir = s.OutputDir()

@@ -232,3 +232,16 @@ func TestElectMastersKeepsMD5Twins(t *testing.T) {
 		t.Errorf("elected %v, %d groups; want both and no group", electedNames(masters), groups)
 	}
 }
+
+// A copy in a folder copied as is wins over a better named one elsewhere,
+// whichever comes first: that folder is copied whole.
+func TestElectMastersPrefersAFolderCopiedAsIs(t *testing.T) {
+	asIs := masterFile{FileID: 1, FileDir: "/src/walls", FileName: "IMG_1 (1).JPG", absPath: "/src/walls/IMG_1 (1).JPG", FileHash: "same", sendTo: []string{"walls"}}
+	named := masterFile{FileID: 2, FileDir: "/src/Goa trip", FileName: "sunset.JPG", absPath: "/src/Goa trip/sunset.JPG", FileHash: "same"}
+	for _, rows := range [][]masterFile{{asIs, named}, {named, asIs}} {
+		masters, groups := electMasters(rows)
+		if len(masters) != 1 || masters[0].FileID != asIs.FileID || groups != 1 {
+			t.Errorf("elected %+v of %d groups, want the one copied as is", masters, groups)
+		}
+	}
+}

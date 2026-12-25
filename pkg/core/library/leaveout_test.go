@@ -18,6 +18,7 @@ import (
 	"github.com/jammutkarsh/wandersort/pkg/db/dbtest"
 	"github.com/jammutkarsh/wandersort/pkg/install/installtest"
 	"github.com/jammutkarsh/wandersort/pkg/location"
+	"github.com/jammutkarsh/wandersort/pkg/logger"
 	"github.com/jammutkarsh/wandersort/pkg/path"
 )
 
@@ -104,9 +105,9 @@ func TestLeftOutStaysOutUntilPutBack(t *testing.T) {
 	}
 	beach := contentOf(t, s, "beach.jpg")
 
-	added, unknown, err := s.LeaveOut(ctx, s.OutputDir(), []string{beach, "md5:not-scanned"}, "Blurry")
-	if err != nil || !slices.Equal(added, []string{beach}) || !slices.Equal(unknown, []string{"md5:not-scanned"}) {
-		t.Fatalf("LeaveOut = %v, %v, %v; want the beach added and the other unknown", added, unknown, err)
+	answer, err := s.LeaveOut(ctx, s.OutputDir(), []string{beach, "md5:not-scanned"}, "Blurry")
+	if err != nil || !slices.Equal(answer.Added, []string{beach}) || !slices.Equal(answer.Unknown, []string{"md5:not-scanned"}) {
+		t.Fatalf("LeaveOut = %+v, %v; want the beach added and the other unknown", answer, err)
 	}
 	if !stale.Stale() {
 		t.Error("the review open meanwhile still shows the photo and isn't stale")
@@ -171,7 +172,7 @@ func TestLeftOutStaysOutUntilPutBack(t *testing.T) {
 		t.Errorf("the library holds %v, want all three", got)
 	}
 	// leaving a copied photo out touches nothing in the library
-	if _, _, err := s.LeaveOut(ctx, s.OutputDir(), []string{beach}, "Blurry"); err != nil {
+	if _, err := s.LeaveOut(ctx, s.OutputDir(), []string{beach}, "Blurry"); err != nil {
 		t.Fatal(err)
 	}
 	scan() // finds its source again, a copy of what the library holds
@@ -186,22 +187,22 @@ func TestLeaveOutKeepsTheFirstLabel(t *testing.T) {
 	ctx := context.Background()
 	s, _ := scanned(t, t.TempDir(), "trip/beach.jpg", "trip/hut.jpg")
 	dir, beach, hut := s.OutputDir(), contentOf(t, s, "beach.jpg"), contentOf(t, s, "hut.jpg")
-	if _, _, err := s.LeaveOut(ctx, dir, []string{beach}, "Blurry"); err != nil {
+	if _, err := s.LeaveOut(ctx, dir, []string{beach}, "Blurry"); err != nil {
 		t.Fatal(err)
 	}
 	_, before, err := s.LeftOut(ctx)
 	if err != nil || len(before) != 1 || before[0].Label != "Blurry" || filepath.Base(before[0].Path) != "beach.jpg" {
 		t.Fatalf("LeftOut = %+v, %v; want the beach, blurry", before, err)
 	}
-	added, _, err := s.LeaveOut(ctx, dir, []string{hut, beach, hut}, "Doubles")
-	if err != nil || !slices.Equal(added, []string{hut}) {
-		t.Fatalf("added = %v, %v; want the hut alone", added, err)
+	answer, err := s.LeaveOut(ctx, dir, []string{hut, beach, hut}, "Doubles")
+	if err != nil || !slices.Equal(answer.Added, []string{hut}) {
+		t.Fatalf("LeaveOut = %+v, %v; want the hut alone added", answer, err)
 	}
 	r := openReview(t, s)
-	if again, _, err := s.LeaveOut(ctx, dir, []string{hut, beach}, "Other"); err != nil || len(again) != 0 || r.Stale() {
+	if again, err := s.LeaveOut(ctx, dir, []string{hut, beach}, "Other"); err != nil || len(again.Added) != 0 || r.Stale() {
 		t.Errorf("leaving the same out again = %v, %v, review stale %v; want nothing changed", again, err, r.Stale())
 	}
-	if err := s.PutBack(ctx, dir, added, noPlaces, false); err != nil {
+	if err := s.PutBack(ctx, dir, answer.Added, noPlaces, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, after, err := s.LeftOut(ctx); err != nil || !slices.Equal(after, before) {
@@ -229,7 +230,7 @@ func TestLeaveOutAndEdits(t *testing.T) {
 		}
 	}
 	rename()
-	if _, _, err := s.LeaveOut(ctx, dir, []string{beach}, "Blurry"); err != nil {
+	if _, err := s.LeaveOut(ctx, dir, []string{beach}, "Blurry"); err != nil {
 		t.Fatal(err)
 	}
 	edits("left out", 1)
@@ -239,7 +240,7 @@ func TestLeaveOutAndEdits(t *testing.T) {
 	}
 	edits("undone", 1)
 
-	if _, _, err := s.LeaveOut(ctx, dir, []string{beach}, "Blurry"); err != nil {
+	if _, err := s.LeaveOut(ctx, dir, []string{beach}, "Blurry"); err != nil {
 		t.Fatal(err)
 	}
 	scan()
@@ -270,7 +271,7 @@ func TestLeaveOutRefusals(t *testing.T) {
 	ctx := context.Background()
 	s := testSession(t)
 	both := func(dir string) map[string]error {
-		_, _, err := s.LeaveOut(ctx, dir, []string{"md5-of-a"}, "why")
+		_, err := s.LeaveOut(ctx, dir, []string{"md5-of-a"}, "why")
 		return map[string]error{"LeaveOut": err, "PutBack": s.PutBack(ctx, dir, []string{"md5-of-a"}, noPlaces, true)}
 	}
 	for name, err := range both(s.OutputDir()) {
@@ -335,10 +336,10 @@ func TestLeaveOutTakesAnyNumber(t *testing.T) {
 	all := slices.Collect(maps.Keys(hashes))
 
 	start := time.Now()
-	added, _, err := s.LeaveOut(ctx, s.OutputDir(), all, "why")
-	t.Logf("left %d out in %s", len(added), time.Since(start))
-	if err != nil || len(added) != n {
-		t.Fatalf("added %d (%v), want %d", len(added), err, n)
+	answer, err := s.LeaveOut(ctx, s.OutputDir(), all, "why")
+	t.Logf("left %d out in %s", len(answer.Added), time.Since(start))
+	if err != nil || len(answer.Added) != n {
+		t.Fatalf("added %d (%v), want %d", len(answer.Added), err, n)
 	}
 	start = time.Now()
 	st := s.State(ctx)
@@ -356,30 +357,85 @@ func TestLeaveOutTakesAnyNumber(t *testing.T) {
 	}
 }
 
-// A copy-as-is folder is no way round: what is left out stays out of it too.
-func TestLeaveOutInsideACopyAsIsFolder(t *testing.T) {
+// A folder copied as is is copied whole though a photo in it is left out, by a
+// rule made before or after; without the rule the photo is left out again. What
+// is counted, listed and copied agree at every step.
+func TestAFolderCopiedAsIsIsWhole(t *testing.T) {
 	ctx := context.Background()
-	base, err := path.New().RealPath(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	s, scan := scanned(t, base, "walls/one.jpg", "walls/two.jpg")
-	if err := s.UpdateSettings(ctx, s.OutputDir(), func(c *config.Settings) error {
-		_, err := vfs.CopyAsIs(c, path.New(), filepath.Join(base, "walls"))
-		return err
-	}, noPlaces, false); err != nil {
-		t.Fatal(err)
-	}
-	scan()
-	if _, _, err := s.LeaveOut(ctx, s.OutputDir(), []string{contentOf(t, s, "one.jpg")}, "why"); err != nil {
-		t.Fatal(err)
-	}
-	scan()
-	if _, err := s.Copy(ctx, execute.Options{}); err != nil {
-		t.Fatal(err)
-	}
-	if got := libraryFiles(t, s); !slices.Equal(got, []string{"walls/two.jpg"}) {
-		t.Errorf("the library holds %v, want walls/two.jpg alone", got)
+	for _, tc := range []struct {
+		name string
+		// what comes between, in order: rule, leave out, drop (the rule), scan
+		steps []string
+		// the end: copied files, and how many are left out
+		want    []string
+		leftOut int
+		waits   bool // a copy waits for a scan first
+	}{
+		{"the rule first", []string{"rule", "scan", "leave out"}, []string{"walls/one.jpg", "walls/two.jpg"}, 0, false},
+		{"the rule first, scanned again", []string{"rule", "scan", "leave out", "scan"}, []string{"walls/one.jpg", "walls/two.jpg"}, 0, false},
+		{"the rule first and taken away: never on the list", []string{"rule", "scan", "leave out", "drop"}, []string{"2024/06_June/03/one.jpg", "2024/06_June/03/two.jpg"}, 0, true},
+		{"the rule after", []string{"leave out", "rule"}, []string{"walls/one.jpg", "walls/two.jpg"}, 0, true},
+		{"the rule after a plan without the photo", []string{"leave out", "scan", "rule"}, []string{"walls/one.jpg", "walls/two.jpg"}, 0, true},
+		{"the rule taken away", []string{"leave out", "rule", "scan", "drop"}, []string{"2024/06_June/03/two.jpg"}, 1, true},
+		{"the rule taken away, scanned again", []string{"leave out", "rule", "scan", "drop", "scan"}, []string{"2024/06_June/03/two.jpg"}, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base, err := path.New().RealPath(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, scan := scanned(t, base, "walls/one.jpg", "walls/two.jpg")
+			walls := filepath.Join(base, "walls")
+			one := contentOf(t, s, "one.jpg")
+			for _, step := range tc.steps {
+				switch step {
+				case "scan":
+					scan()
+				case "leave out":
+					answer, err := s.LeaveOut(ctx, s.OutputDir(), []string{one}, "why")
+					ruled := tc.steps[0] == "rule"
+					if err != nil || slices.Contains(answer.Added, one) == ruled || slices.Contains(answer.AsIs, one) != ruled {
+						t.Fatalf("LeaveOut = %+v, %v; want one.jpg as is: %v", answer, err, ruled)
+					}
+				default:
+					if err := s.UpdateSettings(ctx, s.OutputDir(), func(c *config.Settings) error {
+						if step == "drop" {
+							c.DropFolderRule(path.New(), walls)
+							return nil
+						}
+						_, err := vfs.CopyAsIs(c, path.New(), walls)
+						return err
+					}, noPlaces, false); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if st := s.State(ctx); st.RulesWait != tc.waits || st.LeftOut != tc.leftOut {
+				t.Errorf("rules wait %v, %d left out; want %v and %d", st.RulesWait, st.LeftOut, tc.waits, tc.leftOut)
+			}
+			if tc.waits {
+				scan()
+			}
+			if st := s.State(ctx); st.Planned != len(tc.want) || st.LeftOut != tc.leftOut || st.RulesWait {
+				t.Errorf("%d planned, %d left out, rules wait %v; want %d and %d", st.Planned, st.LeftOut, st.RulesWait, len(tc.want), tc.leftOut)
+			}
+			if r := openReview(t, s); r.LeftOut.FileCount != tc.leftOut || len(inReview(t, r)) != len(tc.want) {
+				t.Errorf("the review has %d left out and shows %v; want %d and %d files", r.LeftOut.FileCount, inReview(t, r), tc.leftOut, len(tc.want))
+			}
+			_, listed, err := s.LeftOut(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n := len(slices.DeleteFunc(listed, func(f LeftOutFile) bool { return f.AsIs })); n != tc.leftOut {
+				t.Errorf("LeftOut lists %d files not copied as is, want %d", n, tc.leftOut)
+			}
+			if _, err := s.Copy(ctx, execute.Options{}); err != nil {
+				t.Fatal(err)
+			}
+			if got := libraryFiles(t, s); !slices.Equal(got, tc.want) {
+				t.Errorf("the library holds %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -418,8 +474,8 @@ func TestLeftOutInAFolderIgnoredForAWhile(t *testing.T) {
 			if tc.ignoredFirst {
 				setIgnored(t, s, junk, true)
 			}
-			if added, _, err := s.LeaveOut(ctx, dir, []string{a, c}, "why"); err != nil || len(added) != 2 {
-				t.Fatalf("LeaveOut = %v, %v; want both added", added, err)
+			if answer, err := s.LeaveOut(ctx, dir, []string{a, c}, "why"); err != nil || len(answer.Added) != 2 {
+				t.Fatalf("LeaveOut = %+v, %v; want both added", answer, err)
 			}
 			setIgnored(t, s, junk, true)
 			if err := s.PutBack(ctx, dir, []string{c}, noPlaces, false); err != nil {
@@ -461,7 +517,7 @@ func TestFolderRulesDecideTheVideoOfAPhotoLeftOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	scan()
-	if _, _, err := s.LeaveOut(ctx, s.OutputDir(), []string{contentOf(t, s, "IMG_1.jpg")}, "why"); err != nil {
+	if _, err := s.LeaveOut(ctx, s.OutputDir(), []string{contentOf(t, s, "IMG_1.jpg")}, "why"); err != nil {
 		t.Fatal(err)
 	}
 	for _, step := range []struct {
@@ -492,7 +548,7 @@ func TestTheVideoOfACopiedPhotoStillFollowsIt(t *testing.T) {
 		return func(t *testing.T, s *Session, _ string) {
 			t.Helper()
 			for _, name := range names {
-				if _, _, err := s.LeaveOut(ctx, s.OutputDir(), []string{contentOf(t, s, name)}, "why"); err != nil {
+				if _, err := s.LeaveOut(ctx, s.OutputDir(), []string{contentOf(t, s, name)}, "why"); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -521,23 +577,21 @@ func TestTheVideoOfACopiedPhotoStillFollowsIt(t *testing.T) {
 		name  string
 		files []string // the photo kept, the one left out, and the companion of both
 		fails bool     // the companion fails to copy; else the copy stops before it
-		after bool     // the photo is left out only once the copy ended
 		then  func(t *testing.T, s *Session, base string)
 		// the two photos were taken an hour apart, so the plan pairs the sidecar
 		// with neither; replan makes it again without the one left out
 		apart, replan bool
 	}{
-		{"stopped, an unrelated photo left out", live, false, false, leaveOut("hut.jpg"), false, false},
-		{"stopped, a folder rule saved", live, false, false, saveRule, false, false},
-		{"stopped, the layout saved", live, false, false, saveLayout, false, false},
-		{"stopped, another folder scanned", live, false, false, scanOther, false, false},
-		{"stopped, the photo left out after", live, false, true, leaveOut("IMG_E1.jpg"), false, false},
-		{"stopped, the copied photo left out too", live, false, false, leaveOut("IMG_1.jpg"), false, false},
-		{"failed, an unrelated photo left out", live, true, false, leaveOut("hut.jpg"), false, false},
-		{"failed, a folder rule saved", live, true, false, saveRule, false, false},
-		{"failed, the layout saved", live, true, false, saveLayout, false, false},
-		{"a raw photo's sidecar, an unrelated photo left out", raw, true, false, leaveOut("hut.jpg"), false, false},
-		{"a raw photo's sidecar, the layout saved", raw, true, false, saveLayout, false, false},
+		{"stopped, an unrelated photo left out", live, false, leaveOut("hut.jpg"), false, false},
+		{"stopped, a folder rule saved", live, false, saveRule, false, false},
+		{"stopped, the layout saved", live, false, saveLayout, false, false},
+		{"stopped, another folder scanned", live, false, scanOther, false, false},
+		{"stopped, the copied photo left out too", live, false, leaveOut("IMG_1.jpg"), false, false},
+		{"failed, an unrelated photo left out", live, true, leaveOut("hut.jpg"), false, false},
+		{"failed, a folder rule saved", live, true, saveRule, false, false},
+		{"failed, the layout saved", live, true, saveLayout, false, false},
+		{"a raw photo's sidecar, an unrelated photo left out", raw, true, leaveOut("hut.jpg"), false, false},
+		{"a raw photo's sidecar, the layout saved", raw, true, saveLayout, false, false},
 		{name: "an hour apart, stopped", files: apart, then: leaveOut("hut.jpg"), apart: true},
 		{name: "an hour apart, failed", files: apart, fails: true, then: leaveOut("hut.jpg"), apart: true},
 		{name: "an hour apart, planned again, stopped", files: apart, then: leaveOut("hut.jpg"), apart: true, replan: true},
@@ -567,7 +621,8 @@ func TestTheVideoOfACopiedPhotoStillFollowsIt(t *testing.T) {
 				}
 			}
 			scan() // plans by those times
-			if !tc.after {
+			// left out before the copy, a photo of the same shot takes the kept one along
+			if tc.apart {
 				leaveOut(out)(t, s, base)
 			}
 			if tc.replan {
@@ -576,11 +631,16 @@ func TestTheVideoOfACopiedPhotoStillFollowsIt(t *testing.T) {
 
 			copyCtx, stop := context.WithCancel(ctx)
 			defer stop()
-			source := filepath.Join(base, filepath.FromSlash(tc.files[2]))
+			missing := tc.files[2:]
+			if !tc.apart {
+				missing = tc.files[1:] // the photo left out later isn't in yet either
+			}
 			var o execute.Options
 			if tc.fails {
-				if err := os.WriteFile(source, []byte("unreadable"), 0o644); err != nil {
-					t.Fatal(err)
+				for _, rel := range missing {
+					if err := os.WriteFile(filepath.Join(base, filepath.FromSlash(rel)), []byte("unreadable"), 0o644); err != nil {
+						t.Fatal(err)
+					}
 				}
 			} else {
 				o.OnProgress = func(target string, _ int64, _, _ int) {
@@ -593,8 +653,10 @@ func TestTheVideoOfACopiedPhotoStillFollowsIt(t *testing.T) {
 			if got := copiedNames(t, s); !slices.Contains(got, kept) || slices.Contains(got, companion) {
 				t.Fatalf("the first copy brought in %v, want %s without %s", got, kept, companion)
 			}
-			writeSources(t, base, time.Date(2024, 6, 3, 12, 0, 0, 0, time.UTC), tc.files[2])
-
+			writeSources(t, base, time.Date(2024, 6, 3, 12, 0, 0, 0, time.UTC), missing...)
+			if !tc.apart {
+				leaveOut(out)(t, s, base)
+			}
 			tc.then(t, s, base)
 			if _, err := s.Copy(ctx, execute.Options{}); err != nil {
 				t.Fatal(err)
@@ -603,8 +665,243 @@ func TestTheVideoOfACopiedPhotoStillFollowsIt(t *testing.T) {
 			if !slices.Contains(got, companion) {
 				t.Errorf("the library holds %v, want %s beside %s", got, companion, kept)
 			}
-			if !tc.after && slices.Contains(got, out) {
+			if slices.Contains(got, out) {
 				t.Errorf("the library holds %v, but %s is left out", got, out)
+			}
+		})
+	}
+}
+
+// A shot stays left out over a restart and takes its RAW when a later scan
+// finds it; either puts both back. Once a copy that stopped has one half in the
+// library, the other is copied though that half is left out.
+func TestAShotLeftOutOverRestartsAndCopies(t *testing.T) {
+	ctx := context.Background()
+	exiftool := installtest.Exiftool(t)
+	when := time.Date(2024, 6, 3, 12, 0, 0, 0, time.UTC)
+	base, err := path.New().RealPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := testSession(t)
+	restart := func() {
+		s.Shutdown()
+		s = New(s.Configuration(), logger.NewNoopLogger(), nil)
+		t.Cleanup(s.Shutdown)
+		if err := s.Open(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scan := func() {
+		t.Helper()
+		for range 2 { // the second plans by the times set after the first
+			if _, err := s.Scan(ctx, []string{base}, false, workflow.Deps{
+				Exiftool: func(context.Context) (string, error) { return exiftool, nil }, Location: noPlaces,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.DB().SQL.Exec(`UPDATE file_metadata SET exif_date_time_original = '2024:06:03 12:00:00' WHERE file_id IN (SELECT id FROM file_registry WHERE placed = 0)`); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	check := func(step string, planned, leftOut int) {
+		t.Helper()
+		if st := s.State(ctx); st.Planned != planned || st.LeftOut != leftOut {
+			t.Errorf("%s: %d planned, %d left out; want %d and %d", step, st.Planned, st.LeftOut, planned, leftOut)
+		}
+	}
+	writeSources(t, base, when, "IMG_1.jpg")
+	scan()
+	jpg := contentOf(t, s, "IMG_1.jpg")
+	if _, err := s.LeaveOut(ctx, s.OutputDir(), []string{jpg}, "why"); err != nil {
+		t.Fatal(err)
+	}
+	restart()
+	check("restarted", 0, 1)
+	writeSources(t, base, when, "IMG_1.dng")
+	scan()
+	check("the RAW found", 0, 2)
+	restart()
+	raw := contentOf(t, s, "IMG_1.dng")
+	if err := s.PutBack(ctx, s.OutputDir(), []string{raw}, noPlaces, false); err != nil {
+		t.Fatal(err)
+	}
+	check("put back", 2, 0)
+
+	copyCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	_, _ = s.Copy(copyCtx, execute.Options{OnProgress: func(string, int64, int, int) { stop() }})
+	if got := copiedNames(t, s); !slices.Equal(got, []string{"IMG_1.dng"}) {
+		t.Fatalf("the stopped copy brought in %v, want the RAW alone", got)
+	}
+	if answer, err := s.LeaveOut(ctx, s.OutputDir(), []string{raw}, "why"); err != nil || !slices.Equal(answer.Added, []string{raw}) {
+		t.Errorf("LeaveOut of the RAW in the library = %+v, %v; want it alone added", answer, err)
+	}
+	scan() // its source is recorded again
+	check("the RAW in the library left out", 1, 0)
+	if _, err := s.Copy(ctx, execute.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := copiedNames(t, s); !slices.Equal(got, []string{"IMG_1.dng", "IMG_1.jpg"}) {
+		t.Errorf("the library holds %v, want both", got)
+	}
+}
+
+// A library that left files out before shots went together, and folders copied as
+// is stayed whole, opens and does both from its next scan on.
+func TestALibraryThatLeftFilesOutBeforeWholeShots(t *testing.T) {
+	ctx := context.Background()
+	base, err := path.New().RealPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, scan := scanned(t, base, "trip/IMG_1.dng", "trip/IMG_1.jpg", "trip/IMG_1.mov", "trip/IMG_2.jpg", "trip/IMG_2.mov", "walls/one.jpg", "zoo/hut.jpg")
+	if err := s.UpdateSettings(ctx, s.OutputDir(), func(c *config.Settings) error {
+		_, err := vfs.CopyAsIs(c, path.New(), filepath.Join(base, "walls"))
+		return err
+	}, noPlaces, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB().SQL.Exec(`UPDATE file_metadata SET exif_date_time_original = '2024:06:03 12:00:00'`); err != nil {
+		t.Fatal(err)
+	}
+	scan()
+	raw, jpg, second, wall := contentOf(t, s, "IMG_1.dng"), contentOf(t, s, "IMG_1.jpg"), contentOf(t, s, "IMG_2.jpg"), contentOf(t, s, "one.jpg")
+	for _, stmt := range []string{
+		`DROP TABLE left_out_as_is`,
+		`ALTER TABLE left_out DROP COLUMN shot`,
+		`DELETE FROM schema_migrations WHERE version = 9`,
+		`INSERT INTO left_out (file_hash, label, added_at) VALUES ('` + raw + `', 'Blurry', 'd'), ('` + second + `', 'Doubles', 'd'), ('` + wall + `', 'Blurry', 'd')`,
+		`INSERT INTO left_out_companions (file_id) SELECT id FROM file_registry WHERE file_name = 'IMG_2.mov'`,
+	} {
+		if _, err := s.DB().SQL.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+	if err := s.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	check := func(step string, planned, leftOut int) {
+		t.Helper()
+		if st := s.State(ctx); st.Planned != planned || st.LeftOut != leftOut {
+			t.Errorf("%s: %d planned, %d left out; want %d and %d", step, st.Planned, st.LeftOut, planned, leftOut)
+		}
+	}
+	check("opened, as it was", 3, 4)
+	scan()
+	// the shot whole with its video, the second with its own; the wall and hut stay
+	check("scanned", 2, 5)
+	hut := contentOf(t, s, "hut.jpg")
+	if _, err := s.LeaveOut(ctx, s.OutputDir(), []string{hut}, "why"); err != nil {
+		t.Fatal(err)
+	}
+	check("another left out", 1, 6)
+	if err := s.PutBack(ctx, s.OutputDir(), []string{jpg}, noPlaces, false); err != nil {
+		t.Fatal(err)
+	}
+	check("the shot put back by its other half", 4, 3)
+	if _, err := s.Copy(ctx, execute.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := copiedNames(t, s); !slices.Equal(got, []string{"IMG_1.dng", "IMG_1.jpg", "IMG_1.mov", "one.jpg"}) {
+		t.Errorf("the library holds %v, want the shot, its video and the wall", got)
+	}
+}
+
+// A photo left out whose copy in a folder copied as is has no place in the plan
+// yet would come from neither place: a copy waits for a scan, of no folder and
+// with the photo's drive or file gone too, and the scan ends the wait.
+func TestLeaveOutWaitsForThePhotoCopiedAsIs(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		// oldPlan is a plan that took the ordinary copy, as earlier versions
+		// did; else a scan stopped before its plan found the one copied as is
+		oldPlan bool
+		gone    string // removed before the scan that ends the wait
+	}{
+		{"a stopped scan", false, ""},
+		{"a stopped scan, the drive gone since", false, "."},
+		{"a stopped scan, the file gone since", false, "walls/one.jpg"},
+		{"an older plan", true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base, err := path.New().RealPath(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, scan := scanned(t, base, "trip/one.jpg", "walls/two.jpg")
+			if err := s.UpdateSettings(ctx, s.OutputDir(), func(c *config.Settings) error {
+				_, err := vfs.CopyAsIs(c, path.New(), filepath.Join(base, "walls"))
+				return err
+			}, noPlaces, false); err != nil {
+				t.Fatal(err)
+			}
+			scan()
+			exiftool := installtest.Exiftool(t)
+			deps := workflow.Deps{Exiftool: func(context.Context) (string, error) { return exiftool, nil }, Location: noPlaces}
+			same, err := os.ReadFile(filepath.Join(base, "trip", "one.jpg"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(base, "walls", "one.jpg"), same, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if tc.oldPlan {
+				scan()
+				if _, err := s.DB().SQL.Exec(`UPDATE virtual_fs_entries SET file_id = (SELECT id FROM file_registry WHERE file_name = 'one.jpg' AND file_dir LIKE '%/trip')
+					WHERE file_id = (SELECT id FROM file_registry WHERE file_name = 'one.jpg' AND file_dir LIKE '%/walls')`); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				stopping, stop := context.WithCancel(ctx)
+				defer stop()
+				halted := deps
+				halted.Location = func(ctx context.Context) (*location.Resolver, error) {
+					stop() // asked for as the plan begins
+					return nil, ctx.Err()
+				}
+				if _, err := s.Scan(stopping, []string{base}, false, halted); err == nil {
+					t.Fatal("the scan wasn't stopped")
+				}
+			}
+			one := contentOf(t, s, "one.jpg")
+			answer, err := s.LeaveOut(ctx, s.OutputDir(), []string{one}, "why")
+			if err != nil || !slices.Equal(answer.AsIs, []string{one}) {
+				t.Fatalf("LeaveOut = %+v, %v; want the photo to stay as is", answer, err)
+			}
+			if st := s.State(ctx); !st.RulesWait || st.CanCopy() {
+				t.Errorf("rules wait %v, can copy %v; want a scan asked for", st.RulesWait, st.CanCopy())
+			}
+			if _, err := s.Copy(ctx, execute.Options{}); !errors.Is(err, ErrRulesWait) {
+				t.Errorf("Copy = %v, want ErrRulesWait", err)
+			}
+
+			if tc.gone != "" {
+				if err := os.RemoveAll(filepath.Join(base, filepath.FromSlash(tc.gone))); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := s.Scan(ctx, nil, false, deps); err != nil {
+				t.Fatal(err)
+			}
+			if st := s.State(ctx); st.RulesWait || st.Planned != 2 || st.LeftOut != 0 {
+				t.Errorf("after a scan of no folder: rules wait %v, %d planned, %d left out; want no, 2 and 0", st.RulesWait, st.Planned, st.LeftOut)
+			}
+			if tc.gone != "" {
+				return
+			}
+			if _, err := s.Copy(ctx, execute.Options{}); err != nil {
+				t.Fatal(err)
+			}
+			if got := libraryFiles(t, s); !slices.Equal(got, []string{"walls/one.jpg", "walls/two.jpg"}) {
+				t.Errorf("the library holds %v, want walls whole", got)
+			}
+			if st := s.State(ctx); st.RulesWait {
+				t.Error("once it is in the library a copy still waits for a scan")
 			}
 		})
 	}

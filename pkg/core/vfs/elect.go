@@ -38,7 +38,8 @@ const (
 )
 
 // electMasters keeps one file per content and reports how many contents had
-// duplicates. rows must be in (file_dir, file_name) order, which makes ties
+// duplicates. A file in a folder copied as is (sendTo) wins over any elsewhere:
+// that folder is copied whole. rows must be in (file_dir, file_name) order, which makes ties
 // deterministic. Groups holding a placed file are dropped earlier, in SQL.
 func electMasters(rows []masterFile) (masters []masterFile, duplicateGroups int) {
 	type candidate struct {
@@ -55,6 +56,11 @@ func electMasters(rows []masterFile) (masters []masterFile, duplicateGroups int)
 		switch {
 		case !seen:
 			best[id] = candidate{idx: i, score: score, pathLen: pathLen, copies: 1}
+		case len(rows[i].sendTo) > 0 && len(rows[cur.idx].sendTo) == 0:
+			best[id] = candidate{idx: i, score: score, pathLen: pathLen, copies: cur.copies + 1}
+		case len(rows[i].sendTo) == 0 && len(rows[cur.idx].sendTo) > 0:
+			cur.copies++
+			best[id] = cur
 		case score > cur.score || (score == cur.score && pathLen < cur.pathLen):
 			best[id] = candidate{idx: i, score: score, pathLen: pathLen, copies: cur.copies + 1}
 		default:

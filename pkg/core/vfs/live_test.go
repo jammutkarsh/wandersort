@@ -303,6 +303,13 @@ func TestLivePairsWaitForBothFiles(t *testing.T) {
 	if copied, err := CopiedLivePairs(ctx, h.d); err != nil || len(copied) != 0 {
 		t.Errorf("copied = %v, %v; want none", copied, err)
 	}
+	// left out now, the photo stays in the library, and its video goes there too
+	if _, err := LeaveOut(ctx, h.d, nil, []string{"photo"}, "why"); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.toCopy(t); !slices.Equal(got, []string{"video"}) {
+		t.Errorf("a copy brings in %v, want the video", got)
+	}
 	h.copyIn(t, "video")
 	pairs, err := CopiedLivePairs(ctx, h.d)
 	if got := h.contents(t, pairs, err); got["photo"] != "video" {
@@ -310,27 +317,54 @@ func TestLivePairsWaitForBothFiles(t *testing.T) {
 	}
 }
 
-// A pair with a file left out is no pair, at once and in the next plan; the
-// video goes to the photo of its capture that stays, unless that has its own.
+// items is how many the whole tree counts.
+func (h *harness) items(t *testing.T, pairs []LivePair) (n int) {
+	t.Helper()
+	tree, err := BuildTree(context.Background(), h.d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sidecars, err := PlannedSidecars(context.Background(), h.d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := ItemCounts(tree, pairs, sidecars)
+	for _, top := range Shown(tree) {
+		n += counts[top.ID]
+	}
+	return n
+}
+
+// A pair with a file left out is no pair, at once and in the next plan. An
+// edited version goes with its original, and so do both their videos; another
+// photo of the name stays, and takes the video unless it has its own.
 func TestLivePairsWithoutTheFilesLeftOut(t *testing.T) {
 	ctx := context.Background()
 	live := []source{{"a/IMG_1.HEIC", "photo", shutter, ""}, {"a/IMG_1.MOV", "video", shutter, ""}}
-	edit := source{"a/IMG_E1.HEIC", "edit", shutter, ""}
-	editVideo := source{"a/IMG_E1.MOV", "edited video", shutter, ""}
+	with := func(more ...source) []source { return append(slices.Clone(live), more...) }
+	edit, editVideo := source{"a/IMG_E1.HEIC", "edit", shutter, ""}, source{"a/IMG_E1.MOV", "edited video", shutter, ""}
+	const later = "2024:06:03 10:00:03" // too late for the same shot
+	other, otherVideo := source{"a/IMG_E1.HEIC", "other", later, ""}, source{"a/IMG_E1.MOV", "other video", later, ""}
 	for _, tc := range []struct {
 		name  string
 		files []source
 		leave string
 		want  map[string]string
 		stay  []string // still copied
+		items int
 	}{
-		{"the photo", live, "photo", nil, nil},
-		{"the video", live, "video", nil, []string{"photo"}},
-		{"the original of an edit", append(slices.Clone(live), edit), "photo", map[string]string{"edit": "video"}, []string{"edit", "video"}},
+		{"the photo", live, "photo", nil, nil, 0},
+		{"the photo, its video found elsewhere too", with(source{"b/holiday.MOV", "video", shutter, ""}), "photo", nil, []string{"video"}, 1},
+		{"the video", live, "video", nil, []string{"photo"}, 1},
+		{"the original of an edit", with(edit), "photo", nil, nil, 0},
+		{"the edit", with(edit, editVideo), "edit", nil, nil, 0},
+		{"the edit's video", with(edit, editVideo), "edited video", map[string]string{"photo": "video"}, []string{"edit", "photo", "video"}, 2},
+		{"beside another photo", with(other), "photo", map[string]string{"other": "video"}, []string{"other", "video"}, 1},
 		{
-			"the original of an edit with its own video", append(slices.Clone(live), edit, editVideo), "photo",
-			map[string]string{"edit": "edited video"},
-			[]string{"edit", "edited video", "video"}, // the original's video on its own
+			"beside another photo with its own video", with(other, otherVideo), "photo",
+			map[string]string{"other": "other video"},
+			[]string{"other", "other video", "video"},
+			2, // the first one's video on its own
 		},
 	} {
 		for layout, cfg := range map[string]Config{"in one folder": DefaultConfig(), "in two folders": bySourceMedia()} {
@@ -339,7 +373,7 @@ func TestLivePairsWithoutTheFilesLeftOut(t *testing.T) {
 				h.addSource(t, s)
 			}
 			h.build(t, cfg, nil)
-			if _, _, err := LeaveOut(ctx, h.d, nil, []string{tc.leave}, "why"); err != nil {
+			if _, err := LeaveOut(ctx, h.d, nil, []string{tc.leave}, "why"); err != nil {
 				t.Fatal(err)
 			}
 			for _, when := range []string{"at once", "after the next plan"} {
@@ -350,8 +384,66 @@ func TestLivePairsWithoutTheFilesLeftOut(t *testing.T) {
 				if got := h.toCopy(t); !slices.Equal(got, tc.stay) {
 					t.Errorf("%s left out %s, %s: a copy brings in %v, want %v", tc.name, layout, when, got, tc.stay)
 				}
+				if got := h.items(t, pairs); got != tc.items {
+					t.Errorf("%s left out %s, %s: %d items, want %d", tc.name, layout, when, got, tc.items)
+				}
 				h.build(t, cfg, nil)
 			}
+		}
+	}
+}
+
+// A photo left out that stays, as its folder is copied as is, keeps its video:
+// one item in the plan when both are from that folder, and in the library
+// wherever they came from.
+func TestLivePairsOfAFolderCopiedAsIs(t *testing.T) {
+	ctx := context.Background()
+	rules := []config.FolderRule{{Source: "/src/asis", SendTo: "asis"}}
+	cfg := DefaultConfig()
+	cfg.SendTo = rules
+	live := []source{{"a/IMG_1.HEIC", "photo", shutter, ""}, {"a/IMG_1.MOV", "video", shutter, ""}}
+	with := func(more ...source) []source { return append(slices.Clone(live), more...) }
+	asIsPhoto, asIsVideo := source{"asis/IMG_1.HEIC", "photo", shutter, ""}, source{"asis/IMG_1.MOV", "video", shutter, ""}
+	pair := map[string]string{"photo": "video"}
+	for _, tc := range []struct {
+		name            string
+		files           []source
+		planned, copied map[string]string
+		items           int
+	}{
+		{"the pair is in it", []source{asIsPhoto, asIsVideo}, pair, pair, 1},
+		{"the pair is there too", with(asIsPhoto, asIsVideo), pair, pair, 1},
+		{"its photo is", with(asIsPhoto), nil, pair, 2},
+		{"its video is", with(asIsVideo), nil, nil, 1},
+		{
+			"the edit is", with(source{"a/IMG_E1.HEIC", "edit", shutter, ""}, source{"asis/IMG_E1.HEIC", "edit", shutter, ""}),
+			nil,
+			map[string]string{"edit": "video"},
+			2,
+		},
+	} {
+		h := newHarness(t)
+		for _, s := range tc.files {
+			h.addSource(t, s)
+		}
+		h.build(t, cfg, nil)
+		if _, err := LeaveOut(ctx, h.d, rules, []string{"photo"}, "why"); err != nil {
+			t.Fatal(err)
+		}
+		for _, when := range []string{"at once", "after the next plan"} {
+			pairs, err := PlannedLivePairs(ctx, h.d)
+			if got := h.contents(t, pairs, err); !maps.Equal(got, tc.planned) {
+				t.Errorf("%s, %s: planned %v, want %v", tc.name, when, got, tc.planned)
+			}
+			if got := h.items(t, pairs); got != tc.items {
+				t.Errorf("%s, %s: %d items, want %d", tc.name, when, got, tc.items)
+			}
+			h.build(t, cfg, nil)
+		}
+		h.copyIn(t, h.toCopy(t)...)
+		pairs, err := CopiedLivePairs(ctx, h.d)
+		if got := h.contents(t, pairs, err); !maps.Equal(got, tc.copied) {
+			t.Errorf("%s: copied %v, want %v", tc.name, got, tc.copied)
 		}
 	}
 }
@@ -653,7 +745,7 @@ func TestMergeKeepsTheSidecarOfACopiedPhoto(t *testing.T) {
 			}
 			h.copyIn(t, "kept")
 			if !tc.waits {
-				if _, _, err := LeaveOut(ctx, h.d, nil, []string{"other"}, "why"); err != nil {
+				if _, err := LeaveOut(ctx, h.d, nil, []string{"other"}, "why"); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -664,7 +756,7 @@ func TestMergeKeepsTheSidecarOfACopiedPhoto(t *testing.T) {
 				t.Errorf("sidecar is %s, video %s; want %s and a new number", got["sidecar"], got["video"], tc.sidecar)
 			}
 			// worked out again from the plan as it is named now
-			if _, _, err := LeaveOut(ctx, h.d, nil, []string{"first video"}, "why"); err != nil {
+			if _, err := LeaveOut(ctx, h.d, nil, []string{"first video"}, "why"); err != nil {
 				t.Fatal(err)
 			}
 			if got := h.toCopy(t); !slices.Contains(got, "sidecar") || slices.Contains(got, "other") != tc.waits {

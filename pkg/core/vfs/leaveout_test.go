@@ -6,6 +6,7 @@ import (
 	"path"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jammutkarsh/wandersort/pkg/classifier"
@@ -21,7 +22,7 @@ const shutter = "2024:06:03 10:00:00"
 
 func (h *harness) addSource(t *testing.T, s source) {
 	t.Helper()
-	media := map[string]string{".MOV": classifier.MediaTypeVideo, ".MP4": classifier.MediaTypeVideo, ".AAE": classifier.MediaTypeSidecar, ".XMP": classifier.MediaTypeSidecar}[path.Ext(s.path)]
+	media := map[string]string{".MOV": classifier.MediaTypeVideo, ".MP4": classifier.MediaTypeVideo, ".AAE": classifier.MediaTypeSidecar, ".XMP": classifier.MediaTypeSidecar, ".DNG": classifier.MediaTypeRaw}[path.Ext(s.path)]
 	if media == "" {
 		media = classifier.MediaTypeImage
 	}
@@ -60,14 +61,12 @@ func TestLeaveOutTakesEveryCopyAndCompanion(t *testing.T) {
 		leave []string
 		want  []string // still copied
 	}{
-		{"every copy, in a copy-as-is folder too", []source{
-			{"a/IMG_1.JPG", "photo", shutter, ""}, {"b/beach.JPG", "photo", shutter, ""}, {"asis/IMG_1.JPG", "photo", shutter, ""}, {"b/hut.JPG", "other", shutter, ""},
+		{"every copy", []source{
+			{"a/IMG_1.JPG", "photo", shutter, ""}, {"b/beach.JPG", "photo", shutter, ""}, {"c/IMG_1.JPG", "photo", shutter, ""}, {"b/hut.JPG", "other", shutter, ""},
 		}, []string{"photo"}, []string{"other"}},
 		{"a photo's video and sidecar", live, []string{"photo"}, nil},
 		{"a photo's video begun three seconds before it", []source{{"a/IMG_1.HEIC", "photo", "2024:06:03 10:00:03", ""}, {"a/IMG_1.MOV", "video", shutter, ""}}, []string{"photo"}, nil},
-		{"in a copy-as-is folder", []source{{"asis/IMG_1.HEIC", "photo", shutter, ""}, {"asis/IMG_1.MOV", "video", shutter, ""}, {"asis/IMG_1.XMP", "sidecar", "", ""}}, []string{"photo"}, nil},
-		{"not while another photo of the capture stays", with(source{"a/IMG_E1.JPG", "edited", shutter, ""}), []string{"photo"}, []string{"edited", "sidecar", "video"}},
-		{"once no photo of the capture stays", with(source{"a/IMG_E1.JPG", "edited", shutter, ""}), []string{"photo", "edited"}, nil},
+		{"not while a photo of the capture stays, its time unknown", with(source{"a/IMG_E1.JPG", "edited", "", ""}), []string{"photo"}, []string{"edited", "sidecar", "video"}},
 		{"beside a duplicate the plan didn't take", []source{
 			{"trip/beach.HEIC", "photo", shutter, ""}, {"DCIM/IMG_1.HEIC", "photo", shutter, ""}, {"DCIM/IMG_1.MOV", "video", shutter, ""},
 		}, []string{"photo"}, nil},
@@ -88,13 +87,12 @@ func TestLeaveOutTakesEveryCopyAndCompanion(t *testing.T) {
 				h.addSource(t, s)
 			}
 			cfg := DefaultConfig()
-			cfg.SendTo = []config.FolderRule{{Source: "/src/asis", SendTo: "asis"}}
 			h.build(t, cfg, nil)
 			before := h.toCopy(t)
 
-			added, unknown, err := LeaveOut(ctx, h.d, nil, tc.leave, "why")
-			if err != nil || len(added) != len(tc.leave) || len(unknown) != 0 {
-				t.Fatalf("LeaveOut = %v, %v, %v; want all of %v added", added, unknown, err, tc.leave)
+			answer, err := LeaveOut(ctx, h.d, nil, tc.leave, "why")
+			if err != nil || len(answer.Added) != len(tc.leave) || len(answer.Unknown) != 0 || len(answer.AsIs) != 0 {
+				t.Fatalf("LeaveOut = %+v, %v; want all of %v added", answer, err, tc.leave)
 			}
 			if got := h.toCopy(t); !slices.Equal(got, tc.want) {
 				t.Errorf("at once a copy brings in %v, want %v", got, tc.want)
@@ -125,6 +123,360 @@ func TestLeaveOutTakesEveryCopyAndCompanion(t *testing.T) {
 			if got := h.toCopy(t); !slices.Equal(got, before) {
 				t.Errorf("put back, a copy brings in %v, want %v", got, before)
 			}
+		})
+	}
+}
+
+// The photos of one shot go and come back together, whichever is asked for, with
+// what belongs to them: at once, after a plan, and once their files are gone.
+func TestLeaveOutTakesTheWholeShot(t *testing.T) {
+	ctx := context.Background()
+	companions := []source{{"a/IMG_1.MOV", "video", shutter, ""}, {"a/IMG_1.AAE", "sidecar", "", ""}}
+	raw, jpg, edited := source{"a/IMG_1.DNG", "raw", shutter, ""}, source{"a/IMG_1.JPG", "jpg", shutter, ""}, source{"a/IMG_E1.JPG", "edited", shutter, ""}
+	for _, photos := range [][]source{{raw, jpg}, {jpg, edited}, {raw, edited}, {raw, jpg, edited}} {
+		var contents []string
+		for _, p := range photos {
+			contents = append(contents, p.content)
+		}
+		slices.Sort(contents)
+		for _, asked := range contents {
+			for _, back := range contents {
+				t.Run(strings.Join(contents, "+")+", "+asked+" out, "+back+" back", func(t *testing.T) {
+					h := newHarness(t)
+					// a copy of the JPG alone elsewhere is of the shot too
+					for _, s := range append(slices.Concat(photos, companions), source{"b/IMG_9.JPG", photos[1].content, shutter, ""}) {
+						h.addSource(t, s)
+					}
+					h.build(t, DefaultConfig(), nil)
+					before := h.toCopy(t)
+					leaveOut := func() {
+						t.Helper()
+						answer, err := LeaveOut(ctx, h.d, nil, []string{asked}, "why")
+						slices.Sort(answer.Added)
+						if err != nil || !slices.Equal(answer.Added, contents) {
+							t.Fatalf("LeaveOut = %+v, %v; want %v added", answer, err, contents)
+						}
+						if got := h.toCopy(t); len(got) != 0 {
+							t.Fatalf("a copy brings in %v, want nothing", got)
+						}
+					}
+					leaveOut()
+					if replan, err := PutBack(ctx, h.d, nil, []string{back}); err != nil || replan || !slices.Equal(h.toCopy(t), before) {
+						t.Errorf("put back at once: %v, %v, a copy brings in %v; want %v", replan, err, h.toCopy(t), before)
+					}
+
+					leaveOut()
+					h.build(t, DefaultConfig(), nil)
+					if got := h.toCopy(t); len(got) != 0 {
+						t.Fatalf("after the next plan a copy brings in %v, want nothing", got)
+					}
+					if _, err := Propose(ctx, h.d, nil, &config.Configuration{Settings: config.DefaultSettings()}, nil, logger.NewNoopLogger(), back); err != nil {
+						t.Fatal(err)
+					}
+					if got := h.toCopy(t); !slices.Equal(got, before) {
+						t.Errorf("put back by a plan, a copy brings in %v, want %v", got, before)
+					}
+
+					leaveOut()
+					if _, err := h.d.SQL.Exec(`DELETE FROM file_registry`); err != nil {
+						t.Fatal(err)
+					}
+					var left int
+					if _, err := PutBack(ctx, h.d, nil, []string{back}); err != nil {
+						t.Fatal(err)
+					}
+					if err := h.d.SQL.Get(&left, `SELECT count(*) FROM left_out`); err != nil || left != 0 {
+						t.Errorf("put back with no file recorded, %d contents are still left out (%v)", left, err)
+					}
+				})
+			}
+		}
+	}
+}
+
+// Photos of one shot on the list that nothing ties yet, as an earlier version
+// left them, come back together all the same, and the next plan takes in the one
+// that isn't on it.
+func TestLeaveOutTiesAShotListedEarlier(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name   string
+		listed []string
+		back   string
+	}{
+		{"both listed", []string{"raw", "jpg"}, "raw"},
+		{"one listed, the other put back", []string{"raw"}, "jpg"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.addSource(t, source{"a/IMG_1.DNG", "raw", shutter, ""})
+			h.addSource(t, source{"a/IMG_1.JPG", "jpg", shutter, ""})
+			h.addSource(t, source{"a/hut.JPG", "hut", shutter, ""})
+			h.build(t, DefaultConfig(), nil)
+			list := func() {
+				t.Helper()
+				for _, content := range append(tc.listed, "hut") {
+					if _, err := h.d.SQL.Exec(`INSERT INTO left_out (file_hash, label, added_at) VALUES (?, 'why', 'd')`, content); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			list()
+			if replan, err := PutBack(ctx, h.d, nil, []string{tc.back}); err != nil || replan {
+				t.Fatalf("PutBack = %v, %v; want no plan needed", replan, err)
+			}
+			if got := h.toCopy(t); !slices.Equal(got, []string{"jpg", "raw"}) {
+				t.Errorf("put back, a copy brings in %v, want both", got)
+			}
+			if _, err := h.d.SQL.Exec(`DELETE FROM left_out`); err != nil {
+				t.Fatal(err)
+			}
+			list()
+			h.build(t, DefaultConfig(), nil)
+			if got := h.toCopy(t); len(got) != 0 {
+				t.Errorf("after the next plan a copy brings in %v, want nothing", got)
+			}
+			var shots int
+			if err := h.d.SQL.Get(&shots, `SELECT count(*) FROM left_out WHERE shot = 'jpg'`); err != nil || shots != 2 {
+				t.Errorf("%d photos are tied (%v), want both", shots, err)
+			}
+		})
+	}
+}
+
+// An undo puts back what the call left out, not a shot an earlier version left
+// out in part that the call only completed.
+func TestLeaveOutAnswersForItsOwnShots(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	for _, s := range []source{{"a/IMG_1.DNG", "raw", shutter, ""}, {"a/IMG_1.JPG", "jpg", shutter, ""}, {"a/IMG_2.JPG", "hut", shutter, ""}, {"a/IMG_E2.JPG", "hut edited", shutter, ""}} {
+		h.addSource(t, s)
+	}
+	h.build(t, DefaultConfig(), nil)
+	if _, err := h.d.SQL.Exec(`INSERT INTO left_out (file_hash, label, added_at) VALUES ('raw', 'why', 'd')`); err != nil {
+		t.Fatal(err)
+	}
+	answer, err := LeaveOut(ctx, h.d, nil, []string{"hut"}, "why")
+	if err != nil || !slices.Equal(answer.Added, []string{"hut", "hut edited"}) {
+		t.Errorf("LeaveOut = %+v, %v; want the hut and its edited version added", answer, err)
+	}
+	if got := h.toCopy(t); len(got) != 0 {
+		t.Errorf("a copy brings in %v, want nothing", got)
+	}
+	if _, err := PutBack(ctx, h.d, nil, answer.Added); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.toCopy(t); !slices.Equal(got, []string{"hut", "hut edited"}) {
+		t.Errorf("undone, a copy brings in %v, want the hut and its edited version", got)
+	}
+}
+
+// A copy waits for no photo that comes all the same: from another folder copied
+// as is, or that the library holds.
+func TestAsIsWaitsForNoPhotoOnItsWay(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.addSource(t, source{"walls/one.JPG", "photo", shutter, ""})
+	h.addSource(t, source{"walls/again/one.JPG", "photo", shutter, ""})
+	h.addSource(t, source{"trip/one.JPG", "photo", shutter, ""})
+	cfg := DefaultConfig()
+	cfg.SendTo = []config.FolderRule{{Source: "/src/walls", SendTo: "walls"}}
+	h.build(t, cfg, nil)
+	if _, err := LeaveOut(ctx, h.d, cfg.SendTo, []string{"photo"}, "why"); err != nil {
+		t.Fatal(err)
+	}
+	if waits, err := AsIsWaits(ctx, h.d); err != nil || waits {
+		t.Errorf("AsIsWaits with one of two planned = %v, %v; want no wait", waits, err)
+	}
+	// what is worked out next names files still to copy only
+	if _, err := h.d.SQL.Exec(`UPDATE file_registry SET placed = 1 WHERE id = (SELECT file_id FROM virtual_fs_entries);
+		DELETE FROM left_out_as_is WHERE file_id IN (SELECT id FROM file_registry WHERE placed = 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if waits, err := AsIsWaits(ctx, h.d); err != nil || waits {
+		t.Errorf("AsIsWaits with it in the library = %v, %v; want no wait", waits, err)
+	}
+	if _, err := h.d.SQL.Exec(`UPDATE file_registry SET placed = 0; DELETE FROM virtual_fs_entries`); err != nil {
+		t.Fatal(err)
+	}
+	if waits, err := AsIsWaits(ctx, h.d); err != nil || !waits {
+		t.Errorf("AsIsWaits with none planned = %v, %v; want a wait", waits, err)
+	}
+}
+
+// Photos that only share a name are no shot, and neither the library's copy of
+// one nor one copied as is takes another out.
+func TestLeaveOutTakesNoOtherShot(t *testing.T) {
+	raw := source{"a/IMG_1.DNG", "raw", shutter, ""}
+	for _, tc := range []struct {
+		name string
+		jpg  source
+		set  string // done to the files before the plan
+	}{
+		{"taken two seconds later", source{"a/IMG_1.JPG", "jpg", "2024:06:03 10:00:02", ""}, ""},
+		{"its time unknown, its file's the same", source{"a/IMG_1.JPG", "jpg", "", ""}, `UPDATE file_registry SET file_modified_at = '2024-06-03T10:00:00.000000000' WHERE file_name = 'IMG_1.JPG'`},
+		{"by another camera", source{"a/IMG_1.JPG", "jpg", shutter, ""}, `UPDATE file_metadata SET exif_model = 'Pixel' WHERE file_hash = 'jpg'`},
+		{"its camera unknown", source{"a/IMG_1.JPG", "jpg", shutter, ""}, `UPDATE file_metadata SET exif_model = NULL, exif_make = NULL WHERE file_hash = 'jpg'`},
+		{"in another folder", source{"b/IMG_1.JPG", "jpg", shutter, ""}, ""},
+		{"of another name", source{"a/IMG_2.JPG", "jpg", shutter, ""}, ""},
+		{"the RAW in the library", source{"a/IMG_1.JPG", "jpg", shutter, ""}, `INSERT INTO file_registry (id, file_dir, file_name, file_size, file_modified_at, file_extension, media_type, discovered_at, last_seen_at, placed)
+			SELECT 900, '2024', file_name, file_size, file_modified_at, file_extension, media_type, 'd', 's', 1 FROM file_registry WHERE file_name = 'IMG_1.DNG';
+			INSERT INTO file_metadata (file_id, file_hash, file_sha256) SELECT 900, file_hash, file_sha256 FROM file_metadata WHERE file_hash = 'raw'`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			h := newHarness(t)
+			h.addSource(t, raw)
+			h.addSource(t, tc.jpg)
+			if tc.set != "" {
+				if _, err := h.d.SQL.Exec(tc.set); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.build(t, DefaultConfig(), nil)
+			answer, err := LeaveOut(ctx, h.d, nil, []string{"raw"}, "why")
+			if err != nil || !slices.Equal(answer.Added, []string{"raw"}) {
+				t.Errorf("LeaveOut = %+v, %v; want the RAW alone", answer, err)
+			}
+			h.build(t, DefaultConfig(), nil)
+			if got := h.toCopy(t); !slices.Equal(got, []string{"jpg"}) {
+				t.Errorf("a copy brings in %v, want the JPG", got)
+			}
+		})
+	}
+}
+
+// A photo of a shot left out is left out when a later scan finds it, and says
+// the same reason.
+func TestLeaveOutTakesTheRestOfAShotFoundLater(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.addSource(t, source{"a/IMG_1.JPG", "jpg", shutter, ""})
+	h.build(t, DefaultConfig(), nil)
+	if _, err := LeaveOut(ctx, h.d, nil, []string{"jpg"}, "Blurry"); err != nil {
+		t.Fatal(err)
+	}
+	h.addSource(t, source{"a/IMG_1.DNG", "raw", shutter, ""})
+	h.build(t, DefaultConfig(), nil)
+	// the first is gone from its folder by then, and still of the shot
+	if _, err := h.d.SQL.Exec(`DELETE FROM file_registry WHERE file_name = 'IMG_1.JPG'`); err != nil {
+		t.Fatal(err)
+	}
+	h.addSource(t, source{"a/IMG_E1.JPG", "edited", shutter, ""})
+	h.build(t, DefaultConfig(), nil)
+	if got := h.toCopy(t); len(got) != 0 {
+		t.Errorf("a copy brings in %v, want nothing", got)
+	}
+	var blurry int
+	if err := h.d.SQL.Get(&blurry, `SELECT count(*) FROM left_out WHERE label = 'Blurry'`); err != nil || blurry != 3 {
+		t.Errorf("%d photos are left out as blurry (%v), want 3", blurry, err)
+	}
+	if replan, err := PutBack(ctx, h.d, nil, []string{"edited"}); err != nil || !replan {
+		t.Fatalf("PutBack = %v, %v; want it to need a plan", replan, err)
+	}
+	if _, err := Propose(ctx, h.d, nil, &config.Configuration{Settings: config.DefaultSettings()}, nil, logger.NewNoopLogger(), "edited"); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.toCopy(t); !slices.Equal(got, []string{"edited", "raw"}) {
+		t.Errorf("put back, a copy brings in %v, want both still there", got)
+	}
+	if err := h.d.SQL.Get(&blurry, `SELECT count(*) FROM left_out`); err != nil || blurry != 0 {
+		t.Errorf("put back, %d contents are still left out (%v)", blurry, err)
+	}
+}
+
+// A folder copied as is is copied whole, whatever is left out: the photo and
+// what goes with it, and before a duplicate of it anywhere else.
+func TestLeaveOutLeavesFoldersCopiedAsIsWhole(t *testing.T) {
+	rules := []config.FolderRule{{Source: "/src/asis", SendTo: "asis"}, {Source: "/src/asis/junk"}}
+	cfg := DefaultConfig()
+	cfg.SendTo, cfg.Ignored = rules[:1], []string{"/src/asis/junk"}
+	for _, tc := range []struct {
+		name        string
+		files       []source
+		added, asIs []string
+		want        []string // where a copy puts what
+		row         int
+	}{
+		{
+			"the photo and what goes with it",
+			[]source{{"asis/IMG_1.HEIC", "photo", shutter, ""}, {"asis/IMG_1.MOV", "video", shutter, ""}, {"asis/IMG_1.AAE", "sidecar", "", ""}},
+			nil,
+			[]string{"photo"},
+			[]string{"asis/IMG_1.AAE", "asis/IMG_1.HEIC", "asis/IMG_1.MOV"},
+			0,
+		},
+		{
+			"a better named duplicate elsewhere",
+			[]source{{"asis/IMG_1.JPG", "photo", shutter, ""}, {"Goa trip/sunset.JPG", "photo", shutter, ""}},
+			[]string{"photo"},
+			[]string{"photo"},
+			[]string{"asis/IMG_1.JPG"},
+			0,
+		},
+		{
+			"the video of a duplicate elsewhere",
+			[]source{{"asis/IMG_1.JPG", "photo", shutter, ""}, {"a/IMG_1.JPG", "photo", shutter, ""}, {"a/IMG_1.MOV", "video", shutter, ""}},
+			[]string{"photo"},
+			[]string{"photo"},
+			[]string{"2024/06_June/03/IMG_1.MOV", "asis/IMG_1.JPG"},
+			0,
+		},
+		{
+			"the RAW of a JPG left out elsewhere",
+			[]source{{"asis/IMG_1.DNG", "raw", shutter, ""}, {"a/IMG_1.DNG", "raw", shutter, ""}, {"a/IMG_1.JPG", "photo", shutter, ""}},
+			[]string{"photo", "raw"},
+			[]string{"raw"},
+			[]string{"asis/IMG_1.DNG"},
+			1,
+		},
+		{
+			"a shot in it",
+			[]source{{"asis/IMG_1.DNG", "raw", shutter, ""}, {"asis/IMG_1.JPG", "photo", shutter, ""}, {"b/IMG_9.JPG", "photo", shutter, ""}},
+			[]string{"photo"},
+			[]string{"photo"},
+			[]string{"asis/IMG_1.DNG", "asis/IMG_1.JPG"},
+			0,
+		},
+		{
+			"not an ignored folder in it",
+			[]source{{"asis/junk/IMG_1.JPG", "photo", shutter, ""}, {"a/IMG_1.JPG", "photo", shutter, ""}},
+			[]string{"photo"},
+			nil, nil, 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			h := newHarness(t)
+			for _, s := range tc.files {
+				h.addSource(t, s)
+			}
+			planned := cfg
+			planned.Ignored = nil // the folder is ignored since: a plan forgets its files
+			h.build(t, planned, nil)
+			check := func(when string) {
+				t.Helper()
+				var got []string
+				if err := h.d.SQL.Select(&got, `SELECT target_path FROM virtual_fs_entries WHERE NOT `+db.LeftOut("file_id")+` ORDER BY target_path`); err != nil {
+					t.Fatal(err)
+				}
+				for i := range got {
+					got[i] = strings.Replace(got[i], "/Videos/", "/", 1)
+				}
+				if !slices.Equal(got, tc.want) {
+					t.Errorf("%s a copy brings in %v, want %v", when, got, tc.want)
+				}
+				if row, err := LeftOutRow(ctx, h.d); err != nil || row.FileCount != tc.row {
+					t.Errorf("%s the Left out row = %+v, %v; want %d files", when, row, err, tc.row)
+				}
+			}
+			answer, err := LeaveOut(ctx, h.d, rules, []string{"photo"}, "why")
+			if err != nil || !slices.Equal(answer.Added, tc.added) || !slices.Equal(answer.AsIs, tc.asIs) || len(answer.Unknown) != 0 {
+				t.Errorf("LeaveOut = %+v, %v; want %v added, %v as is", answer, err, tc.added, tc.asIs)
+			}
+			check("at once")
+			h.build(t, cfg, nil)
+			check("after the next plan")
 		})
 	}
 }
@@ -171,7 +523,7 @@ func TestLeaveOutLooksForTheCaptureInTheLibrary(t *testing.T) {
 			if _, err := h.d.SQL.Exec(`UPDATE file_registry SET placed = 1, file_dir = '2024' WHERE file_name = ?`, tc.copied); err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := LeaveOut(ctx, h.d, nil, []string{"edited"}, "why"); err != nil {
+			if _, err := LeaveOut(ctx, h.d, nil, []string{"edited"}, "why"); err != nil {
 				t.Fatal(err)
 			}
 			h.build(t, DefaultConfig(), nil)
@@ -207,7 +559,7 @@ func TestLeaveOutTakesTheSidecarBesideAUsedCounter(t *testing.T) {
 				h.addSource(t, s)
 			}
 			h.build(t, DefaultConfig(), nil)
-			if _, _, err := LeaveOut(ctx, h.d, nil, []string{"photo"}, "why"); err != nil {
+			if _, err := LeaveOut(ctx, h.d, nil, []string{"photo"}, "why"); err != nil {
 				t.Fatal(err)
 			}
 			if got := h.toCopy(t); !slices.Equal(got, []string{"copied"}) {
@@ -223,7 +575,7 @@ func TestLeaveOutTakesASidecarFoundFirst(t *testing.T) {
 	h := newHarness(t)
 	h.addSource(t, source{"b/beach.JPG", "photo", shutter, ""})
 	h.addSource(t, source{"a/IMG_1.AAE", "sidecar", "", ""})
-	if _, _, err := LeaveOut(context.Background(), h.d, nil, []string{"photo"}, "why"); err != nil {
+	if _, err := LeaveOut(context.Background(), h.d, nil, []string{"photo"}, "why"); err != nil {
 		t.Fatal(err)
 	}
 	h.build(t, DefaultConfig(), nil)
@@ -250,7 +602,7 @@ func TestLeaveOutPlansTheSidecarOfThePhotoThatStays(t *testing.T) {
 	} {
 		h.addSource(t, s)
 	}
-	if _, _, err := LeaveOut(ctx, h.d, nil, []string{"photo"}, "why"); err != nil {
+	if _, err := LeaveOut(ctx, h.d, nil, []string{"photo"}, "why"); err != nil {
 		t.Fatal(err)
 	}
 	var targets []string
@@ -269,7 +621,7 @@ func TestPutBackIsOneStepWithItsPlan(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
 	h.addSource(t, source{"a/IMG_1.JPG", "photo", shutter, ""})
-	if _, _, err := LeaveOut(ctx, h.d, nil, []string{"photo"}, "why"); err != nil {
+	if _, err := LeaveOut(ctx, h.d, nil, []string{"photo"}, "why"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.d.SQL.Exec(`CREATE TRIGGER fail_plan BEFORE INSERT ON virtual_fs_entries
@@ -290,7 +642,7 @@ func TestLeaveOutCancelledIsNoAnswer(t *testing.T) {
 	h := newHarness(t)
 	h.addSource(t, source{"a/IMG_1.JPG", "photo", shutter, ""})
 	h.addSource(t, source{"a/IMG_1.MOV", "stranger", "2024:09:09 10:00:00", ""})
-	if _, _, err := LeaveOut(context.Background(), h.d, nil, []string{"photo"}, "why"); err != nil {
+	if _, err := LeaveOut(context.Background(), h.d, nil, []string{"photo"}, "why"); err != nil {
 		t.Fatal(err)
 	}
 	for n := range 2 {
@@ -311,7 +663,7 @@ func TestSaveFolderRulesIsOneStepWithTheCompanions(t *testing.T) {
 	for _, s := range []source{{"a/IMG_1.JPG", "photo", shutter, ""}, {"a/IMG_1.MOV", "video", shutter, ""}, {"junk/holiday.MOV", "video", shutter, ""}} {
 		h.addSource(t, s)
 	}
-	if _, _, err := LeaveOut(ctx, h.d, nil, []string{"photo"}, "why"); err != nil {
+	if _, err := LeaveOut(ctx, h.d, nil, []string{"photo"}, "why"); err != nil {
 		t.Fatal(err)
 	}
 	before := config.DefaultSettings()
@@ -328,7 +680,7 @@ func TestSaveFolderRulesIsOneStepWithTheCompanions(t *testing.T) {
 		if _, err := h.d.SQL.Exec(`CREATE TRIGGER fail_save BEFORE INSERT ON ` + table + ` BEGIN SELECT RAISE(ABORT, 'disk gone'); END`); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := SaveFolderRules(ctx, h.d, before, after, after.IgnoredFolders); err == nil {
+		if _, err := SaveFolderRules(ctx, h.d, before, after, func() []config.FolderRule { return after.FolderRules }); err == nil {
 			t.Fatalf("saved without %s", table)
 		}
 		if rules, companions := saved(); rules != 0 || companions != 0 {
@@ -338,7 +690,7 @@ func TestSaveFolderRulesIsOneStepWithTheCompanions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if changed, err := SaveFolderRules(ctx, h.d, before, after, after.IgnoredFolders); err != nil || !changed {
+	if changed, err := SaveFolderRules(ctx, h.d, before, after, func() []config.FolderRule { return after.FolderRules }); err != nil || !changed {
 		t.Fatalf("SaveFolderRules = %v, %v; want the companions changed", changed, err)
 	}
 	if rules, companions := saved(); rules != 1 || companions != 1 {
@@ -383,7 +735,7 @@ func TestLeaveOutKeepsEdits(t *testing.T) {
 	edited := d.Tree()
 
 	// "one" is all of the folder the merge is named by, "three" all of Hills
-	if _, _, err := LeaveOut(ctx, h.d, nil, []string{"one", "three"}, "why"); err != nil {
+	if _, err := LeaveOut(ctx, h.d, nil, []string{"one", "three"}, "why"); err != nil {
 		t.Fatal(err)
 	}
 	d = reopen()
@@ -407,7 +759,7 @@ func TestLeaveOutKeepsEdits(t *testing.T) {
 	}
 
 	// a copy applies edits made on folders whose files are all left out
-	if _, _, err := LeaveOut(ctx, h.d, nil, []string{"three"}, "why"); err != nil {
+	if _, err := LeaveOut(ctx, h.d, nil, []string{"three"}, "why"); err != nil {
 		t.Fatal(err)
 	}
 	if err := ApplyDraft(ctx, h.d, dir); err != nil {
@@ -449,16 +801,51 @@ func TestRulesWaitLooksPastFilesLeftOut(t *testing.T) {
 	h.addSource(t, source{"walls/IMG_1.JPG", "wall", shutter, ""})
 	h.addSource(t, source{"junk/IMG_2.JPG", "twin", shutter, ""})
 	h.addSource(t, source{"photos (1)/x/IMG_2.JPG", "twin", shutter, ""})
-	h.build(t, DefaultConfig(), nil)
-	now := config.Settings{FolderRules: []config.FolderRule{{Source: "/src/walls", SendTo: "walls"}, {Source: "/src/junk"}}}
-	if waits, err := RulesWait(ctx, h.d, config.Settings{}, now); err != nil || !waits {
+	planned := config.Settings{FolderRules: []config.FolderRule{{Source: "/src/walls", SendTo: "walls"}}}
+	cfg := DefaultConfig()
+	cfg.SendTo = planned.FolderRules
+	h.build(t, cfg, nil)
+	now := config.Settings{FolderRules: []config.FolderRule{{Source: "/src/junk"}}}
+	if waits, err := RulesWait(ctx, h.d, planned, now); err != nil || !waits {
 		t.Fatalf("RulesWait = %v, %v; want the rules to wait", waits, err)
 	}
 	// left out once the rules are saved: the planned twin is in an ignored folder
-	if _, _, err := LeaveOut(ctx, h.d, now.IgnoredFolders(), []string{"wall", "twin"}, "why"); err != nil {
+	if _, err := LeaveOut(ctx, h.d, now.FolderRules, []string{"wall", "twin"}, "why"); err != nil {
 		t.Fatal(err)
 	}
-	if waits, err := RulesWait(ctx, h.d, config.Settings{}, now); err != nil || waits {
+	if waits, err := RulesWait(ctx, h.d, planned, now); err != nil || waits {
 		t.Errorf("RulesWait with those files left out = %v, %v; want a copy free to go", waits, err)
+	}
+}
+
+// A rule copying a folder as is waits for a scan while a file in it has no place
+// in the plan: its duplicate elsewhere was taken, by a plan without the rule.
+func TestRulesWaitForAFolderToBeWhole(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.addSource(t, source{"walls/IMG_1.JPG", "twin", shutter, ""})
+	h.addSource(t, source{"Goa trip/sunset.JPG", "twin", shutter, ""})
+	h.build(t, DefaultConfig(), nil)
+	now := config.Settings{FolderRules: []config.FolderRule{{Source: "/src/walls", SendTo: "walls"}}}
+	if waits, err := RulesWait(ctx, h.d, config.Settings{}, now); err != nil || !waits {
+		t.Errorf("RulesWait = %v, %v; want the rules to wait", waits, err)
+	}
+	cfg := DefaultConfig()
+	cfg.SendTo = now.FolderRules
+	for _, r := range h.build(t, cfg, nil) {
+		if r.TargetPath != "walls/IMG_1.JPG" {
+			t.Errorf("planned at %s, want walls/IMG_1.JPG", r.TargetPath)
+		}
+	}
+	// a second rule for a folder of duplicates only: one of them is in a folder copied as is
+	now.FolderRules = append(now.FolderRules, config.FolderRule{Source: "/src/Goa trip", SendTo: "Goa-trip"})
+	if waits, err := RulesWait(ctx, h.d, config.Settings{FolderRules: now.FolderRules[:1]}, now); err != nil || waits {
+		t.Errorf("RulesWait with the content planned as is already = %v, %v; want a copy free to go", waits, err)
+	}
+	if _, err := h.d.SQL.Exec(`UPDATE file_registry SET placed = 1 WHERE file_name = 'IMG_1.JPG'`); err != nil {
+		t.Fatal(err)
+	}
+	if waits, err := RulesWait(ctx, h.d, config.Settings{}, config.Settings{FolderRules: now.FolderRules[1:]}); err != nil || waits {
+		t.Errorf("RulesWait with the content in the library = %v, %v; want a copy free to go", waits, err)
 	}
 }

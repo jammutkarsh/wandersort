@@ -26,9 +26,11 @@ func PendingTransfer(fileID string) string {
 // the plan, counted in no planned total and copied by no copy. It matches the
 // list itself, so a file of a listed content is out however it came to be
 // planned; the list drives the join, so its index answers it.
+// One in a folder copied as is is not out (left_out_as_is).
 func LeftOut(fileID string) string {
 	return fileID + ` IN (SELECT file_id FROM left_out_companions UNION ALL
-		SELECT m.file_id FROM left_out CROSS JOIN file_metadata m ON m.file_hash = left_out.file_hash)`
+		SELECT m.file_id FROM left_out CROSS JOIN file_metadata m ON m.file_hash = left_out.file_hash
+		WHERE m.file_id NOT IN (SELECT file_id FROM left_out_as_is))`
 }
 
 // MarkPlaced records a file as in the library at target (library-relative, so

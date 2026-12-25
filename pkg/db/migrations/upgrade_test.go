@@ -23,6 +23,7 @@ var pinned = map[uint]string{
 	6: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
 	7: "4c97c6e7ba0a6eb2a91bb1c02cb6f841a22cac90318214ecb759f48b895a07bf",
 	8: "0bdbd8be386e3043243cef3f0d9c06803d215518c117e3c782d4b2713eb71722",
+	9: "1ab5ed66285ff57145cbfefea1297f140a16d94b920b8c55f64ac1e78d5ec3c9",
 }
 
 func TestMigrationsNeverChange(t *testing.T) {
@@ -188,8 +189,8 @@ func TestLibraryUpgradesToLeavingFilesOut(t *testing.T) {
 		INSERT INTO file_metadata (file_hash, file_id) VALUES ('md5:aa', 1)`); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := Run(ctx, db); err != nil || n != 1 {
-		t.Fatalf("Run = %d, %v, want version 8 alone", n, err)
+	if n, err := Run(ctx, db); err != nil || n != 2 {
+		t.Fatalf("Run = %d, %v, want versions 8 and 9", n, err)
 	}
 	var files, out int
 	if err := db.QueryRow(`SELECT (SELECT count(*) FROM file_registry r JOIN file_metadata m ON m.file_id = r.id),
@@ -200,5 +201,32 @@ func TestLibraryUpgradesToLeavingFilesOut(t *testing.T) {
 	swapSchemas(t, schemas[:7])
 	if _, err := Run(ctx, db); !errors.Is(err, ErrNewerSchema) {
 		t.Errorf("the release before opens it: %v, want ErrNewerSchema", err)
+	}
+}
+
+// A library that leaves files out already keeps its list and what goes with it,
+// no photo tied to another yet.
+func TestLibraryUpgradesToWholeShots(t *testing.T) {
+	ctx := context.Background()
+	db := openAtVersion(t, 8)
+	if _, err := db.Exec(`INSERT INTO file_registry (id, file_dir, file_name, file_size, file_modified_at,
+		discovered_at, last_seen_at, media_type, file_extension) VALUES (1, '/card', 'a.mov', 1, 'm', 'd', 's', 'VIDEO', '.mov');
+		INSERT INTO left_out (file_hash, label, added_at) VALUES ('md5:aa', 'Blurry', 'd');
+		INSERT INTO left_out_companions (file_id) VALUES (1)`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := Run(ctx, db); err != nil || n != 1 {
+		t.Fatalf("Run = %d, %v, want version 9 alone", n, err)
+	}
+	var listed, tied, companions, asIs int
+	if err := db.QueryRow(`SELECT (SELECT count(*) FROM left_out WHERE label = 'Blurry'), (SELECT count(shot) FROM left_out),
+		(SELECT count(*) FROM left_out_companions), (SELECT count(*) FROM left_out_as_is)`).Scan(&listed, &tied, &companions, &asIs); err != nil ||
+		listed != 1 || tied != 0 || companions != 1 || asIs != 0 {
+		t.Errorf("after the upgrade: %d listed, %d tied, %d companions, %d as is (%v); want 1, 0, 1 and 0", listed, tied, companions, asIs, err)
+	}
+
+	swapSchemas(t, schemas[:8])
+	if _, err := Run(ctx, db); !errors.Is(err, ErrNewerSchema) {
+		t.Errorf("the version before opens it: %v, want ErrNewerSchema", err)
 	}
 }

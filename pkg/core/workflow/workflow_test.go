@@ -484,7 +484,7 @@ func TestAScanCountsWhatIsLeftOut(t *testing.T) {
 		WHERE fr.file_name IN ('IMG_1.JPG', 'IMG_9.JPG')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := vfs.LeaveOut(ctx, d, nil, blurry, "Blurry"); err != nil {
+	if _, err := vfs.LeaveOut(ctx, d, nil, blurry, "Blurry"); err != nil {
 		t.Fatal(err)
 	}
 	if res := scan(card); res.Found != 3 || res.LeftOut != 2 || res.Planned != 1 || res.Pending != 1 {

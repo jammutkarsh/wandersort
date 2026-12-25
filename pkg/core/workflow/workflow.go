@@ -169,12 +169,12 @@ type Result struct {
 	// already failed in an earlier scan too, as full paths: not in the plan. A
 	// stopped scan lists those it knows of.
 	NotRead []string
-	// LeftOut is how many of Found the library leaves out, so no copy brings
-	// them in: every copy of a content left out, and the Live Photo videos and
-	// sidecars that go with it, but none the library already holds. It is no
-	// part of Planned or Pending; Found less LeftOut and less what the plan
-	// takes from Roots is what is already in the library, a duplicate or
-	// unread. Zero unless the plan was made.
+	// LeftOut is how many of Found the library leaves out, so no copy brings them
+	// in: every copy of a content left out, the other photos of its shot, and the
+	// Live Photo videos and sidecars that go with them, but none the library
+	// already holds. It is no part of Planned or Pending; Found less LeftOut and
+	// less what the plan takes from Roots is what is already in the library, a
+	// duplicate or unread. Zero unless the plan was made.
 	LeftOut int
 
 	// The counts below are of the whole library, whatever folder each file
