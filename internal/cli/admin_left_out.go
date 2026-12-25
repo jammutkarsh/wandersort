@@ -25,7 +25,8 @@ func (a *app) newAdminLeftOutCmd() *cobra.Command {
 		Long: `A program using this library can leave files out of it by what they contain:
 no copy of them is planned, wherever it is found, until they are put back.
 Lists them under the reason each was left out for. Files already copied into
-the library are not touched.
+the library are not touched, and a folder copied as is is copied whole: a file
+in one is marked, and not counted.
 
 --put-back takes that reason and puts its files back in the plan.`,
 		Example: `# See what is left out, and why
@@ -98,7 +99,7 @@ func printLeftOut(files []library.LeftOutFile) {
 		fmt.Fprintln(os.Stderr, "Nothing is left out.")
 		return
 	}
-	byReason := map[string][]string{}
+	byReason, out := map[string][]string{}, map[string]int{}
 	var reasons []string
 	paths := wspath.New()
 	for _, f := range files {
@@ -109,10 +110,15 @@ func printLeftOut(files []library.LeftOutFile) {
 		if f.Path != "" {
 			name = paths.RelativeToHome(f.Path)
 		}
+		if f.AsIs {
+			name += " (not left out: its folder is copied as is)"
+		} else {
+			out[f.Label]++
+		}
 		byReason[f.Label] = append(byReason[f.Label], name)
 	}
 	for _, reason := range reasons {
-		fmt.Printf("%s: %s\n", reason, human.Plural(len(byReason[reason]), "file", "files"))
+		fmt.Printf("%s: %s\n", reason, human.Plural(out[reason], "file", "files"))
 		for _, name := range byReason[reason] {
 			fmt.Printf("    %s\n", name)
 		}

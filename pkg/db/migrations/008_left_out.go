@@ -23,5 +23,12 @@ var schema008 = Migration{
 		`CREATE TABLE left_out_companions (
 			file_id INTEGER PRIMARY KEY REFERENCES file_registry(id) ON DELETE CASCADE
 		) STRICT`,
+
+		// The files of a content left out, not copied yet, that are copied all the
+		// same because a folder rule copies their folder as is. Worked out with
+		// left_out_companions
+		`CREATE TABLE left_out_as_is (
+			file_id INTEGER PRIMARY KEY REFERENCES file_registry(id) ON DELETE CASCADE
+		) STRICT`,
 	},
 }

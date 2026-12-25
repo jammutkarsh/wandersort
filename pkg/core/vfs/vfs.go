@@ -31,9 +31,9 @@ type VFS struct {
 	// library never holds settings its plan was not built from
 	settings *config.Settings
 	// putBack is contents this plan takes off the left-out list, in its own
-	// transaction; companions what loadMasters found left out with its photo
-	putBack    []string
-	companions []int64
+	// transaction; leftOut what loadMasters found left out
+	putBack []string
+	leftOut leftOut
 }
 
 func New(db *db.DB, resolver *location.Resolver, log logger.Logger, cfg Config) *VFS {
@@ -228,7 +228,8 @@ func LibraryPhotos(ctx context.Context, database *db.DB, n int) ([]string, error
 // since the plan was built from the rules planned: a file it would put
 // somewhere else than the library's rules do, or a photo it would leave out,
 // its planned copy ignored since and a twin outside the ignored folders not
-// planned. A scan, which plans again, brings both right. Both are resolved
+// planned, or a file missing from a folder now copied as is, which the plan has
+// no place for (left out until then, or a duplicate). A scan, which plans again, brings both right. Both are resolved
 // (config.Settings.Resolved), to match files by.
 func RulesWait(ctx context.Context, database *db.DB, planned, now config.Settings) (bool, error) {
 	ignored, args := db.UnderAny("fr.file_dir", now.IgnoredFolders())
@@ -247,6 +248,9 @@ func RulesWait(ctx context.Context, database *db.DB, planned, now config.Setting
 	if stranded {
 		return true, nil
 	}
+	if missing, err := missingAsIs(ctx, database, planned, now); err != nil || missing {
+		return missing, err
+	}
 	var dirs []string
 	if err := database.SQL.SelectContext(ctx, &dirs, `
 		SELECT DISTINCT fr.file_dir FROM virtual_fs_entries ve
@@ -257,6 +261,40 @@ func RulesWait(ctx context.Context, database *db.DB, planned, now config.Setting
 	return slices.ContainsFunc(dirs, func(dir string) bool {
 		return CopiedAsIsTo(planned.FolderRules, dir) != CopiedAsIsTo(now.FolderRules, dir)
 	}), nil
+}
+
+// missingAsIs reports whether a folder now copies as is by a rule the plan
+// wasn't built from and holds a file neither planned nor in the library, no
+// folder copied as is having its content planned either.
+func missingAsIs(ctx context.Context, database *db.DB, planned, now config.Settings) (missing bool, err error) {
+	var fresh, sent []string
+	for _, r := range now.FolderRules {
+		if r.SendTo == "" {
+			continue
+		}
+		sent = append(sent, r.Source)
+		if !slices.Contains(planned.FolderRules, r) {
+			fresh = append(fresh, r.Source)
+		}
+	}
+	if len(fresh) == 0 {
+		return false, nil
+	}
+	isFresh, freshArgs := db.UnderAny("fr.file_dir", fresh)
+	ignored, ignoredArgs := db.UnderAny("fr.file_dir", now.IgnoredFolders())
+	twinSent, sentArgs := db.UnderAny("twin.file_dir", sent)
+	twinIgnored, twinArgs := db.UnderAny("twin.file_dir", now.IgnoredFolders())
+	if err := database.SQL.GetContext(ctx, &missing, `SELECT EXISTS (
+		SELECT 1 FROM file_registry fr JOIN file_metadata fm ON fm.file_id = fr.id
+		WHERE fr.placed = 0 AND fr.id NOT IN (SELECT file_id FROM virtual_fs_entries)
+		AND `+isFresh+` AND NOT `+ignored+` AND NOT EXISTS (
+			SELECT 1 FROM file_metadata fm2 JOIN file_registry twin ON twin.id = fm2.file_id
+			WHERE fm2.file_hash = fm.file_hash AND fm2.file_sha256 = fm.file_sha256 AND (twin.placed = 1
+				OR (twin.id IN (SELECT file_id FROM virtual_fs_entries) AND `+twinSent+` AND NOT `+twinIgnored+`))))`,
+		slices.Concat(freshArgs, ignoredArgs, sentArgs, twinArgs)...); err != nil {
+		return false, fmt.Errorf("look for files missing from a folder copied as is: %w", err)
+	}
+	return missing, nil
 }
 
 // placedPaths is every library-relative path a placed file holds; new names
@@ -327,16 +365,17 @@ func (v *VFS) placedTimes(ctx context.Context) ([]time.Time, error) {
 }
 
 // loadMasters reads every live, unplaced file with its metadata, but those
-// under an ignored folder and those left out, and elects one copy per hash. A hash group with a
+// under an ignored folder and those left out, and elects one copy per hash, in a
+// folder copied as is if there is one. A hash group with a
 // placed member is dropped in SQL: the placed file is that hash's master, so a
 // re-imported card isn't copied again. Ordered by (file_dir, file_name, volume_uuid) so
 // election, clustering and suffixes are deterministic.
 func (v *VFS) loadMasters(ctx context.Context) ([]masterFile, error) {
-	left, err := workOutLeftOut(ctx, v.db.SQL, v.cfg.Ignored, v.putBack)
+	left, err := workOutLeftOut(ctx, v.db.SQL, v.cfg.folderRules(), v.putBack)
 	if err != nil {
 		return nil, err
 	}
-	v.companions = left.companions
+	v.leftOut = left
 	skip := make(map[int64]bool, len(left.files)+len(left.passedOver))
 	for _, id := range slices.Concat(left.files, left.passedOver) {
 		skip[id] = true
@@ -354,6 +393,7 @@ func (v *VFS) loadMasters(ctx context.Context) ([]masterFile, error) {
 	rows = slices.DeleteFunc(rows, func(m masterFile) bool { return skip[m.FileID] })
 	for i := range rows {
 		rows[i].absPath = filepath.Join(rows[i].FileDir, rows[i].FileName)
+		rows[i].sendTo = sendToFor(rows[i].FileDir, v.cfg.SendTo)
 	}
 	masters, groups := electMasters(rows)
 	if groups > 0 {
@@ -398,7 +438,7 @@ func (v *VFS) persist(ctx context.Context, masters []masterFile) (int, error) {
 		if err := dropLeftOut(ctx, tx, v.putBack); err != nil {
 			return err
 		}
-		if err := writeCompanions(ctx, tx, v.companions); err != nil {
+		if err := writeLeftOut(ctx, tx, v.leftOut); err != nil {
 			return err
 		}
 		if v.settings != nil {

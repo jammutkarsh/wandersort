@@ -39,7 +39,7 @@ Run the binary with `HOME` pointed at a scratch folder: `--output-path` becomes 
 9b.10. `[H]` the next `add` never records files in an ignored folder, and files found there before leave Organise and Copy; adding a folder inside an ignored one is refused at once.
 9b.11. `[H]` unplug a drive holding a listed rule's folder → the entry is gone, the rule kept; plug it back → listed again.
 9b.12. `[H]` copy files in, then make their folder copy as is → the files already copied stay where they are; only new files go to `<its name>/`.
-9b.13. `[H]` one file in a copy-as-is folder and in a plain folder → it is planned once; the copy kept decides where it goes.
+9b.13. `[H]` one file in a copy-as-is folder and in a plain folder → it is planned once, in the copy-as-is folder, however the other copy is named: that folder is copied whole.
 9b.14. `[H]` `add` a copy-as-is folder again → its files still plan under `<its name>/`.
 9b.15. `[H]` two copy-as-is folders with the same name → they share one library folder, and clashing file names get `_2`.
 9b.16. `[H]` add a folder, then Ignore one of its subfolders → Add says "Ignoring <folder>: its files won't be scanned or copied."
@@ -174,6 +174,7 @@ Settings and the plan are written together, but for folder rules, which wait for
 68a. `[A]` `admin db --restore --yes` while another `wandersort` holds the library → the busy message of 70 alone, no "restore failed:" in front; exit 4.
 68c. `[A]` `admin left-out` → "Nothing is left out.", or each reason with its count and files; `--put-back <reason>` puts them back in the plan (with Organise edits waiting and a scan since they were left out, it asks first; `--yes` skips that); an unknown reason → exit 2.
 68d. `[A]` with a photo left out (`Session.LeaveOut`), `add` its folder again, then `copy` → neither it, a duplicate elsewhere, nor its `.MOV`/`.AAE` is copied; Organise counts it as "1 left out", in no folder.
+68e. `[A]` with a photo left out, make its folder copy as is → `copy` asks for a scan first, then brings the whole folder, that photo too, and `admin left-out` marks it "(not left out: its folder is copied as is)" without counting it; take the rule away and scan → it is left out again.
 69. `[A]` `admin report` → zip in the current directory: `about.txt`, up to 5 recent logs (`$HOME` in place of the home directory), `errors.json`; `--include-db` adds the database; `--redact-paths` replaces paths and leaves logs out.
 
 ## 9. Concurrency & logs

@@ -355,7 +355,7 @@ func (s *Session) UpdateSettings(ctx context.Context, dir string, edit func(*con
 	cfg := s.Configuration()
 	cfg.Settings = settings
 	if settings.SamePlan(before) {
-		changed, err := vfs.SaveFolderRules(ctx, s.DB(), before, settings, func() []string { return s.ignored(ctx, settings) })
+		changed, err := vfs.SaveFolderRules(ctx, s.DB(), before, settings, func() []config.FolderRule { return s.folderRules(ctx, settings) })
 		if err != nil {
 			return err
 		}

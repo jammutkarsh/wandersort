@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jammutkarsh/wandersort/pkg/config"
 	"github.com/jammutkarsh/wandersort/pkg/core/library"
 	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
 	"github.com/jammutkarsh/wandersort/pkg/db/dbtest"
@@ -56,7 +57,7 @@ func TestAdminLeftOut(t *testing.T) {
 		dbtest.SeedHash(t, a.DB(), id, name)
 		dbtest.SeedEntry(t, a.DB(), id, "/src/"+name, "2024/06_June/03/"+name)
 	}
-	if _, _, err := a.LeaveOut(ctx, a.OutputDir(), []string{"md5-of-a.jpg"}, "Blurry"); err != nil {
+	if _, err := a.LeaveOut(ctx, a.OutputDir(), []string{"md5-of-a.jpg"}, "Blurry"); err != nil {
 		t.Fatal(err)
 	}
 	screen, err := a.newReviewScreen(ctx)
@@ -66,7 +67,7 @@ func TestAdminLeftOut(t *testing.T) {
 	if view := screen.View(); !strings.Contains(view, "1 file · 1 left out") {
 		t.Errorf("Organise doesn't say what is left out:\n%s", view)
 	}
-	if _, _, err := a.LeaveOut(ctx, a.OutputDir(), []string{"md5-of-b.jpg"}, "Doubles"); err != nil {
+	if _, err := a.LeaveOut(ctx, a.OutputDir(), []string{"md5-of-b.jpg"}, "Doubles"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.newReviewScreen(ctx); !errors.Is(err, vfs.ErrNothingNew) {
@@ -86,5 +87,23 @@ func TestAdminLeftOut(t *testing.T) {
 	}
 	if out, err := run(); err != nil || out != "Doubles: 1 file\n    /src/b.jpg\n" {
 		t.Errorf("left-out after the put-back = %q, %v; want Doubles alone", out, err)
+	}
+
+	// made after, a rule copying its folder as is brings it all the same
+	a = newApp()
+	a.Deps = installtest.Location(t)
+	if err := a.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	asIs := func(c *config.Settings) error {
+		c.FolderRules = append(c.FolderRules, config.FolderRule{Source: "/src", SendTo: "src"})
+		return nil
+	}
+	if err := a.UpdateSettings(ctx, a.OutputDir(), asIs, false); err != nil {
+		t.Fatal(err)
+	}
+	a.Shutdown()
+	if out, err := run(); err != nil || out != "Doubles: 0 files\n    /src/b.jpg (not left out: its folder is copied as is)\n" {
+		t.Errorf("left-out with the folder copied as is = %q, %v", out, err)
 	}
 }
