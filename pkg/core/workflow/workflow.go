@@ -170,8 +170,8 @@ type Result struct {
 	// stopped scan lists those it knows of.
 	NotRead []string
 	// LeftOut is how many of Found the library leaves out, so no copy brings
-	// them in: every copy of a content left out, and the Live Photo videos and
-	// sidecars that go with it, but none the library already holds. It is no
+	// them in: every copy of a content left out, the other photos of its shot, and
+	// the Live Photo videos and sidecars that go with them, but none the library already holds. It is no
 	// part of Planned or Pending; Found less LeftOut and less what the plan
 	// takes from Roots is what is already in the library, a duplicate or
 	// unread. Zero unless the plan was made.

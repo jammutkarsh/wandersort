@@ -23,7 +23,8 @@ func (a *app) newAdminLeftOutCmd() *cobra.Command {
 		Use:   "left-out",
 		Short: "List the files left out of the library, or put them back",
 		Long: `A program using this library can leave files out of it by what they contain:
-no copy of them is planned, wherever it is found, until they are put back.
+no copy of them is planned, wherever it is found, until they are put back. A
+RAW, its JPG and an edited version of one shot go and come back together.
 Lists them under the reason each was left out for. Files already copied into
 the library are not touched, and a folder copied as is is copied whole: a file
 in one is marked, and not counted.

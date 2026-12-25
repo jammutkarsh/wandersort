@@ -174,6 +174,7 @@ Settings and the plan are written together, but for folder rules, which wait for
 68a. `[A]` `admin db --restore --yes` while another `wandersort` holds the library → the busy message of 70 alone, no "restore failed:" in front; exit 4.
 68c. `[A]` `admin left-out` → "Nothing is left out.", or each reason with its count and files; `--put-back <reason>` puts them back in the plan (with Organise edits waiting and a scan since they were left out, it asks first; `--yes` skips that); an unknown reason → exit 2.
 68d. `[A]` with a photo left out (`Session.LeaveOut`), `add` its folder again, then `copy` → neither it, a duplicate elsewhere, nor its `.MOV`/`.AAE` is copied; Organise counts it as "1 left out", in no folder.
+68d.1. `[A]` leave out the JPG of a RAW + JPG shot, or its edited `IMG_E`, or the RAW → all of them are left out with their `.MOV`/`.AAE`, also one that only a later `add` finds; putting any back brings all back. Two photos of one name taken at another second or by another camera stay apart.
 68e. `[A]` with a photo left out, make its folder copy as is → `copy` asks for a scan first, then brings the whole folder, that photo too, and `admin left-out` marks it "(not left out: its folder is copied as is)" without counting it; take the rule away and scan → it is left out again.
 69. `[A]` `admin report` → zip in the current directory: `about.txt`, up to 5 recent logs (`$HOME` in place of the home directory), `errors.json`; `--include-db` adds the database; `--redact-paths` replaces paths and leaves logs out.
 

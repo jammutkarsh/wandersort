@@ -23,24 +23,28 @@ type LeftOutFile struct {
 }
 
 // LeaveOut keeps every file of contents (a LibraryFile.Content each, any
-// number) out of the library in dir, with label saying why: every copy of
-// them, now and on every later scan, until PutBack. A photo takes its Live Photo
-// video and sidecars with it, unless another photo of the same capture stays.
-// Files already copied stay. So does every file in a folder copied as is, which
-// is copied whole: answer.AsIs names the contents that are copied all the same,
-// so say that they stay. The rule decides, whenever it was made: take it away
-// and what is on the list is left out there too.
+// number) out of the library in dir, with label saying why: every copy of them,
+// now and on every later scan, until PutBack. The photos of one shot go
+// together, whichever was asked for: a RAW, its JPG and an edited version
+// (IMG_E…), of one name, second and device in one folder, and their Live Photo
+// video and sidecars with them. Files already copied stay, and what is still to
+// copy of their shots does unless asked for by itself. So does every file in a
+// folder copied as is, which is copied whole: answer.AsIs names the contents
+// that are copied all the same, so say that they stay. The rule decides,
+// whenever it was made: take it away and what is on the list is left out there
+// too.
 //
 // No plan is made: the files are out of the review, its totals and any copy
 // once this returns, and Organise edits stay, those on a folder it empties too.
 // The plan changed, so an open review is stale (Review.Stale).
 //
-// answer.Added is the contents not left out before, what an undo puts back; one
-// that was keeps its first label and date. answer.Unknown is those the library
-// has no record of (never scanned, not read yet, or forgotten since): nothing is
-// saved for them, so ask again once a scan has read them. Refused beside a scan, copy
-// or check (*BusyError), for a library switched away from (ErrLibraryChanged)
-// and where there is none (ErrNotOpen).
+// answer.Added is the contents not left out before, what an undo puts back, the
+// other photos of the shots among them; one that was keeps its first label and
+// date. answer.Unknown is those the library has no record of (never scanned,
+// not read yet, or forgotten since): nothing is saved for them, so ask again
+// once a scan has read them. Refused beside a scan, copy or check (*BusyError),
+// for a library switched away from (ErrLibraryChanged) and where there is none
+// (ErrNotOpen).
 func (s *Session) LeaveOut(ctx context.Context, dir string, contents []string, label string) (answer vfs.LeaveOutAnswer, err error) {
 	ctx, cancel := s.bound(ctx)
 	defer cancel()
@@ -56,18 +60,19 @@ func (s *Session) LeaveOut(ctx context.Context, dir string, contents []string, l
 	return answer, err
 }
 
-// PutBack takes contents off the list LeaveOut made, for the library in dir.
-// One not on it is skipped, without an error: so is a video or sidecar the Left
-// out row shows because its photo is out, which comes back with that photo.
-// Until a plan is made again the files are still where the plan had them, so
-// they are back there once this returns and Organise edits stay. Unless the
-// list ends up empty it reads every file not copied yet, about as long as
-// LeaveOut takes, so put many back in one call. A plan made since has no place
-// for them: a new one is made, as for a settings change (see UpdateSettings),
-// refused with ErrDiscardsEdits, nothing changed, while Organise edits wait,
-// unless overEdits. Only then is places asked for the location database that
-// plan names places from, with the library free meanwhile. The plan changed
-// either way. Refused as LeaveOut is.
+// PutBack takes contents off the list LeaveOut made, for the library in dir,
+// and with a photo every other of its shot, whichever was left out. One not on
+// it is skipped, without an error: so is a video or sidecar the Left out row
+// shows because its photo is out, which comes back with that photo. Until a
+// plan is made again the files are still where the plan had them, so they are
+// back there once this returns and Organise edits stay. Unless the list ends up
+// empty it reads every file not copied yet, about as long as LeaveOut takes, so
+// put many back in one call. A plan made since has no place for them: a new one
+// is made, as for a settings change (see UpdateSettings), refused with
+// ErrDiscardsEdits, nothing changed, while Organise edits wait, unless
+// overEdits. Only then is places asked for the location database that plan
+// names places from, with the library free meanwhile. The plan changed either
+// way. Refused as LeaveOut is.
 func (s *Session) PutBack(ctx context.Context, dir string, contents []string, places func(context.Context) (*location.Resolver, error), overEdits bool) error {
 	ctx, cancel := s.bound(ctx)
 	defer cancel()

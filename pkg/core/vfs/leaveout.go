@@ -1,6 +1,7 @@
 package vfs
 
-// Files left out by content. left_out holds what the user said; db.LeftOut
+// Files left out by content. left_out holds what the user said, and the other
+// photos of the same shot (sameShot), which go and come back together; db.LeftOut
 // matches files against it, so no file of a listed content is ever missed.
 // left_out_companions is the videos and sidecars that go with those photos, and
 // left_out_as_is the files of a listed content that are copied all the same, as
@@ -39,7 +40,8 @@ var errNotPlanned = errors.New("the plan was made without these files")
 
 // LeaveOutAnswer is what LeaveOut did with the contents it was given.
 type LeaveOutAnswer struct {
-	// Added is the contents not left out before, what an undo puts back.
+	// Added is the contents not left out before, what an undo puts back: those
+	// asked for and the other photos of their shots.
 	Added []string
 	// Unknown is those no file in the library's records has. They are not saved.
 	Unknown []string
@@ -49,10 +51,11 @@ type LeaveOutAnswer struct {
 	AsIs []string
 }
 
-// LeaveOut keeps every file of the given contents (file_hash) out of the
-// library, but those in folders copied as is, saying why in label. A content
-// left out before keeps its first label and date. The plan's folders stay as
-// they are, so review edits do too. rules is the library's folder rules.
+// LeaveOut keeps every file of the given contents (file_hash), and of the other
+// photos of their shots, out of the library, but those in folders copied as is,
+// saying why in label. A content left out before keeps its first label and
+// date. The plan's folders stay as they are, so review edits do too. rules is
+// the library's folder rules.
 func LeaveOut(ctx context.Context, database *db.DB, rules []config.FolderRule, contents []string, label string) (answer LeaveOutAnswer, err error) {
 	err = database.Writer.WriteSync(ctx, func(ctx context.Context, tx *sqlx.Tx) error {
 		answer = LeaveOutAnswer{}
@@ -82,6 +85,17 @@ func LeaveOut(ctx context.Context, database *db.DB, rules []config.FolderRule, c
 		if err != nil {
 			return err
 		}
+		var others []string // of the shots, not asked for
+		for _, p := range left.shots {
+			if p.isNew {
+				others = append(others, p.Content)
+			}
+		}
+		othersAsIs, _, err := waitingAsIs(ctx, tx, rules, others)
+		if err != nil {
+			return err
+		}
+		answer.Added, answer.AsIs = append(answer.Added, others...), append(answer.AsIs, othersAsIs...)
 		return writeLeftOut(ctx, tx, left)
 	})
 	if err != nil {
@@ -147,10 +161,10 @@ func under(dir string, folders []string) bool {
 	})
 }
 
-// PutBack takes contents off the list of those left out. Their files are where
-// the plan had them, review edits included; replan true means a plan made since
-// has no place for some of them, and nothing was changed: Propose, given the
-// contents, puts them back.
+// PutBack takes contents, and the other photos of their shots, off the list of
+// those left out. Their files are where the plan had them, review edits
+// included; replan true means a plan made since has no place for some of them,
+// and nothing was changed: Propose, given the contents, puts them back.
 func PutBack(ctx context.Context, database *db.DB, rules []config.FolderRule, contents []string) (replan bool, err error) {
 	err = database.Writer.WriteSync(ctx, func(ctx context.Context, tx *sqlx.Tx) error {
 		still, err := workOutLeftOut(ctx, tx, rules, contents)
@@ -190,13 +204,14 @@ func PutBack(ctx context.Context, database *db.DB, rules []config.FolderRule, co
 	return false, nil
 }
 
-// dropLeftOut takes contents off left_out.
+// dropLeftOut takes contents, and the rest of their shots, off left_out.
 func dropLeftOut(ctx context.Context, tx *sqlx.Tx, contents []string) error {
 	list, err := json.Marshal(contents)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM left_out WHERE file_hash IN (SELECT value FROM json_each(?))`, string(list)); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM left_out WHERE file_hash IN (SELECT value FROM json_each(?1))
+		OR shot IN (SELECT shot FROM left_out WHERE file_hash IN (SELECT value FROM json_each(?1)))`, string(list)); err != nil {
 		return fmt.Errorf("take contents off the left-out list: %w", err)
 	}
 	return nil
@@ -242,15 +257,27 @@ func SaveFolderRules(ctx context.Context, database *db.DB, before, settings conf
 // writtenLeftOut is what writeLeftOut wrote, to compare.
 func writtenLeftOut(ctx context.Context, tx *sqlx.Tx) (rows []string, err error) {
 	if err := tx.SelectContext(ctx, &rows, `SELECT 'companion ' || file_id AS written FROM left_out_companions
-		UNION ALL SELECT 'as is ' || file_id FROM left_out_as_is ORDER BY written`); err != nil {
+		UNION ALL SELECT 'as is ' || file_id FROM left_out_as_is
+		UNION ALL SELECT 'content ' || file_hash FROM left_out ORDER BY written`); err != nil {
 		return nil, fmt.Errorf("read what was worked out of the files left out: %w", err)
 	}
 	return rows, nil
 }
 
-// writeLeftOut records left's companions and files copied as is, those still in
-// the library's records.
+// writeLeftOut records left's shots, and its companions and files copied as is,
+// those still in the library's records.
 func writeLeftOut(ctx context.Context, tx *sqlx.Tx, left leftOut) error {
+	shots, err := json.Marshal(left.shots)
+	if err != nil {
+		return err
+	}
+	// a photo new to the list says what the one it goes with does
+	if _, err := tx.ExecContext(ctx, `INSERT INTO left_out (file_hash, label, added_at, shot)
+		SELECT photo.value ->> 'content', lo.label, lo.added_at, photo.value ->> 'shot'
+		FROM json_each(?) photo JOIN left_out lo ON lo.file_hash = photo.value ->> 'with'
+		WHERE true ON CONFLICT (file_hash) DO UPDATE SET shot = excluded.shot`, string(shots)); err != nil {
+		return fmt.Errorf("record the shots left out: %w", err)
+	}
 	for table, files := range map[string][]int64{"left_out_companions": left.companions, "left_out_as_is": left.asIs} {
 		list, err := json.Marshal(files)
 		if err != nil {
@@ -275,29 +302,43 @@ type leftOut struct {
 	// passedOver is the companions that stay in because a file of the same
 	// content stands on its own elsewhere: the plan takes that one
 	passedOver []int64
+	// shots is every listed photo that is one of several of its shot
+	shots []shotPhoto
 	// asIs is the files of a listed content in a folder copied as is: they stay
 	asIs []int64
 }
 
-// workOutLeftOut is what left_out, less the contents being put back, keeps out.
-// A companion stays while another photo of its capture does or is in the library,
+// shotPhoto is one photo of a shot left out.
+type shotPhoto struct {
+	Content string `json:"content"`
+	Shot    string `json:"shot"` // names the shot: the same for all its photos
+	With    string `json:"with"` // a photo of the shot that was on the list
+	isNew   bool   // Content was not
+}
+
+// workOutLeftOut is what left_out, less the contents being put back, keeps out:
+// the photos of one shot all or none, but one the library holds already. A
+// companion stays while another photo of its capture does or is in the library,
 // or while a file of the same content stands on its own outside the ignored
 // folders: a content is out everywhere or nowhere. A sidecar also stays where
 // the plan shows it to be a copied photo's (withCopied). A folder copied as is
 // is copied whole: every file in it stays.
 func workOutLeftOut(ctx context.Context, q sqlx.QueryerContext, rules []config.FolderRule, puttingBack []string) (left leftOut, err error) {
-	var contents []string
-	if err := sqlx.SelectContext(ctx, q, &contents, `SELECT file_hash FROM left_out`); err != nil {
+	var list []listedContent
+	if err := sqlx.SelectContext(ctx, q, &list, `SELECT file_hash, COALESCE(shot, '') AS shot FROM left_out ORDER BY rowid`); err != nil {
 		return left, fmt.Errorf("read what is left out: %w", err)
 	}
-	listed := make(map[string]bool, len(contents))
-	for _, c := range contents {
-		listed[c] = true
-	}
+	back, shotsBack := map[string]bool{}, map[string]bool{}
 	for _, c := range puttingBack {
-		delete(listed, c)
+		back[c] = true
 	}
-	if len(listed) == 0 {
+	for _, l := range list {
+		if back[l.Content] && l.Shot != "" {
+			shotsBack[l.Shot] = true
+		}
+	}
+	list = slices.DeleteFunc(list, func(l listedContent) bool { return back[l.Content] || shotsBack[l.Shot] })
+	if len(list) == 0 {
 		return left, nil
 	}
 
@@ -316,10 +357,23 @@ func workOutLeftOut(ctx context.Context, q sqlx.QueryerContext, rules []config.F
 	// two cards mounted in turn at one path hold different captures
 	type capture struct{ key, volume string }
 	captureOf := func(m *masterFile) capture { return capture{m.pairKey, m.VolumeUUID} }
-	isPhoto := func(m *masterFile) bool {
-		return m.MediaType != classifier.MediaTypeVideo && m.MediaType != classifier.MediaTypeSidecar
+	copied, err := loadCopiedPhotos(ctx, q)
+	if err != nil {
+		return left, err
 	}
 	copiedAsIs := asIsFolders(rules)
+	// a file copied as is, or of a photo the library holds, stays: it takes no
+	// other photo out with it
+	left.shots = wholeShots(list, files, func(m *masterFile) bool {
+		return isPhoto(m) && !copiedAsIs(m.FileDir) && !copied.contents[m.contentID()]
+	})
+	listed := map[string]bool{}
+	for _, l := range list {
+		listed[l.Content] = true
+	}
+	for _, p := range left.shots {
+		listed[p.Content] = true
+	}
 	asIsContents := map[string]bool{}
 	for i := range files {
 		if m := &files[i]; listed[m.FileHash] && copiedAsIs(m.FileDir) {
@@ -337,10 +391,6 @@ func workOutLeftOut(ctx context.Context, q sqlx.QueryerContext, rules []config.F
 				photoStays[captureOf(m)] = true
 			}
 		}
-	}
-	copied, err := loadCopiedPhotos(ctx, q)
-	if err != nil {
-		return left, err
 	}
 	// one the library holds, or will from a folder copied as is, stays, on the
 	// list or not
@@ -381,6 +431,79 @@ func workOutLeftOut(ctx context.Context, q sqlx.QueryerContext, rules []config.F
 		}
 	}
 	return left, nil
+}
+
+func isPhoto(m *masterFile) bool {
+	return m.MediaType != classifier.MediaTypeVideo && m.MediaType != classifier.MediaTypeSidecar
+}
+
+// listedContent is a row of left_out; Shot is "" for a photo known alone.
+type listedContent struct {
+	Content string `db:"file_hash"`
+	Shot    string `db:"shot"`
+}
+
+// wholeShots is every shot of several photos that list has one of, by the files
+// that count and by what earlier calls found, their files gone since.
+func wholeShots(list []listedContent, files []masterFile, counts func(*masterFile) bool) (shots []shotPhoto) {
+	with := map[string][]string{} // a content's others
+	join := func(a, b string) {
+		with[a], with[b] = append(with[a], b), append(with[b], a)
+	}
+	first := map[string]string{}
+	for _, l := range list {
+		if of, ok := first[l.Shot]; ok && l.Shot != "" {
+			join(of, l.Content)
+		} else {
+			first[l.Shot] = l.Content
+		}
+	}
+	named := map[string][]*masterFile{}
+	for i := range files {
+		if m := &files[i]; counts(m) {
+			key := captureKey(m.FileDir, m.FileName)
+			for _, o := range named[key] {
+				if o.FileHash != m.FileHash && sameShot(o, m) {
+					join(o.FileHash, m.FileHash)
+				}
+			}
+			named[key] = append(named[key], m)
+		}
+	}
+	wasListed, seen := map[string]bool{}, map[string]bool{}
+	for _, l := range list {
+		wasListed[l.Content] = true
+	}
+	for _, l := range list {
+		if seen[l.Content] || len(with[l.Content]) == 0 {
+			continue
+		}
+		seen[l.Content] = true
+		photos := []string{l.Content}
+		for i := 0; i < len(photos); i++ {
+			for _, o := range with[photos[i]] {
+				if !seen[o] {
+					seen[o] = true
+					photos = append(photos, o)
+				}
+			}
+		}
+		for _, p := range photos {
+			shots = append(shots, shotPhoto{Content: p, Shot: slices.Min(photos), With: l.Content, isNew: !wasListed[p]})
+		}
+	}
+	return shots
+}
+
+// shotWindow is how far apart the times of one shot's photos may be stored.
+const shotWindow = time.Second
+
+// sameShot reports whether two photos of one captureKey are one press of the
+// shutter: a RAW, its JPG, an edited version. Stricter than the planner's
+// capture group, which takes a photo of unknown time along and minutes between
+// two: leaving out a photo nobody asked for is worse than parting two.
+func sameShot(a, b *masterFile) bool {
+	return a.hasExifTime() && b.hasExifTime() && a.device == b.device && a.takenAt.Sub(b.takenAt).Abs() <= shotWindow
 }
 
 // groupCaptures gives each file the pairKey the plan would: a photo, its Live
