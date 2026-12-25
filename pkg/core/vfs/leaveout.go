@@ -499,9 +499,10 @@ func wholeShots(list []listedContent, files []masterFile, counts func(*masterFil
 const shotWindow = time.Second
 
 // sameShot reports whether two photos of one captureKey are one press of the
-// shutter: a RAW, its JPG, an edited version. Stricter than the planner's
-// capture group, which takes a photo of unknown time along and minutes between
-// two: leaving out a photo nobody asked for is worse than parting two.
+// shutter: a RAW, its JPG, an edited version. The planner's capture group won't
+// do: it takes a photo of unknown time along and allows minutes between two,
+// where leaving out a photo nobody asked for is worse than parting two, and it
+// parts a RAW from its JPG over a third photo of the name.
 func sameShot(a, b *masterFile) bool {
 	return a.hasExifTime() && b.hasExifTime() && a.device == b.device && a.takenAt.Sub(b.takenAt).Abs() <= shotWindow
 }

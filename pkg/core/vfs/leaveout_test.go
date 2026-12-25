@@ -203,7 +203,7 @@ func TestLeaveOutTakesNoOtherShot(t *testing.T) {
 		set  string // done to the files before the plan
 	}{
 		{"taken two seconds later", source{"a/IMG_1.JPG", "jpg", "2024:06:03 10:00:02", ""}, ""},
-		{"its time unknown", source{"a/IMG_1.JPG", "jpg", "", ""}, ""},
+		{"its time unknown, its file's the same", source{"a/IMG_1.JPG", "jpg", "", ""}, `UPDATE file_registry SET file_modified_at = '2024-06-03T10:00:00.000000000' WHERE file_name = 'IMG_1.JPG'`},
 		{"by another camera", source{"a/IMG_1.JPG", "jpg", shutter, ""}, `UPDATE file_metadata SET exif_model = 'Pixel' WHERE file_hash = 'jpg'`},
 		{"its camera unknown", source{"a/IMG_1.JPG", "jpg", shutter, ""}, `UPDATE file_metadata SET exif_model = NULL, exif_make = NULL WHERE file_hash = 'jpg'`},
 		{"in another folder", source{"b/IMG_1.JPG", "jpg", shutter, ""}, ""},
@@ -247,6 +247,10 @@ func TestLeaveOutTakesTheRestOfAShotFoundLater(t *testing.T) {
 	}
 	h.addSource(t, source{"a/IMG_1.DNG", "raw", shutter, ""})
 	h.build(t, DefaultConfig(), nil)
+	// the first is gone from its folder by then, and still of the shot
+	if _, err := h.d.SQL.Exec(`DELETE FROM file_registry WHERE file_name = 'IMG_1.JPG'`); err != nil {
+		t.Fatal(err)
+	}
 	h.addSource(t, source{"a/IMG_E1.JPG", "edited", shutter, ""})
 	h.build(t, DefaultConfig(), nil)
 	if got := h.toCopy(t); len(got) != 0 {
@@ -256,14 +260,17 @@ func TestLeaveOutTakesTheRestOfAShotFoundLater(t *testing.T) {
 	if err := h.d.SQL.Get(&blurry, `SELECT count(*) FROM left_out WHERE label = 'Blurry'`); err != nil || blurry != 3 {
 		t.Errorf("%d photos are left out as blurry (%v), want 3", blurry, err)
 	}
-	if replan, err := PutBack(ctx, h.d, nil, []string{"raw"}); err != nil || !replan {
+	if replan, err := PutBack(ctx, h.d, nil, []string{"edited"}); err != nil || !replan {
 		t.Fatalf("PutBack = %v, %v; want it to need a plan", replan, err)
 	}
-	if _, err := Propose(ctx, h.d, nil, &config.Configuration{Settings: config.DefaultSettings()}, nil, logger.NewNoopLogger(), "raw"); err != nil {
+	if _, err := Propose(ctx, h.d, nil, &config.Configuration{Settings: config.DefaultSettings()}, nil, logger.NewNoopLogger(), "edited"); err != nil {
 		t.Fatal(err)
 	}
-	if got := h.toCopy(t); !slices.Equal(got, []string{"edited", "jpg", "raw"}) {
-		t.Errorf("put back, a copy brings in %v, want all three", got)
+	if got := h.toCopy(t); !slices.Equal(got, []string{"edited", "raw"}) {
+		t.Errorf("put back, a copy brings in %v, want both still there", got)
+	}
+	if err := h.d.SQL.Get(&blurry, `SELECT count(*) FROM left_out`); err != nil || blurry != 0 {
+		t.Errorf("put back, %d contents are still left out (%v)", blurry, err)
 	}
 }
 
