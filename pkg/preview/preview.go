@@ -71,13 +71,22 @@ func hash(s string) string {
 
 // Copy copies up to maxPreviewBytes of files (native paths) into their
 // preview dir, reusing a finished copy, and returns the dir for a viewer.
+// Files that are gone are left out; it fails when every one is.
 // Older copies, of any library, are evicted to keep all of them in budget.
 func Copy(ctx context.Context, library string, files []string) (string, error) {
 	root := Root(library)
 	dir := DirFor(library, files)
-	if _, err := os.Stat(dir); err == nil {
-		touch(dir) // makeRoom evicts by mtime, so a reuse is a use
+	if reuse(dir) {
 		return dir, nil
+	}
+	there, bytes := planned(files)
+	// a copy without the gone ones has a name of its own: under this one it
+	// would go on hiding them once they are back
+	if len(there) > 0 && len(there) < len(files) {
+		files, dir = there, DirFor(library, there)
+		if reuse(dir) {
+			return dir, nil
+		}
 	}
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return "", err
@@ -85,7 +94,7 @@ func Copy(ctx context.Context, library string, files []string) (string, error) {
 	// Best-effort: a volume that won't report its free space evicts nothing
 	// rather than refusing the peek.
 	if free, err := volume.FreeBytes(root); err == nil {
-		if err := makeRoom(allRoot(), plannedBytes(files), int64(free)); err != nil {
+		if err := makeRoom(allRoot(), bytes, int64(free)); err != nil {
 			return "", err
 		}
 	}
@@ -110,26 +119,35 @@ func Copy(ctx context.Context, library string, files []string) (string, error) {
 	return dir, nil
 }
 
-// plannedBytes is what copyFiles will write for these files; unstattable files
-// count as zero.
-func plannedBytes(files []string) int64 {
-	var total int64
-	for _, f := range files {
+// planned is files without those that are gone, and the bytes copyFiles will
+// write for them; files past maxPreviewBytes, which it won't reach, aren't
+// looked at, and other unstattable ones count as zero.
+func planned(files []string) (there []string, total int64) {
+	for i, f := range files {
 		if total >= maxPreviewBytes {
-			break
+			return append(there, files[i:]...), total
 		}
-		if fi, err := os.Stat(f); err == nil {
+		fi, err := os.Stat(f)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		there = append(there, f)
+		if err == nil {
 			total += fi.Size()
 		}
 	}
-	return total
+	return there, total
 }
 
-// touch marks a preview copy as just used, so eviction is least-recently-used.
-// Best-effort.
-func touch(dir string) {
+// reuse reports whether dir is a finished copy, and marks it as just used:
+// makeRoom evicts the least recently used first. Best-effort.
+func reuse(dir string) bool {
+	if _, err := os.Stat(dir); err != nil {
+		return false
+	}
 	now := time.Now()
 	_ = os.Chtimes(dir, now, now)
+	return true
 }
 
 // makeRoom evicts least-recently-used preview copies of every library under

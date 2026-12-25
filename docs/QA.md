@@ -142,7 +142,7 @@ Settings and the plan are written together, but for folder rules, which wait for
 47. `[H]` `f` → subfolders flattened into the folder, count unchanged (hint `f flatten`); `x` → folder deleted from the plan, what was inside lifts to its parent (hint `x delete from plan`, receipt "Deleted … from the plan; what was inside moved up a level"); no file on disk changes; over a selection each folder stays separate.
 48. `[H]` `u` repeatedly → each edit undone in reverse order, whatever its kind, then "nothing left to undo".
 49. `[H]` `ctrl+u` → draft deleted, tree back to the proposed plan.
-50. `[H]` `p` → preview copy (≤ 250 MB) opens in the OS browser; a parent and its only-child leaf open the same copy; copies survive quitting.
+50. `[H]` `p` → preview copy (≤ 250 MB) opens in the OS browser; a parent and its only-child leaf open the same copy; copies survive quitting. Delete one of the folder's originals first → the rest open; delete them all → "Preview failed".
 51. `[H]` edits, then `kill -9` and reopen → same tree; `esc` → home says the edits wait for `copy`.
 52. `[H]` narrow terminal (~50 cols) → key help wraps, last tree row still visible.
 

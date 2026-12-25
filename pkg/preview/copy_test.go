@@ -2,8 +2,11 @@ package preview
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -41,15 +44,50 @@ func TestCopyFilesStopsAtMaxBytes(t *testing.T) {
 	}
 }
 
-// TestCopyFilesMissingSourceReturnsError covers a source that vanished between
-// listing and copying — copyFile's os.Open failure must surface, not panic or
-// silently skip.
-func TestCopyFilesMissingSourceReturnsError(t *testing.T) {
-	dest := filepath.Join(t.TempDir(), "preview")
-	_, err := copyFiles(context.Background(), []string{filepath.Join(t.TempDir(), "gone.jpg")}, dest, maxPreviewBytes)
-	if err == nil {
-		t.Fatal("expected an error for a missing source file")
+// A photo that is gone doesn't keep the rest of its folder from being looked
+// at, and is there again in the next peek once it is back. With every photo
+// gone there is nothing to open.
+func TestCopyLeavesOutPhotosThatAreGone(t *testing.T) {
+	useRoot(t)
+	src := t.TempDir()
+	var photos []string
+	for _, name := range []string{"a.jpg", "b.jpg", "c.jpg"} {
+		photos = append(photos, filepath.Join(src, name))
 	}
+	put := func(names ...string) {
+		t.Helper()
+		for _, name := range names {
+			if err := os.WriteFile(filepath.Join(src, name), []byte(name), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	shows := func(want ...string) {
+		t.Helper()
+		dir, err := Copy(context.Background(), "lib", photos)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, e := range entries {
+			got = append(got, e.Name())
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("the preview shows %v, want %v", got, want)
+		}
+	}
+
+	if dir, err := Copy(context.Background(), "lib", photos); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("with every photo gone: %q, %v; want the missing file's error", dir, err)
+	}
+	put("b.jpg", "c.jpg")
+	shows("b.jpg", "c.jpg")
+	put("a.jpg")
+	shows("a.jpg", "b.jpg", "c.jpg")
 }
 
 // TestCopyFilesStopsOnCanceledContext covers the ctx.Err() check between files
