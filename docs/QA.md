@@ -113,6 +113,7 @@ Settings and the plan are written together, but for folder rules, which wait for
 26. `[A]` delete files on disk, add again → their rows are gone; add new files → only they are read.
 26a. `[A]` delete every photo of an added folder, keep the folder, add it again → nothing of it is planned any more. From a card on Windows, or from btrfs → all of it stays planned, with "Folder looks empty…".
 26b. `[H]` eject a card added before, make an empty folder at its path (`sudo mkdir /Volumes/<card>`), add that folder → "Folder looks empty; kept its files…", the plan is unchanged.
+26c. `[H]` mount a network share in a folder inside an added one (`mount_smbfs //<user>@<server>/<share> <folder>/share`), add the folder around it, unmount the share, add that folder again → the share's files are still planned, and a copy fails them as "Original is gone"; mount it again and `copy` → they are copied. With the share mounted, delete one of its photos and add the folder again → that photo leaves the plan.
 
 ## 4. Plan (vfs)
 

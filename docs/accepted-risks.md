@@ -88,3 +88,22 @@ is there. That is wrong when:
 **Accepted because:** no original is touched, `copy` says how many files it
 skipped and leaves them planned, and a scan with the photos there plans them
 again. Telling these apart needs more recorded with each file than its volume.
+
+## A file recorded without a volume id can go too early, or stay too long
+
+A network share has no volume id, so nothing in its files' records says which
+share they were on. A scan keeps them while the share is offline, except:
+
+- when the scanned folder's own id can't be read during that scan;
+- when the offline share was mounted inside another share;
+- when its mount folder holds a file of the same name, seen on the drive: that
+  folder's files are then taken for the drive's own.
+
+The other way round, a file recorded before its drive's id could be read stays
+planned if its whole folder was deleted, and every `copy` fails it. What takes
+it off the list: start over (`ctrl+r`), or make an empty folder at that path,
+ignore it and scan. A folder that isn't there can't be ignored.
+
+**Accepted because:** no original is touched, and a scan with the share online
+plans its files again. The rest needs an id for shares, and a new kind of id
+would make files already recorded look new.

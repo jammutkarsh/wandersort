@@ -489,8 +489,8 @@ func (s *Scanner) sweep(ctx context.Context, scan int64, r sweptRoot, gaps walkG
 	onVolume := `(volume_uuid = ? OR (volume_uuid = '' AND file_dir IN (
 		SELECT old.file_dir FROM file_registry old
 		JOIN file_registry seen ON seen.file_dir = old.file_dir AND seen.file_name = old.file_name
-		WHERE old.volume_uuid = '' AND seen.volume_uuid = ? AND seen.last_seen_scan = ?)))`
-	volumeArgs := []any{r.volume, r.volume, scan}
+		WHERE old.volume_uuid = '' AND old.file_dir >= ? AND old.file_dir < ? AND seen.volume_uuid = ? AND seen.last_seen_scan = ?)))`
+	volumeArgs := []any{r.volume, trimmed, prefixEnd, r.volume, scan}
 	if r.seen == 0 {
 		onVolume, volumeArgs = `(volume_uuid = ? AND volume_uuid != '')`, []any{r.volume}
 		var kept int
