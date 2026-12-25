@@ -85,9 +85,20 @@ func LeaveOut(ctx context.Context, database *db.DB, rules []config.FolderRule, c
 		if err != nil {
 			return err
 		}
-		var others []string // of the shots, not asked for
+		// the others of the shots asked for: one left out in part by an earlier
+		// version is completed on the list, but no undo of this call is for it
+		var others []string
+		added, asked := map[string]bool{}, map[string]bool{}
+		for _, c := range answer.Added {
+			added[c] = true
+		}
 		for _, p := range left.shots {
-			if p.isNew {
+			if added[p.Content] {
+				asked[p.Shot] = true
+			}
+		}
+		for _, p := range left.shots {
+			if p.isNew && asked[p.Shot] {
 				others = append(others, p.Content)
 			}
 		}
@@ -137,6 +148,24 @@ func waitingAsIs(ctx context.Context, tx *sqlx.Tx, rules []config.FolderRule, co
 		}
 	}
 	return asIs, only, nil
+}
+
+// AsIsWaits reports whether a photo left out, that stays as its folder is copied
+// as is, has no place in the plan: a scan stopped before its plan found it, or
+// the plan took a copy elsewhere, hidden now. A copy would bring in neither; the
+// next plan takes this one, from the records alone.
+func AsIsWaits(ctx context.Context, database *db.DB) (waits bool, err error) {
+	if err := database.SQL.GetContext(ctx, &waits, `SELECT EXISTS (
+		SELECT 1 FROM left_out_as_is stays
+		JOIN file_registry fr ON fr.id = stays.file_id AND fr.placed = 0
+		JOIN file_metadata fm ON fm.file_id = fr.id
+		WHERE fr.id NOT IN (SELECT file_id FROM virtual_fs_entries) AND NOT EXISTS (
+			SELECT 1 FROM file_metadata fm2 JOIN file_registry twin ON twin.id = fm2.file_id
+			WHERE fm2.file_hash = fm.file_hash AND fm2.file_sha256 IS fm.file_sha256 AND (twin.placed = 1
+				OR (twin.id IN (SELECT file_id FROM left_out_as_is) AND twin.id IN (SELECT file_id FROM virtual_fs_entries)))))`); err != nil {
+		return false, fmt.Errorf("look for photos copied as is without a place in the plan: %w", err)
+	}
+	return waits, nil
 }
 
 // asIsFolders tells whether rules copy the files right in a folder as is: under

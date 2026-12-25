@@ -154,7 +154,7 @@ func (m HomeModel) pickFolder() tea.Cmd {
 // the library, Edits wait in Organise's draft.
 type HomeLibraryMsg struct {
 	Planned, Sidecars, Placed, Edits int // Planned counts Sidecars (edit files that travel with a photo)
-	// RulesWait is true while folder rules changed since the last scan keep a copy off: a scan needs no folder then.
+	// RulesWait is true while a plan that doesn't follow the folder rules yet keeps a copy off: a scan needs no folder then.
 	RulesWait bool
 }
 
@@ -914,7 +914,7 @@ func (m HomeModel) libraryLines() []string {
 		}
 	}
 	if m.lib.RulesWait {
-		planned += " (scan first: folder rules changed)"
+		planned += " (scan first: not sorted by the folder rules yet)"
 	}
 	return []string{
 		DimText.Render("To copy          ") + Text.Render(planned),

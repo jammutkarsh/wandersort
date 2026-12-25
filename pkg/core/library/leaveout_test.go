@@ -373,6 +373,7 @@ func TestAFolderCopiedAsIsIsWhole(t *testing.T) {
 	}{
 		{"the rule first", []string{"rule", "scan", "leave out"}, []string{"walls/one.jpg", "walls/two.jpg"}, 0, false},
 		{"the rule first, scanned again", []string{"rule", "scan", "leave out", "scan"}, []string{"walls/one.jpg", "walls/two.jpg"}, 0, false},
+		{"the rule first and taken away: never on the list", []string{"rule", "scan", "leave out", "drop"}, []string{"2024/06_June/03/one.jpg", "2024/06_June/03/two.jpg"}, 0, true},
 		{"the rule after", []string{"leave out", "rule"}, []string{"walls/one.jpg", "walls/two.jpg"}, 0, true},
 		{"the rule after a plan without the photo", []string{"leave out", "scan", "rule"}, []string{"walls/one.jpg", "walls/two.jpg"}, 0, true},
 		{"the rule taken away", []string{"leave out", "rule", "scan", "drop"}, []string{"2024/06_June/03/two.jpg"}, 1, true},
@@ -807,6 +808,102 @@ func TestALibraryThatLeftFilesOutBeforeWholeShots(t *testing.T) {
 	}
 	if got := copiedNames(t, s); !slices.Equal(got, []string{"IMG_1.dng", "IMG_1.jpg", "IMG_1.mov", "one.jpg"}) {
 		t.Errorf("the library holds %v, want the shot, its video and the wall", got)
+	}
+}
+
+// A photo left out whose copy in a folder copied as is has no place in the plan
+// yet would come from neither place: a copy waits for a scan, of no folder and
+// with the photo's drive or file gone too, and the scan ends the wait.
+func TestLeaveOutWaitsForThePhotoCopiedAsIs(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		// oldPlan is a plan that took the ordinary copy, as earlier versions
+		// did; else a scan stopped before its plan found the one copied as is
+		oldPlan bool
+		gone    string // removed before the scan that ends the wait
+	}{
+		{"a stopped scan", false, ""},
+		{"a stopped scan, the drive gone since", false, "."},
+		{"a stopped scan, the file gone since", false, "walls/one.jpg"},
+		{"an older plan", true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base, err := path.New().RealPath(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, scan := scanned(t, base, "trip/one.jpg", "walls/two.jpg")
+			if err := s.UpdateSettings(ctx, s.OutputDir(), func(c *config.Settings) error {
+				_, err := vfs.CopyAsIs(c, path.New(), filepath.Join(base, "walls"))
+				return err
+			}, noPlaces, false); err != nil {
+				t.Fatal(err)
+			}
+			scan()
+			exiftool := installtest.Exiftool(t)
+			deps := workflow.Deps{Exiftool: func(context.Context) (string, error) { return exiftool, nil }, Location: noPlaces}
+			same, err := os.ReadFile(filepath.Join(base, "trip", "one.jpg"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(base, "walls", "one.jpg"), same, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if tc.oldPlan {
+				scan()
+				if _, err := s.DB().SQL.Exec(`UPDATE virtual_fs_entries SET file_id = (SELECT id FROM file_registry WHERE file_name = 'one.jpg' AND file_dir LIKE '%/trip')
+					WHERE file_id = (SELECT id FROM file_registry WHERE file_name = 'one.jpg' AND file_dir LIKE '%/walls')`); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				stopping, stop := context.WithCancel(ctx)
+				defer stop()
+				halted := deps
+				halted.Location = func(ctx context.Context) (*location.Resolver, error) {
+					stop() // asked for as the plan begins
+					return nil, ctx.Err()
+				}
+				if _, err := s.Scan(stopping, []string{base}, false, halted); err == nil {
+					t.Fatal("the scan wasn't stopped")
+				}
+			}
+			one := contentOf(t, s, "one.jpg")
+			answer, err := s.LeaveOut(ctx, s.OutputDir(), []string{one}, "why")
+			if err != nil || !slices.Equal(answer.AsIs, []string{one}) {
+				t.Fatalf("LeaveOut = %+v, %v; want the photo to stay as is", answer, err)
+			}
+			if st := s.State(ctx); !st.RulesWait || st.CanCopy() {
+				t.Errorf("rules wait %v, can copy %v; want a scan asked for", st.RulesWait, st.CanCopy())
+			}
+			if _, err := s.Copy(ctx, execute.Options{}); !errors.Is(err, ErrRulesWait) {
+				t.Errorf("Copy = %v, want ErrRulesWait", err)
+			}
+
+			if tc.gone != "" {
+				if err := os.RemoveAll(filepath.Join(base, filepath.FromSlash(tc.gone))); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := s.Scan(ctx, nil, false, deps); err != nil {
+				t.Fatal(err)
+			}
+			if st := s.State(ctx); st.RulesWait || st.Planned != 2 || st.LeftOut != 0 {
+				t.Errorf("after a scan of no folder: rules wait %v, %d planned, %d left out; want no, 2 and 0", st.RulesWait, st.Planned, st.LeftOut)
+			}
+			if tc.gone != "" {
+				return
+			}
+			if _, err := s.Copy(ctx, execute.Options{}); err != nil {
+				t.Fatal(err)
+			}
+			if got := libraryFiles(t, s); !slices.Equal(got, []string{"walls/one.jpg", "walls/two.jpg"}) {
+				t.Errorf("the library holds %v, want walls whole", got)
+			}
+			if st := s.State(ctx); st.RulesWait {
+				t.Error("once it is in the library a copy still waits for a scan")
+			}
+		})
 	}
 }
 

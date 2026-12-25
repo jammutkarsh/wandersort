@@ -243,6 +243,66 @@ func TestLeaveOutTiesAShotListedEarlier(t *testing.T) {
 	}
 }
 
+// An undo puts back what the call left out, not a shot an earlier version left
+// out in part that the call only completed.
+func TestLeaveOutAnswersForItsOwnShots(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	for _, s := range []source{{"a/IMG_1.DNG", "raw", shutter, ""}, {"a/IMG_1.JPG", "jpg", shutter, ""}, {"a/IMG_2.JPG", "hut", shutter, ""}, {"a/IMG_E2.JPG", "hut edited", shutter, ""}} {
+		h.addSource(t, s)
+	}
+	h.build(t, DefaultConfig(), nil)
+	if _, err := h.d.SQL.Exec(`INSERT INTO left_out (file_hash, label, added_at) VALUES ('raw', 'why', 'd')`); err != nil {
+		t.Fatal(err)
+	}
+	answer, err := LeaveOut(ctx, h.d, nil, []string{"hut"}, "why")
+	if err != nil || !slices.Equal(answer.Added, []string{"hut", "hut edited"}) {
+		t.Errorf("LeaveOut = %+v, %v; want the hut and its edited version added", answer, err)
+	}
+	if got := h.toCopy(t); len(got) != 0 {
+		t.Errorf("a copy brings in %v, want nothing", got)
+	}
+	if _, err := PutBack(ctx, h.d, nil, answer.Added); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.toCopy(t); !slices.Equal(got, []string{"hut", "hut edited"}) {
+		t.Errorf("undone, a copy brings in %v, want the hut and its edited version", got)
+	}
+}
+
+// A copy waits for no photo that comes all the same: from another folder copied
+// as is, or that the library holds.
+func TestAsIsWaitsForNoPhotoOnItsWay(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.addSource(t, source{"walls/one.JPG", "photo", shutter, ""})
+	h.addSource(t, source{"walls/again/one.JPG", "photo", shutter, ""})
+	h.addSource(t, source{"trip/one.JPG", "photo", shutter, ""})
+	cfg := DefaultConfig()
+	cfg.SendTo = []config.FolderRule{{Source: "/src/walls", SendTo: "walls"}}
+	h.build(t, cfg, nil)
+	if _, err := LeaveOut(ctx, h.d, cfg.SendTo, []string{"photo"}, "why"); err != nil {
+		t.Fatal(err)
+	}
+	if waits, err := AsIsWaits(ctx, h.d); err != nil || waits {
+		t.Errorf("AsIsWaits with one of two planned = %v, %v; want no wait", waits, err)
+	}
+	// what is worked out next names files still to copy only
+	if _, err := h.d.SQL.Exec(`UPDATE file_registry SET placed = 1 WHERE id = (SELECT file_id FROM virtual_fs_entries);
+		DELETE FROM left_out_as_is WHERE file_id IN (SELECT id FROM file_registry WHERE placed = 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if waits, err := AsIsWaits(ctx, h.d); err != nil || waits {
+		t.Errorf("AsIsWaits with it in the library = %v, %v; want no wait", waits, err)
+	}
+	if _, err := h.d.SQL.Exec(`UPDATE file_registry SET placed = 0; DELETE FROM virtual_fs_entries`); err != nil {
+		t.Fatal(err)
+	}
+	if waits, err := AsIsWaits(ctx, h.d); err != nil || !waits {
+		t.Errorf("AsIsWaits with none planned = %v, %v; want a wait", waits, err)
+	}
+}
+
 // Photos that only share a name are no shot, and neither the library's copy of
 // one nor one copied as is takes another out.
 func TestLeaveOutTakesNoOtherShot(t *testing.T) {
