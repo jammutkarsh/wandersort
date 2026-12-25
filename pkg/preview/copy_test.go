@@ -90,6 +90,38 @@ func TestCopyLeavesOutPhotosThatAreGone(t *testing.T) {
 	shows("a.jpg", "b.jpg", "c.jpg")
 }
 
+// Of two photos of one name only the first is copied, so the second doesn't
+// bring the size limit nearer: the copy goes on to photos the look before it
+// must have reached, a gone one among them.
+func TestPlannedReachesEveryPhotoCopied(t *testing.T) {
+	src := t.TempDir()
+	var photos []string
+	for _, rel := range []string{"100/a.mov", "101/a.mov", "102/gone.jpg", "102/b.jpg", "102/c.jpg", "102/d.jpg"} {
+		p := filepath.Join(src, filepath.FromSlash(rel))
+		photos = append(photos, p)
+		if rel == "102/gone.jpg" {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, make([]byte, 130), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const limit = 250
+	pick, _, _ := planned(photos, limit)
+	dest := filepath.Join(t.TempDir(), "preview")
+	if _, err := copyFiles(context.Background(), pick, dest, limit); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a.mov", "b.jpg"} {
+		if _, err := os.Stat(filepath.Join(dest, name)); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
 // TestCopyFilesStopsOnCanceledContext covers the ctx.Err() check between files
 // — a canceled context stops the copy loop rather than running to completion.
 func TestCopyFilesStopsOnCanceledContext(t *testing.T) {

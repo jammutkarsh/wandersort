@@ -79,12 +79,14 @@ func Copy(ctx context.Context, library string, files []string) (string, error) {
 	if reuse(dir) {
 		return dir, nil
 	}
-	there, bytes := planned(files)
-	// a copy without the gone ones has a name of its own: under this one it
-	// would go on hiding them once they are back
-	if len(there) > 0 && len(there) < len(files) {
-		files, dir = there, DirFor(library, there)
-		if reuse(dir) {
+	pick, bytes, gone := planned(files, maxPreviewBytes)
+	switch {
+	case len(pick) == 0:
+		pick = files // every one is gone: copying them says so
+	case gone:
+		// a copy without the gone ones has a name of its own: under this one it
+		// would go on hiding them once they are back
+		if dir = DirFor(library, pick); reuse(dir) {
 			return dir, nil
 		}
 	}
@@ -106,7 +108,7 @@ func Copy(ctx context.Context, library string, files []string) (string, error) {
 		return "", err
 	}
 	defer os.RemoveAll(tmp) // no-op once the rename succeeded
-	if _, err := copyFiles(ctx, files, tmp, maxPreviewBytes); err != nil {
+	if _, err := copyFiles(ctx, pick, tmp, maxPreviewBytes); err != nil {
 		return "", err
 	}
 	if err := os.Rename(tmp, dir); err != nil {
@@ -119,24 +121,32 @@ func Copy(ctx context.Context, library string, files []string) (string, error) {
 	return dir, nil
 }
 
-// planned is files without those that are gone, and the bytes copyFiles will
-// write for them; files past maxPreviewBytes, which it won't reach, aren't
-// looked at, and other unstattable ones count as zero.
-func planned(files []string) (there []string, total int64) {
-	for i, f := range files {
-		if total >= maxPreviewBytes {
-			return append(there, files[i:]...), total
+// planned picks the files a preview copies: one of each name, up to maxBytes
+// in all and none that is gone, with their total size and whether any was
+// left out as gone. Files past maxBytes aren't looked at; one that can't be
+// looked at for another reason counts as zero.
+func planned(files []string, maxBytes int64) (pick []string, total int64, gone bool) {
+	picked := map[string]bool{}
+	for _, f := range files {
+		if total >= maxBytes {
+			break
+		}
+		name := filepath.Base(f)
+		if picked[name] {
+			continue
 		}
 		fi, err := os.Stat(f)
 		if errors.Is(err, fs.ErrNotExist) {
+			gone = true
 			continue
 		}
-		there = append(there, f)
+		picked[name] = true
+		pick = append(pick, f)
 		if err == nil {
 			total += fi.Size()
 		}
 	}
-	return there, total
+	return pick, total, gone
 }
 
 // reuse reports whether dir is a finished copy, and marks it as just used:
@@ -246,7 +256,7 @@ func copyFiles(ctx context.Context, srcPaths []string, destDir string, maxBytes 
 		dest := filepath.Join(destDir, filepath.Base(src))
 		n, err := atomicfile.Copy(ctx, src, dest, nil, nil)
 		if errors.Is(err, fs.ErrExist) {
-			continue // two sources share a basename; a preview needs only one
+			continue // names one drive tells apart may be one here; a preview needs only one
 		}
 		if err != nil {
 			return copied, err
