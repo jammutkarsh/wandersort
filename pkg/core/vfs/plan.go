@@ -702,13 +702,13 @@ func splitCaptures(members []int, file func(i int) captureFile, by splitBy) [][]
 
 // pairLiveVideos puts a Live Photo's video in its photo's capture group for
 // the suffix and ordering key only, never the folder (videos stay out of
-// captureDirs). Pairs within liveVideoWindow; closest in time wins, but where
-// photos wanted one name a photo of the video's own volume comes first. key
-// names the photos a video may belong to: captureKey, or captureStem alone for
-// copied files, whose source folder is gone; the video's own folder is then
-// looked in first. Of photos equally close, the one with the video's own name is
-// its photo, then the first by name. photoOf is each paired video's photo, by
-// index.
+// captureDirs). Pairs within liveVideoLead and liveVideoLag; closest in time
+// wins, but where photos wanted one name a photo of the video's own volume
+// comes first. key names the photos a video may belong to: captureKey, or
+// captureStem alone for copied files, whose source folder is gone; the video's
+// own folder is then looked in first. Of photos equally close, the one with the
+// video's own name is its photo, then the first by name. photoOf is each paired
+// video's photo, by index.
 func pairLiveVideos(masters []masterFile, key func(dir, name string) string) (photoOf map[int]int) {
 	photoOf = map[int]int{}
 	photos := map[string][]int{}
@@ -728,8 +728,8 @@ func pairLiveVideos(masters []masterFile, key func(dir, name string) string) (ph
 		var bestRank []int
 		for _, j := range photos[key(v.FileDir, v.FileName)] {
 			p := &masters[j]
-			gap := v.takenAt.Sub(p.takenAt).Abs()
-			if gap > liveVideoWindow || (v.device != "" && p.device != "" && v.device != p.device) {
+			lead := p.takenAt.Sub(v.takenAt) // how long before the photo the video began
+			if lead > liveVideoLead || lead < -liveVideoLag || (v.device != "" && p.device != "" && v.device != p.device) {
 				continue
 			}
 			otherFolder, otherVolume, otherCase := 0, 0, 0
@@ -742,7 +742,7 @@ func pairLiveVideos(masters []masterFile, key func(dir, name string) string) (ph
 			if p.nameClash && upperExt(p.FileName) != upperExt(v.FileName) {
 				otherCase = 1
 			}
-			rank := []int{otherFolder, otherVolume, int(gap), otherCase}
+			rank := []int{otherFolder, otherVolume, int(lead.Abs()), otherCase}
 			// by name before hash: an edit saves a photo and a video of its own,
 			// taken at the very time of the first two
 			if best == nil || cmp.Or(slices.Compare(rank, bestRank), cmp.Compare(otherName(p, v), otherName(best, v)),
@@ -792,9 +792,13 @@ var variantPrefixes = []struct{ variant, canonical string }{
 // reused filename counter is hours or days apart.
 const captureAgreementWindow = 5 * time.Minute
 
-// liveVideoWindow is how far a Live Photo's video may sit from its photo: one
-// shutter press.
-const liveVideoWindow = time.Second
+// A Live Photo's video is dated when its recording began, before the shutter:
+// up to three seconds of recording, and one because times are whole seconds.
+// The lag is only for clocks that round.
+const (
+	liveVideoLead = 4 * time.Second
+	liveVideoLag  = time.Second
+)
 
 // captureKey groups files that are one capture: same source folder, same
 // captureStem. Shared by the planner and Confirm so both group alike.

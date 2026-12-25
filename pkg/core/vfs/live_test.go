@@ -82,6 +82,11 @@ func TestLivePairs(t *testing.T) {
 		oneLater = "2024:06:03 10:00:01"
 		twoLater = "2024:06:03 10:00:02"
 		autumn   = "2024:09:09 10:00:00"
+
+		threeLater = "2024:06:03 10:00:03"
+		fourLater  = "2024:06:03 10:00:04"
+		fiveLater  = "2024:06:03 10:00:05"
+		tenLater   = "2024:06:03 10:00:10"
 	)
 	for _, tc := range []struct {
 		name  string
@@ -90,7 +95,17 @@ func TestLivePairs(t *testing.T) {
 	}{
 		{"photo and video", []source{{"a/IMG_1.HEIC", "photo", shutter, ""}, {"a/IMG_1.MOV", "video", oneLater, ""}}, map[string]string{"photo": "video"}},
 		{"each alone", []source{{"a/IMG_1.HEIC", "photo", shutter, ""}, {"a/IMG_2.MOV", "video", shutter, ""}}, nil},
-		{"more than a second apart", []source{{"a/IMG_1.HEIC", "photo", shutter, ""}, {"a/IMG_1.MOV", "video", twoLater, ""}}, nil},
+		{"a video begun four seconds before the shutter", []source{{"a/IMG_1.HEIC", "photo", fourLater, ""}, {"a/IMG_1.MOV", "video", shutter, ""}}, map[string]string{"photo": "video"}},
+		{"a video begun five seconds before it", []source{{"a/IMG_1.HEIC", "photo", fiveLater, ""}, {"a/IMG_1.MOV", "video", shutter, ""}}, nil},
+		{"a video begun three seconds after it", []source{{"a/IMG_1.HEIC", "photo", shutter, ""}, {"a/IMG_1.MOV", "video", threeLater, ""}}, nil},
+		{"a video begun ten seconds before it", []source{{"a/IMG_1.HEIC", "photo", tenLater, ""}, {"a/IMG_1.MOV", "video", shutter, ""}}, nil},
+		{"an edit has its own video, both begun four seconds before", []source{
+			{"a/IMG_1.JPG", "photo", fourLater, ""},
+			{"a/IMG_1.MOV", "video", shutter, ""},
+			{"a/IMG_E1.HEIC", "edit", fourLater, ""},
+			{"a/IMG_E1.MOV", "edited video", shutter, ""},
+		}, map[string]string{"photo": "video", "edit": "edited video"}},
+		{"more than a second after", []source{{"a/IMG_1.HEIC", "photo", shutter, ""}, {"a/IMG_1.MOV", "video", twoLater, ""}}, nil},
 		{"the original has it, not its edit", []source{
 			{"a/IMG_E1.HEIC", "edit", shutter, ""}, {"a/IMG_1.JPG", "photo", shutter, ""}, {"a/IMG_1.MOV", "video", shutter, ""},
 		}, map[string]string{"photo": "video"}},
@@ -190,6 +205,40 @@ func TestLivePairsNeedOneCameraAndARealTime(t *testing.T) {
 		h.copyIn(t)
 		if pairs, err := CopiedLivePairs(ctx, h.d); err != nil || len(pairs) != tc.copied {
 			t.Errorf("%s: copied %v, %v; want %d", tc.name, pairs, err, tc.copied)
+		}
+	}
+}
+
+// Two phones' files of one name in one folder keep apart, though each video is
+// nearer in time to the other phone's photo.
+func TestLivePairsOfTwoPhonesInOneFolder(t *testing.T) {
+	ctx := context.Background()
+	phoneA := []source{{"a/IMG_1.HEIC", "photo", "2024:06:03 10:00:06", ""}, {"a/IMG_1.MOV", "video", "2024:06:03 10:00:03", ""}}
+	phoneB := []source{{"a/IMG_1.JPG", "photo 2", "2024:06:03 10:00:03", ""}, {"a/IMG_1.MP4", "video 2", "2024:06:03 10:00:00", ""}}
+	for _, tc := range []struct {
+		name  string
+		files []source
+		want  map[string]string
+	}{
+		{"both pairs", slices.Concat(phoneA, phoneB), map[string]string{"photo": "video", "photo 2": "video 2"}},
+		{"one's photo, the other's video", []source{phoneA[1], phoneB[0]}, nil},
+	} {
+		h := newHarness(t)
+		for _, s := range tc.files {
+			h.addSource(t, s)
+		}
+		if _, err := h.d.SQL.Exec(`UPDATE file_metadata SET exif_model = '<device>' WHERE file_hash IN ('photo 2', 'video 2')`); err != nil {
+			t.Fatal(err)
+		}
+		h.build(t, DefaultConfig(), nil)
+		pairs, err := PlannedLivePairs(ctx, h.d)
+		if got := h.contents(t, pairs, err); !maps.Equal(got, tc.want) {
+			t.Errorf("%s, planned: %v, want %v", tc.name, got, tc.want)
+		}
+		h.copyIn(t)
+		pairs, err = CopiedLivePairs(ctx, h.d)
+		if got := h.contents(t, pairs, err); !maps.Equal(got, tc.want) {
+			t.Errorf("%s, copied: %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }

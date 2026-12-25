@@ -21,7 +21,7 @@ const shutter = "2024:06:03 10:00:00"
 
 func (h *harness) addSource(t *testing.T, s source) {
 	t.Helper()
-	media := map[string]string{".MOV": classifier.MediaTypeVideo, ".AAE": classifier.MediaTypeSidecar, ".XMP": classifier.MediaTypeSidecar}[path.Ext(s.path)]
+	media := map[string]string{".MOV": classifier.MediaTypeVideo, ".MP4": classifier.MediaTypeVideo, ".AAE": classifier.MediaTypeSidecar, ".XMP": classifier.MediaTypeSidecar}[path.Ext(s.path)]
 	if media == "" {
 		media = classifier.MediaTypeImage
 	}
@@ -64,6 +64,7 @@ func TestLeaveOutTakesEveryCopyAndCompanion(t *testing.T) {
 			{"a/IMG_1.JPG", "photo", shutter, ""}, {"b/beach.JPG", "photo", shutter, ""}, {"asis/IMG_1.JPG", "photo", shutter, ""}, {"b/hut.JPG", "other", shutter, ""},
 		}, []string{"photo"}, []string{"other"}},
 		{"a photo's video and sidecar", live, []string{"photo"}, nil},
+		{"a photo's video begun three seconds before it", []source{{"a/IMG_1.HEIC", "photo", "2024:06:03 10:00:03", ""}, {"a/IMG_1.MOV", "video", shutter, ""}}, []string{"photo"}, nil},
 		{"in a copy-as-is folder", []source{{"asis/IMG_1.HEIC", "photo", shutter, ""}, {"asis/IMG_1.MOV", "video", shutter, ""}, {"asis/IMG_1.XMP", "sidecar", "", ""}}, []string{"photo"}, nil},
 		{"not while another photo of the capture stays", with(source{"a/IMG_E1.JPG", "edited", shutter, ""}), []string{"photo"}, []string{"edited", "sidecar", "video"}},
 		{"once no photo of the capture stays", with(source{"a/IMG_E1.JPG", "edited", shutter, ""}), []string{"photo", "edited"}, nil},

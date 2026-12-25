@@ -791,6 +791,28 @@ func TestBuildTargetsKeepsLiveVideoSuffixWithItsPhoto(t *testing.T) {
 	}
 }
 
+// A video that began before the shutter is numbered with its photo, not by its
+// own, earlier time.
+func TestBuildTargetsNumbersAVideoBegunEarlyWithItsPhoto(t *testing.T) {
+	mk := func(dir, name, hash, taken, media string) masterFile {
+		return masterFile{FileDir: dir, FileName: name, FileHash: hash, MediaType: media, DBDateTaken: &taken}
+	}
+	got := runPlan(t, []masterFile{
+		mk("/a", "IMG_0002.HEIC", "a", "2024:07:04 12:00:03", classifier.MediaTypeImage),
+		mk("/a", "IMG_0002.MOV", "a-mov", "2024:07:04 12:00:00", classifier.MediaTypeVideo),
+		mk("/b", "IMG_0002.HEIC", "b", "2024:07:04 12:00:01", classifier.MediaTypeImage),
+		mk("/b", "IMG_0002.MOV", "b-mov", "2024:07:04 12:00:01", classifier.MediaTypeVideo),
+	}, DefaultConfig())
+	for src, want := range map[string]string{
+		"/a/IMG_0002.HEIC": "IMG_0002_2.HEIC", "/a/IMG_0002.MOV": "IMG_0002_2.MOV",
+		"/b/IMG_0002.HEIC": "IMG_0002.HEIC", "/b/IMG_0002.MOV": "IMG_0002.MOV",
+	} {
+		if base := baseOf(got, src); base != want {
+			t.Errorf("%s is named %s, want %s", src, base, want)
+		}
+	}
+}
+
 func TestBuildTargetsAvoidsPlacedNames(t *testing.T) {
 	cfg := DefaultConfig()
 	first := runPlan(t, collisionFixture()[:1], cfg)[0].targetPath
