@@ -435,7 +435,7 @@ func (v *VFS) persist(ctx context.Context, masters []masterFile) (int, error) {
 		if err := v.forgetIgnored(ctx, tx); err != nil {
 			return err
 		}
-		if err := dropLeftOut(ctx, tx, v.putBack); err != nil {
+		if err := dropLeftOut(ctx, tx, v.leftOut.back); err != nil {
 			return err
 		}
 		if err := writeLeftOut(ctx, tx, v.leftOut); err != nil {

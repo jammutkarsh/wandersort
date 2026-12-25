@@ -747,6 +747,69 @@ func TestAShotLeftOutOverRestartsAndCopies(t *testing.T) {
 	}
 }
 
+// A library that left files out before shots went together, and folders copied as
+// is stayed whole, opens and does both from its next scan on.
+func TestALibraryThatLeftFilesOutBeforeWholeShots(t *testing.T) {
+	ctx := context.Background()
+	base, err := path.New().RealPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, scan := scanned(t, base, "trip/IMG_1.dng", "trip/IMG_1.jpg", "trip/IMG_1.mov", "trip/IMG_2.jpg", "trip/IMG_2.mov", "walls/one.jpg", "zoo/hut.jpg")
+	if err := s.UpdateSettings(ctx, s.OutputDir(), func(c *config.Settings) error {
+		_, err := vfs.CopyAsIs(c, path.New(), filepath.Join(base, "walls"))
+		return err
+	}, noPlaces, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB().SQL.Exec(`UPDATE file_metadata SET exif_date_time_original = '2024:06:03 12:00:00'`); err != nil {
+		t.Fatal(err)
+	}
+	scan()
+	raw, jpg, second, wall := contentOf(t, s, "IMG_1.dng"), contentOf(t, s, "IMG_1.jpg"), contentOf(t, s, "IMG_2.jpg"), contentOf(t, s, "one.jpg")
+	for _, stmt := range []string{
+		`DROP TABLE left_out_as_is`,
+		`ALTER TABLE left_out DROP COLUMN shot`,
+		`DELETE FROM schema_migrations WHERE version = 9`,
+		`INSERT INTO left_out (file_hash, label, added_at) VALUES ('` + raw + `', 'Blurry', 'd'), ('` + second + `', 'Doubles', 'd'), ('` + wall + `', 'Blurry', 'd')`,
+		`INSERT INTO left_out_companions (file_id) SELECT id FROM file_registry WHERE file_name = 'IMG_2.mov'`,
+	} {
+		if _, err := s.DB().SQL.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+	if err := s.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	check := func(step string, planned, leftOut int) {
+		t.Helper()
+		if st := s.State(ctx); st.Planned != planned || st.LeftOut != leftOut {
+			t.Errorf("%s: %d planned, %d left out; want %d and %d", step, st.Planned, st.LeftOut, planned, leftOut)
+		}
+	}
+	check("opened, as it was", 3, 4)
+	scan()
+	// the shot whole with its video, the second with its own; the wall and hut stay
+	check("scanned", 2, 5)
+	hut := contentOf(t, s, "hut.jpg")
+	if _, err := s.LeaveOut(ctx, s.OutputDir(), []string{hut}, "why"); err != nil {
+		t.Fatal(err)
+	}
+	check("another left out", 1, 6)
+	if err := s.PutBack(ctx, s.OutputDir(), []string{jpg}, noPlaces, false); err != nil {
+		t.Fatal(err)
+	}
+	check("the shot put back by its other half", 4, 3)
+	if _, err := s.Copy(ctx, execute.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := copiedNames(t, s); !slices.Equal(got, []string{"IMG_1.dng", "IMG_1.jpg", "IMG_1.mov", "one.jpg"}) {
+		t.Errorf("the library holds %v, want the shot, its video and the wall", got)
+	}
+}
+
 // copiedNames is the name of every file the library records as copied.
 func copiedNames(t *testing.T, s *Session) (names []string) {
 	t.Helper()

@@ -193,6 +193,56 @@ func TestLeaveOutTakesTheWholeShot(t *testing.T) {
 	}
 }
 
+// Photos of one shot on the list that nothing ties yet, as an earlier version
+// left them, come back together all the same, and the next plan takes in the one
+// that isn't on it.
+func TestLeaveOutTiesAShotListedEarlier(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name   string
+		listed []string
+		back   string
+	}{
+		{"both listed", []string{"raw", "jpg"}, "raw"},
+		{"one listed, the other put back", []string{"raw"}, "jpg"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.addSource(t, source{"a/IMG_1.DNG", "raw", shutter, ""})
+			h.addSource(t, source{"a/IMG_1.JPG", "jpg", shutter, ""})
+			h.addSource(t, source{"a/hut.JPG", "hut", shutter, ""})
+			h.build(t, DefaultConfig(), nil)
+			list := func() {
+				t.Helper()
+				for _, content := range append(tc.listed, "hut") {
+					if _, err := h.d.SQL.Exec(`INSERT INTO left_out (file_hash, label, added_at) VALUES (?, 'why', 'd')`, content); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			list()
+			if replan, err := PutBack(ctx, h.d, nil, []string{tc.back}); err != nil || replan {
+				t.Fatalf("PutBack = %v, %v; want no plan needed", replan, err)
+			}
+			if got := h.toCopy(t); !slices.Equal(got, []string{"jpg", "raw"}) {
+				t.Errorf("put back, a copy brings in %v, want both", got)
+			}
+			if _, err := h.d.SQL.Exec(`DELETE FROM left_out`); err != nil {
+				t.Fatal(err)
+			}
+			list()
+			h.build(t, DefaultConfig(), nil)
+			if got := h.toCopy(t); len(got) != 0 {
+				t.Errorf("after the next plan a copy brings in %v, want nothing", got)
+			}
+			var shots int
+			if err := h.d.SQL.Get(&shots, `SELECT count(*) FROM left_out WHERE shot = 'jpg'`); err != nil || shots != 2 {
+				t.Errorf("%d photos are tied (%v), want both", shots, err)
+			}
+		})
+	}
+}
+
 // Photos that only share a name are no shot, and neither the library's copy of
 // one nor one copied as is takes another out.
 func TestLeaveOutTakesNoOtherShot(t *testing.T) {

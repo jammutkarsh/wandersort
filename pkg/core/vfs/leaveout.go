@@ -190,7 +190,7 @@ func PutBack(ctx context.Context, database *db.DB, rules []config.FolderRule, co
 		if unplanned {
 			return errNotPlanned
 		}
-		if err := dropLeftOut(ctx, tx, contents); err != nil {
+		if err := dropLeftOut(ctx, tx, still.back); err != nil {
 			return err
 		}
 		return writeLeftOut(ctx, tx, still)
@@ -204,14 +204,13 @@ func PutBack(ctx context.Context, database *db.DB, rules []config.FolderRule, co
 	return false, nil
 }
 
-// dropLeftOut takes contents, and the rest of their shots, off left_out.
+// dropLeftOut takes contents off left_out.
 func dropLeftOut(ctx context.Context, tx *sqlx.Tx, contents []string) error {
 	list, err := json.Marshal(contents)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM left_out WHERE file_hash IN (SELECT value FROM json_each(?1))
-		OR shot IN (SELECT shot FROM left_out WHERE file_hash IN (SELECT value FROM json_each(?1)))`, string(list)); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM left_out WHERE file_hash IN (SELECT value FROM json_each(?))`, string(list)); err != nil {
 		return fmt.Errorf("take contents off the left-out list: %w", err)
 	}
 	return nil
@@ -304,6 +303,9 @@ type leftOut struct {
 	passedOver []int64
 	// shots is every listed photo that is one of several of its shot
 	shots []shotPhoto
+	// back is what a put-back takes off the list: what was asked for and the rest
+	// of the shots
+	back []string
 	// asIs is the files of a listed content in a folder copied as is: they stay
 	asIs []int64
 }
@@ -328,18 +330,20 @@ func workOutLeftOut(ctx context.Context, q sqlx.QueryerContext, rules []config.F
 	if err := sqlx.SelectContext(ctx, q, &list, `SELECT file_hash, COALESCE(shot, '') AS shot FROM left_out ORDER BY rowid`); err != nil {
 		return left, fmt.Errorf("read what is left out: %w", err)
 	}
-	back, shotsBack := map[string]bool{}, map[string]bool{}
+	back, tiedToBack := map[string]bool{}, map[string]bool{}
 	for _, c := range puttingBack {
 		back[c] = true
 	}
 	for _, l := range list {
 		if back[l.Content] && l.Shot != "" {
-			shotsBack[l.Shot] = true
+			tiedToBack[l.Shot] = true
 		}
 	}
-	list = slices.DeleteFunc(list, func(l listedContent) bool { return back[l.Content] || shotsBack[l.Shot] })
-	if len(list) == 0 {
-		return left, nil
+	if !slices.ContainsFunc(list, func(l listedContent) bool { return !back[l.Content] && !tiedToBack[l.Shot] }) {
+		for _, l := range list {
+			left.back = append(left.back, l.Content)
+		}
+		return left, nil // nothing is left out any more: no file to read
 	}
 
 	// ponytail: reads every file not copied yet, about 1 s for 100,000; read only
@@ -364,15 +368,29 @@ func workOutLeftOut(ctx context.Context, q sqlx.QueryerContext, rules []config.F
 	copiedAsIs := asIsFolders(rules)
 	// a file copied as is, or of a photo the library holds, stays: it takes no
 	// other photo out with it
-	left.shots = wholeShots(list, files, func(m *masterFile) bool {
+	shots := wholeShots(list, files, func(m *masterFile) bool {
 		return isPhoto(m) && !copiedAsIs(m.FileDir) && !copied.contents[m.contentID()]
 	})
+	// by the files too: photos left out one by one may not be tied yet
+	shotsBack := map[string]bool{}
+	for _, p := range shots {
+		if back[p.Content] {
+			shotsBack[p.Shot] = true
+		}
+	}
 	listed := map[string]bool{}
 	for _, l := range list {
-		listed[l.Content] = true
+		listed[l.Content] = !back[l.Content]
 	}
-	for _, p := range left.shots {
-		listed[p.Content] = true
+	for _, p := range shots {
+		if listed[p.Content] = !shotsBack[p.Shot]; listed[p.Content] {
+			left.shots = append(left.shots, p)
+		}
+	}
+	for _, l := range list {
+		if !listed[l.Content] {
+			left.back = append(left.back, l.Content)
+		}
 	}
 	asIsContents := map[string]bool{}
 	for i := range files {
