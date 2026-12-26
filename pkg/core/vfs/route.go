@@ -167,3 +167,50 @@ func constrained(c Constraint) levelBit {
 	}
 	return b
 }
+
+// locationFolder is the folder a location level made that folder id is, or is
+// in; 0 for none.
+func (t *placedTree) locationFolder(id int64) int64 {
+	if t == nil {
+		return 0
+	}
+	for ; id != 0; id = t.rows[id].Parent {
+		if t.rows[id].Level == RuleLocation {
+			return id
+		}
+	}
+	return 0
+}
+
+// joinTrip points m.dir at the folder that holds placed files of m's trip,
+// whatever it is named by now. The folders below the place stay m's own. False
+// when none is placed, or they are in a date folder of other days.
+func (t *placedTree) joinTrip(m *masterFile) bool {
+	at := m.locationDepth()
+	if m.trip == nil || at < 0 {
+		return false
+	}
+	folder := m.trip.folder(m.stop)
+	if folder == 0 {
+		return false
+	}
+	dir := t.chain(folder)
+	for i := range dir {
+		file := fullDate(m)
+		if m.stop != "" {
+			file.Location = []string{m.stop}
+		}
+		isPlace := dir[i].level == RuleLocation
+		switch {
+		case dir[i].bounds.Matches(file), isPlace && m.stop == "":
+			continue
+		case dir[i].level == RuleDate:
+			return false
+		case !isPlace:
+			file.Location = nil
+		}
+		dir[i].bounds = dir[i].bounds.Union(Bounds{file})
+	}
+	m.dir = append(dir, m.dir[at+1:]...)
+	return true
+}

@@ -162,6 +162,12 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 	if cfg.MergeSameLocationDays && hasLocationRule && !daysMerge {
 		keepStaysWhole(line)
 	}
+	// 3c. A trip is one folder, named after its main place.
+	if cfg.MergeSameLocationDays && hasLocationRule && (len(cfg.Anchors) > 0 || slices.ContainsFunc(line, func(m *masterFile) bool { return m.atSavedPlace })) {
+		for _, t := range findTrips(line) {
+			t.gather(cfg.placedTree, !daysMerge)
+		}
+	}
 
 	// 4. SavedPlacesDateOnly drops the city folder for everyday shots, unless
 	// the same parent folder also holds files from elsewhere: then those
@@ -211,17 +217,21 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 	// Year/Month. Writes dayOverride and folderDate. Location must sit at or
 	// above Date in Rules, or the range folder wouldn't contain the location.
 	if cfg.MergeSameLocationDays && daysMerge {
-		// location → calendar days present
+		// location → calendar days present, and the trip each is of
 		days := map[string]map[int]bool{}
+		trips := map[string]map[int]*trip{}
 		for i := range masters {
 			m := &masters[i]
 			if !hasLocationLevel(m) || m.location == "" {
 				continue
 			}
 			if days[m.location] == nil {
-				days[m.location] = map[int]bool{}
+				days[m.location], trips[m.location] = map[int]bool{}, map[int]*trip{}
 			}
 			days[m.location][calendarDay(m.takenAt)] = true
+			if m.trip != nil {
+				trips[m.location][calendarDay(m.takenAt)] = m.trip
+			}
 		}
 
 		// dayRun is the folder a merged day lands in: its label and first day
@@ -246,10 +256,14 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 					}
 				}
 				sort.Ints(ds)
-				// every day inside a run of 2 or more consecutive days
+				// every day inside a run of 2 or more consecutive days, a day
+				// of a trip without a photo passed over
+				next := func(a, b int) bool {
+					return b == a+1 || trips[loc][a] != nil && trips[loc][a] == trips[loc][b]
+				}
 				for start := 0; start < len(ds); {
 					end := start
-					for end+1 < len(ds) && ds[end+1] == ds[end]+1 {
+					for end+1 < len(ds) && next(ds[end], ds[end+1]) {
 						end++
 					}
 					if end > start {
@@ -332,8 +346,11 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 		default:
 			dirFor(m, skip, cfg)
 		}
-		// a placed folder the file matches completely wins over the rules
-		cfg.placedTree.route(m)
+		// a placed folder of its trip, or one the file matches completely, wins
+		// over the rules
+		if !cfg.placedTree.joinTrip(m) {
+			cfg.placedTree.route(m)
+		}
 	})
 
 	// Names are assigned sequentially: who gets the bare name and who gets _2
@@ -1010,6 +1027,7 @@ func captureDirs(masters []masterFile, skip map[string]bool, cfg Config) map[int
 			// levels and bounds come with the directory, or the member has no
 			// location folder (and no GPS for review renames)
 			masters[i].dir = masters[leader].dir
+			masters[i].trip, masters[i].stop = masters[leader].trip, masters[leader].stop
 			// a sidecar found elsewhere goes beside its photo in a folder copied as is
 			if masters[i].with != 0 {
 				masters[i].sendTo = masters[leader].sendTo
@@ -1073,7 +1091,13 @@ func dirFor(m *masterFile, skip map[string]bool, cfg Config) {
 		if seg == "" {
 			continue // level not derivable for this file — skip the folder
 		}
-		dir = append(dir, segment{path.SanitizeSegment(seg), level, Bounds{boundsFor(m, level)}})
+		bounds := Bounds{boundsFor(m, level)}
+		if level == RuleLocation && m.trip != nil && m.stop != "" && m.stop != m.location {
+			stop := fullDate(m)
+			stop.Location = []string{m.stop}
+			bounds = append(bounds, stop)
+		}
+		dir = append(dir, segment{path.SanitizeSegment(seg), level, bounds})
 	}
 	m.dir = dir
 }

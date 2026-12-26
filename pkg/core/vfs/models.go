@@ -68,7 +68,8 @@ type Config struct {
 	SavedPlacesDateOnly bool
 	// Collapses consecutive same-location days into one range folder
 	// (08/{02,03,04}/<city> → 08/02_04/<city>, step 6 of assignTargetPaths),
-	// or, with no day level, into one folder over a month end (step 3b).
+	// or, with no day level, into one folder over a month end (step 3b), and
+	// a trip away from the saved places into its main place's folder (3c).
 	MergeSameLocationDays bool
 }
 
@@ -206,7 +207,11 @@ type masterFile struct {
 	city         string
 	clusterID    string // set when the location decision came from cluster logic
 	eventSegment string // dated segment for unresolved clusters, e.g. "03-05"
-	dayOverride  string // date-level range label from assignTargetPaths step 6, e.g. "02_04"
+	// trip is the trip this file is of, its location then the trip's main place;
+	// stop is where it was shot itself, "" when not known.
+	trip        *trip
+	stop        string
+	dayOverride string // date-level range label from assignTargetPaths step 6, e.g. "02_04"
 	// sendTo is the folders a copy-as-is rule puts this file in, top first;
 	// nil = the layout's
 	sendTo     []string
@@ -220,7 +225,8 @@ type masterFile struct {
 	// the folder_nodes rows persist linked this file to: its folder, and its
 	// location folder (0 = none)
 	nodeID, locationNodeID int64
-	IsScreenshot           bool `db:"is_screenshot"`
+	placedIn               int64 // of a placed file: its folder
+	IsScreenshot           bool  `db:"is_screenshot"`
 
 	hasGPS       bool
 	atSavedPlace bool // GPS at a confirmed saved-place place; suppresses the location level (SavedPlacesDateOnly)

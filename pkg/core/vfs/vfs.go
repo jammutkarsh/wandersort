@@ -354,6 +354,21 @@ func (v *VFS) placedFiles(ctx context.Context) ([]masterFile, error) {
 		WHERE fn.level = ?)`, LevelSendTo); err != nil {
 		return nil, fmt.Errorf("query placed files: %w", err)
 	}
+	var folders []struct {
+		FileID int64 `db:"file_id"`
+		Folder int64 `db:"node_id"`
+	}
+	if err := v.db.SQL.SelectContext(ctx, &folders, `SELECT file_id, node_id FROM virtual_fs_entries
+		WHERE file_id IN (SELECT id FROM file_registry WHERE placed = 1)`); err != nil {
+		return nil, fmt.Errorf("query placed files' folders: %w", err)
+	}
+	folderOf := make(map[int64]int64, len(folders))
+	for _, f := range folders {
+		folderOf[f.FileID] = f.Folder
+	}
+	for i := range placed {
+		placed[i].placedIn = folderOf[placed[i].FileID]
+	}
 	return slices.DeleteFunc(placed, func(m masterFile) bool { return m.captureTime().IsZero() }), nil
 }
 
@@ -601,7 +616,8 @@ func (v *VFS) persist(ctx context.Context, masters []masterFile) (int, error) {
 				return err
 			}
 			m.nodeID, m.locationNodeID = chain[len(chain)-1], 0
-			if d := m.locationDepth(); d >= 0 {
+			// a stop of a trip says nothing of the folder's own place
+			if d := m.locationDepth(); d >= 0 && (m.trip == nil || m.stop == m.location) {
 				m.locationNodeID = chain[d]
 			}
 			for d, id := range chain {

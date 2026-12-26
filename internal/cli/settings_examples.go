@@ -84,7 +84,8 @@ func (e *settingsExamples) DateOnly() string { return e.example(e.cfg()) }
 
 // MergeDaysDescribe says what the question does; the answer does not change it.
 func (e *settingsExamples) MergeDaysDescribe() string {
-	return "Days in a row in one place share one folder. You can merge more folders in Organise."
+	return "Puts a trip away from your home town, its stops too, in one folder named after the main place. " +
+		"With no home town set, days in a row in one place share a folder. You can merge more folders in Organise."
 }
 
 func (e *settingsExamples) MergeDays() string { return e.example(e.cfg()) }
