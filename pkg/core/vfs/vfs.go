@@ -30,6 +30,10 @@ type VFS struct {
 	// settings, when set, are written in the plan's own transaction: the
 	// library never holds settings its plan was not built from
 	settings *config.Settings
+	// putBack is contents this plan takes off the left-out list, in its own
+	// transaction; leftOut what loadMasters found left out
+	putBack []string
+	leftOut leftOut
 }
 
 func New(db *db.DB, resolver *location.Resolver, log logger.Logger, cfg Config) *VFS {
@@ -46,8 +50,9 @@ func New(db *db.DB, resolver *location.Resolver, log logger.Logger, cfg Config) 
 // transaction: a proposal that fails or is cut short leaves both as they were.
 // rules is appCfg's folder rules as the caller resolved them
 // (config.Settings.Resolved), the ones the plan matches files by; the
-// settings are written as given.
-func Propose(ctx context.Context, database *db.DB, resolver *location.Resolver, appCfg *config.Configuration, rules []config.FolderRule, log logger.Logger) (int, error) {
+// settings are written as given. putBack is contents to take off the left-out
+// list in the same transaction (see PutBack).
+func Propose(ctx context.Context, database *db.DB, resolver *location.Resolver, appCfg *config.Configuration, rules []config.FolderRule, log logger.Logger, putBack ...string) (int, error) {
 	if err := CheckFolderRules(appCfg.Settings); err != nil {
 		return 0, err
 	}
@@ -67,7 +72,7 @@ func Propose(ctx context.Context, database *db.DB, resolver *location.Resolver, 
 	log.Info("Proposing destination folders", "rules", cfg.Rules, "anchors", len(cfg.Anchors))
 	v := New(database, resolver, log, cfg)
 	settings := appCfg.Settings // the ones this plan is built from, whatever Config holds later
-	v.settings = &settings
+	v.settings, v.putBack = &settings, putBack
 	return v.Run(ctx)
 }
 
@@ -80,13 +85,8 @@ func (v *VFS) Run(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	if len(masters) == 0 {
+		// written all the same: what was planned may be left out now
 		v.log.Info("No master files to organize")
-		return 0, v.db.Writer.WriteSync(ctx, func(ctx context.Context, tx *sqlx.Tx) error {
-			if err := v.forgetIgnored(ctx, tx); err != nil || v.settings == nil {
-				return err
-			}
-			return config.WriteSettings(ctx, tx, *v.settings)
-		})
 	}
 
 	count, err := v.persist(ctx, masters)
@@ -228,7 +228,8 @@ func LibraryPhotos(ctx context.Context, database *db.DB, n int) ([]string, error
 // since the plan was built from the rules planned: a file it would put
 // somewhere else than the library's rules do, or a photo it would leave out,
 // its planned copy ignored since and a twin outside the ignored folders not
-// planned. A scan, which plans again, brings both right. Both are resolved
+// planned, or a file missing from a folder now copied as is, which the plan has
+// no place for (left out until then, or a duplicate). A scan, which plans again, brings both right. Both are resolved
 // (config.Settings.Resolved), to match files by.
 func RulesWait(ctx context.Context, database *db.DB, planned, now config.Settings) (bool, error) {
 	ignored, args := db.UnderAny("fr.file_dir", now.IgnoredFolders())
@@ -240,23 +241,60 @@ func RulesWait(ctx context.Context, database *db.DB, planned, now config.Setting
 		JOIN file_metadata fm ON fm.file_id = fr.id
 		JOIN file_metadata fm2 ON fm2.file_hash = fm.file_hash AND fm2.file_sha256 = fm.file_sha256 AND fm2.file_id != fr.id
 		JOIN file_registry fr2 ON fr2.id = fm2.file_id AND fr2.placed = 0
-		WHERE `+ignored+` AND NOT `+twinIgnored+`
+		WHERE `+ignored+` AND NOT `+twinIgnored+` AND NOT `+db.LeftOut("fr2.id")+`
 		AND fr2.id NOT IN (SELECT file_id FROM virtual_fs_entries))`, append(slices.Clone(args), twinArgs...)...); err != nil {
 		return false, fmt.Errorf("look for duplicates an ignore strands: %w", err)
 	}
 	if stranded {
 		return true, nil
 	}
+	if missing, err := missingAsIs(ctx, database, planned, now); err != nil || missing {
+		return missing, err
+	}
 	var dirs []string
 	if err := database.SQL.SelectContext(ctx, &dirs, `
 		SELECT DISTINCT fr.file_dir FROM virtual_fs_entries ve
 		JOIN file_registry fr ON fr.id = ve.file_id AND fr.placed = 0
-		WHERE NOT `+ignored, args...); err != nil {
+		WHERE NOT `+ignored+` AND NOT `+db.LeftOut("fr.id"), args...); err != nil {
 		return false, fmt.Errorf("list the folders planned: %w", err)
 	}
 	return slices.ContainsFunc(dirs, func(dir string) bool {
 		return CopiedAsIsTo(planned.FolderRules, dir) != CopiedAsIsTo(now.FolderRules, dir)
 	}), nil
+}
+
+// missingAsIs reports whether a folder now copies as is by a rule the plan
+// wasn't built from and holds a file neither planned nor in the library, no
+// folder copied as is having its content planned either.
+func missingAsIs(ctx context.Context, database *db.DB, planned, now config.Settings) (missing bool, err error) {
+	var fresh, sent []string
+	for _, r := range now.FolderRules {
+		if r.SendTo == "" {
+			continue
+		}
+		sent = append(sent, r.Source)
+		if !slices.Contains(planned.FolderRules, r) {
+			fresh = append(fresh, r.Source)
+		}
+	}
+	if len(fresh) == 0 {
+		return false, nil
+	}
+	isFresh, freshArgs := db.UnderAny("fr.file_dir", fresh)
+	ignored, ignoredArgs := db.UnderAny("fr.file_dir", now.IgnoredFolders())
+	twinSent, sentArgs := db.UnderAny("twin.file_dir", sent)
+	twinIgnored, twinArgs := db.UnderAny("twin.file_dir", now.IgnoredFolders())
+	if err := database.SQL.GetContext(ctx, &missing, `SELECT EXISTS (
+		SELECT 1 FROM file_registry fr JOIN file_metadata fm ON fm.file_id = fr.id
+		WHERE fr.placed = 0 AND fr.id NOT IN (SELECT file_id FROM virtual_fs_entries)
+		AND `+isFresh+` AND NOT `+ignored+` AND NOT EXISTS (
+			SELECT 1 FROM file_metadata fm2 JOIN file_registry twin ON twin.id = fm2.file_id
+			WHERE fm2.file_hash = fm.file_hash AND fm2.file_sha256 = fm.file_sha256 AND (twin.placed = 1
+				OR (twin.id IN (SELECT file_id FROM virtual_fs_entries) AND `+twinSent+` AND NOT `+twinIgnored+`))))`,
+		slices.Concat(freshArgs, ignoredArgs, sentArgs, twinArgs)...); err != nil {
+		return false, fmt.Errorf("look for files missing from a folder copied as is: %w", err)
+	}
+	return missing, nil
 }
 
 // placedPaths is every library-relative path a placed file holds; new names
@@ -327,11 +365,21 @@ func (v *VFS) placedTimes(ctx context.Context) ([]time.Time, error) {
 }
 
 // loadMasters reads every live, unplaced file with its metadata, but those
-// under an ignored folder, and elects one copy per hash. A hash group with a
+// under an ignored folder and those left out, and elects one copy per hash, in a
+// folder copied as is if there is one. A hash group with a
 // placed member is dropped in SQL: the placed file is that hash's master, so a
 // re-imported card isn't copied again. Ordered by (file_dir, file_name, volume_uuid) so
 // election, clustering and suffixes are deterministic.
 func (v *VFS) loadMasters(ctx context.Context) ([]masterFile, error) {
+	left, err := workOutLeftOut(ctx, v.db.SQL, v.cfg.folderRules(), v.putBack)
+	if err != nil {
+		return nil, err
+	}
+	v.leftOut = left
+	skip := make(map[int64]bool, len(left.files)+len(left.passedOver))
+	for _, id := range slices.Concat(left.files, left.passedOver) {
+		skip[id] = true
+	}
 	ignored, args := db.UnderAny("fr.file_dir", v.cfg.Ignored)
 	var rows []masterFile
 	if err := v.db.SQL.SelectContext(ctx, &rows, masterColumns+`
@@ -342,8 +390,10 @@ func (v *VFS) loadMasters(ctx context.Context) ([]masterFile, error) {
 		ORDER BY fr.file_dir, fr.file_name, fr.volume_uuid`, args...); err != nil {
 		return nil, fmt.Errorf("query master files: %w", err)
 	}
+	rows = slices.DeleteFunc(rows, func(m masterFile) bool { return skip[m.FileID] })
 	for i := range rows {
 		rows[i].absPath = filepath.Join(rows[i].FileDir, rows[i].FileName)
+		rows[i].sendTo = sendToFor(rows[i].FileDir, v.cfg.SendTo)
 	}
 	masters, groups := electMasters(rows)
 	if groups > 0 {
@@ -383,6 +433,12 @@ func (v *VFS) persist(ctx context.Context, masters []masterFile) (int, error) {
 	}
 	err = v.db.Writer.WriteSync(ctx, func(ctx context.Context, tx *sqlx.Tx) error {
 		if err := v.forgetIgnored(ctx, tx); err != nil {
+			return err
+		}
+		if err := dropLeftOut(ctx, tx, v.leftOut.back); err != nil {
+			return err
+		}
+		if err := writeLeftOut(ctx, tx, v.leftOut); err != nil {
 			return err
 		}
 		if v.settings != nil {
@@ -547,8 +603,15 @@ func nullableID(id int64) any {
 // A merged node's files still live under the folded-away folders until
 // Confirm rewrites them, so it looks under each. A flattened or deleted
 // folder's ID is still below node in the database, so its files would come
-// up twice; each is listed once.
+// up twice; each is listed once. The Left out row's are the files left out.
 func NodeFiles(ctx context.Context, database *db.DB, node Node) ([]string, error) {
+	if node.ID == LeftOutID {
+		paths, err := leftOutPaths(ctx, database)
+		for i, p := range paths {
+			paths[i] = wspath.FromSourcePath(p)
+		}
+		return paths, err
+	}
 	var files []string
 	seen := map[string]bool{}
 	for _, id := range append([]int64{node.ID}, node.MergedIDs...) {

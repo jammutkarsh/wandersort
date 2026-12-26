@@ -43,12 +43,12 @@ func (s *Session) KnownFiles(ctx context.Context) (dir string, files map[string]
 // copied, one for each content, opening the library first: those planned in
 // the order they are copied, then those copied, the last added first. No
 // video, raw photo or sidecar, and none planned from a folder the library
-// ignores now, which no copy brings in (see execute.Pending). dir is as
+// ignores now or left out, which no copy brings in (see execute.Pending). dir is as
 // KnownFiles gives it.
 func (s *Session) PlannedAndCopied(ctx context.Context) (dir string, files []LibraryFile, err error) {
 	return s.contents(ctx, func(settings config.Settings) (string, []any) {
 		ignored, args := db.UnderAny("fr.file_dir", settings.IgnoredFolders())
-		return `WHERE fr.media_type = ? AND (fr.placed = 1 OR (vfe.id IS NOT NULL AND NOT ` + ignored + `))
+		return `WHERE fr.media_type = ? AND (fr.placed = 1 OR (vfe.id IS NOT NULL AND NOT ` + ignored + ` AND NOT ` + db.LeftOut("fr.id") + `))
 		ORDER BY fr.placed, CASE fr.placed WHEN 1 THEN -fr.id ELSE vfe.id END`, append([]any{classifier.MediaTypeImage}, args...)
 	})
 }

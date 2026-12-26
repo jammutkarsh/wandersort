@@ -114,6 +114,15 @@ const RuleNone = "none"
 // their photo they are meaningless. Bypasses Rules and is hidden from review.
 const OrphanDir = "orphan"
 
+// folderRules is the copy-as-is rules and ignored folders as one list again.
+func (c Config) folderRules() []config.FolderRule {
+	rules := slices.Clone(c.SendTo)
+	for _, folder := range c.Ignored {
+		rules = append(rules, config.FolderRule{Source: folder})
+	}
+	return rules
+}
+
 // ConfigFor is DefaultConfig with the user's settings applied — the one
 // place vfs imports pkg/config, so config can never import vfs back.
 func ConfigFor(appCfg *config.Configuration) Config {

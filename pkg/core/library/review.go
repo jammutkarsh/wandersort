@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
@@ -39,14 +40,18 @@ type Review struct {
 	Resolver *location.Resolver
 	// Orphans is how many sidecars the copy takes to the orphan folder, outside the tree.
 	Orphans int
+	// LeftOut is the one row for the files left out, outside the tree and so in
+	// none of its totals: no edit takes it (vfs.ErrLeftOutRow), Files and Peek
+	// list what is in it. FileCount 0 is no row.
+	LeftOut vfs.Node
 }
 
-// Review is the review of the library's plan, opening the library first: one per plan, shared by
-// every caller, since two would each rewrite the journal from their own edits.
+// Review is the review of the library's plan, opening the library first: one
+// per plan, shared by every caller, since two would each rewrite the journal from their own edits.
 // A review whose plan moved on is replaced. places supplies the location
 // resolver when one is built (nil, or an error, disables place suggestions);
-// it is waited for before the library is held. An empty plan is
-// vfs.ErrNothingNew.
+// it is waited for before the library is held. Nothing planned and nothing left
+// out is vfs.ErrNothingNew; with files left out only, the tree is empty.
 func (s *Session) Review(ctx context.Context, places func(context.Context) (*location.Resolver, error)) (*Review, error) {
 	ctx, cancel := s.bound(ctx)
 	defer cancel()
@@ -82,12 +87,17 @@ func (s *Session) Review(ctx context.Context, places func(context.Context) (*loc
 	if err != nil {
 		return nil, err
 	}
-	if len(tree) == 0 {
+	leftOut, err := vfs.LeftOutRow(ctx, d)
+	if err != nil {
+		return nil, err
+	}
+	planned := slices.ContainsFunc(tree, func(n vfs.Node) bool { return n.FileCount > 0 })
+	if !planned && leftOut.FileCount == 0 {
 		return nil, vfs.ErrNothingNew
 	}
 	// read before whileIdle: Session.mu is never taken under WorkGroup.mu
 	dir := s.OutputDir()
-	r := &Review{s: s, work: &s.Work, plan: plan, library: dir}
+	r := &Review{s: s, work: &s.Work, plan: plan, library: dir, LeftOut: leftOut}
 	// opening may rewrite the journal (dropping edits of an older plan), so
 	// no copy may be applying it meanwhile
 	if err := s.Work.whileIdle(func() (err error) {
@@ -97,7 +107,7 @@ func (s *Session) Review(ctx context.Context, places func(context.Context) (*loc
 		if r.draft, err = vfs.OpenDraft(dir, tree); err != nil {
 			return err
 		}
-		r.tree, r.edits = r.draft.Tree(), r.draft.Edits()
+		r.tree, r.edits = vfs.Shown(r.draft.Tree()), r.draft.Edits()
 		return nil
 	}); err != nil {
 		return nil, err
@@ -130,9 +140,10 @@ func (r *Review) Peek(ctx context.Context, node vfs.Node) (string, error) {
 }
 
 // Files is every source file planned under node, a folder of this review's
-// tree, as full paths ready to open. They are read while the library can't be
-// switched; once the plan moved on (another library, a scan, a copy) the
-// folder may not exist, so it is ErrStaleReview.
+// tree, or left out when node is its LeftOut row, as full paths ready to open.
+// They are read while the library can't be switched; once the plan moved on
+// (another library, a scan, a copy) the folder may not exist, so it is
+// ErrStaleReview.
 func (r *Review) Files(ctx context.Context, node vfs.Node) ([]string, error) {
 	ctx, cancel := r.s.bound(ctx)
 	defer cancel()
@@ -154,7 +165,8 @@ func (r *Review) Plan() uint64 { return r.plan }
 // Stale reports whether the library's plan has moved on since the review was built.
 func (r *Review) Stale() bool { return r.work.Plan() != r.plan }
 
-// Tree is the plan with every edit applied. It is shared: read it, don't change it.
+// Tree is the plan with every edit applied, without the files left out. It is
+// shared: read it, don't change it.
 func (r *Review) Tree() []vfs.Node {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -199,7 +211,7 @@ func (r *Review) edit(change func() error) error {
 		err := change()
 		// a failed change may still have rebuilt the draft's tree
 		r.mu.Lock()
-		r.tree, r.edits = r.draft.Tree(), r.draft.Edits()
+		r.tree, r.edits = vfs.Shown(r.draft.Tree()), r.draft.Edits()
 		r.mu.Unlock()
 		return err
 	})

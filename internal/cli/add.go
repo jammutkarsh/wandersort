@@ -125,6 +125,8 @@ type addResult struct {
 	// Sidecars is the edit files (.AAE) not yet copied anywhere in the library, travelling with a photo; Planned counts them too.
 	Sidecars   int `json:"sidecars"`
 	Unreadable int `json:"unreadable"`
+	// LeftOut is how many of the files found are left out of the library; Planned and Sidecars don't count them.
+	LeftOut int `json:"leftOut"`
 	// Unopened is how many folders and files the walk could not look into.
 	Unopened int `json:"unopened"`
 }
@@ -164,7 +166,7 @@ func (a *app) addPlain(paths []string, force bool, res *addResult) error {
 
 	scan, err := a.Scan(ctx, paths, force, a.workflowDeps())
 	res.Found, res.Read, res.Planned = scan.Found, scan.Read, scan.Planned
-	res.Unopened = len(scan.Unseen)
+	res.Unopened, res.LeftOut = len(scan.Unseen), scan.LeftOut
 	if errors.Is(err, context.Canceled) {
 		return fmt.Errorf("stopped; run add again to pick up where it left off")
 	}

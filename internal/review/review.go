@@ -26,7 +26,7 @@ type Options struct {
 // Screen returns the review as a shell tab; it writes only the draft, which `wandersort copy` applies.
 func Screen(ctx context.Context, o Options) tui.Tab {
 	m := newModel(o.Review, ctx, o.Review.Peek, o.Review.Resolver, o.Review.Labels, o.Review.Folders, o.Log)
-	m.orphans = o.Review.Orphans
+	m.orphans, m.leftOut = o.Review.Orphans, o.Review.LeftOut.FileCount
 	return m
 }
 
@@ -104,6 +104,8 @@ type Model struct {
 	draft editor
 	// orphans is how many sidecars go to the orphan folder, outside the tree
 	orphans int
+	// leftOut is how many files are left out of the plan, in no folder of it
+	leftOut int
 
 	// library is the folders already copied into, by path; rows outside it are new
 	library map[string]bool

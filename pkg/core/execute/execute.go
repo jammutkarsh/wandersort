@@ -88,10 +88,9 @@ func (e *NotEnoughSpaceError) Error() string {
 
 // Pending counts every planned file not yet in the library, and their total
 // size: what a transfer started now would copy, since it retries earlier
-// failures too, and leaves out the folders the library ignores. Review edits
-// never change sizes.
+// failures too, but not what notCopied matches. Review edits never change sizes.
 func Pending(ctx context.Context, database *db.DB) (files int, bytes int64, err error) {
-	ignored, args, err := ignoredFolders(ctx, database, nil)
+	ignored, args, err := notCopied(ctx, database, nil)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -110,10 +109,10 @@ func Pending(ctx context.Context, database *db.DB) (files int, bytes int64, err 
 
 // PendingSidecars counts the planned, not yet placed files that are edit
 // sidecars (Photos' .AAE and the like): they travel with a photo, so they are
-// part of Pending but not of "how many photos". Like Pending, it leaves out
-// the folders the library ignores.
+// part of Pending but not of "how many photos". Like Pending, it doesn't count
+// what notCopied matches.
 func PendingSidecars(ctx context.Context, database *db.DB) (int, error) {
-	ignored, args, err := ignoredFolders(ctx, database, nil)
+	ignored, args, err := notCopied(ctx, database, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -127,13 +126,13 @@ func PendingSidecars(ctx context.Context, database *db.DB) (int, error) {
 	return n, nil
 }
 
-// ignoredFolders is the SQL condition, with its arguments, matching the files
-// under a folder the library ignores now. The plan keeps them until it is
-// next made, but no copy brings them in. With spell, the folders are matched
-// under every spelling (config.Settings.Resolved: files recorded before a
-// rename in letter case); without it, as stored, which looks at no disk: the
-// counts shown on a UI goroutine (Pending) take that.
-func ignoredFolders(ctx context.Context, database *db.DB, spell config.Spell) (string, []any, error) {
+// notCopied is the SQL condition, with its arguments, matching the files left
+// out (db.LeftOut) or under a folder the library ignores now. The plan keeps
+// them until it is next made, but no copy brings them in. With spell, the
+// folders are matched under every spelling (config.Settings.Resolved: files
+// recorded before a rename in letter case); without it, as stored, which looks
+// at no disk: the counts shown on a UI goroutine (Pending) take that.
+func notCopied(ctx context.Context, database *db.DB, spell config.Spell) (string, []any, error) {
 	settings, err := config.LoadSettings(ctx, database)
 	if err != nil {
 		return "", nil, err
@@ -142,7 +141,7 @@ func ignoredFolders(ctx context.Context, database *db.DB, spell config.Spell) (s
 		settings = settings.Resolved(ctx, database, spell)
 	}
 	where, args := db.UnderAny("fr.file_dir", settings.IgnoredFolders())
-	return where, args, nil
+	return "(" + where + " OR " + db.LeftOut("fr.id") + ")", args, nil
 }
 
 // LeftBehind lists, as source paths, every scanned file no transfer will bring
@@ -151,7 +150,7 @@ func ignoredFolders(ctx context.Context, database *db.DB, spell config.Spell) (s
 // looks at the ignored folders on disk: call it off a UI goroutine.
 func LeftBehind(ctx context.Context, database *db.DB) ([]string, error) {
 	// none under an ignored folder: no copy is meant to bring those in
-	ignored, args, err := ignoredFolders(ctx, database, config.DiskSpelling)
+	ignored, args, err := notCopied(ctx, database, config.DiskSpelling)
 	if err != nil {
 		return nil, err
 	}
@@ -204,7 +203,7 @@ func (r pendingRow) scanned() scanned {
 	return scanned{hash: r.FileSHA256, size: r.Size}
 }
 
-// loadPending reads the rows a run places, but those ignored matches (see ignoredFolders).
+// loadPending reads the rows a run places, but those ignored matches (see notCopied).
 func loadPending(ctx context.Context, q sqlx.QueryerContext, ignored string, args []any) ([]pendingRow, error) {
 	var rows []pendingRow
 	if err := sqlx.SelectContext(ctx, q, &rows,
@@ -224,7 +223,7 @@ func loadPending(ctx context.Context, q sqlx.QueryerContext, ignored string, arg
 func prepare(ctx context.Context, database *db.DB, outputDir string, o Options) ([]pendingRow, error) {
 	// read first: a dry run's transaction holds the one connection; a copy
 	// runs off any UI goroutine, so it matches every spelling
-	ignored, args, err := ignoredFolders(ctx, database, config.DiskSpelling)
+	ignored, args, err := notCopied(ctx, database, config.DiskSpelling)
 	if err != nil {
 		return nil, err
 	}
@@ -440,7 +439,9 @@ func run(ctx context.Context, database *db.DB, log logger.Logger, outputDir stri
 
 // cleanupPlacedDuplicates hard-deletes every registry row whose hashes match a
 // placed file (election losers, re-scanned copies). Reads placed fresh each
-// run, so a stopped run is picked up next time.
+// run, so a stopped run is picked up next time. One beside a video or sidecar
+// still to copy stays until that is in: it may be the only record of whose the
+// video is, its photo copied from another folder under another name.
 func cleanupPlacedDuplicates(ctx context.Context, database *db.DB, outputDir string) error {
 	// every metadata row sharing a placed file's hashes, read up front as a fixed
 	// id list, with the placed file's path to check first
@@ -451,13 +452,20 @@ func cleanupPlacedDuplicates(ctx context.Context, database *db.DB, outputDir str
 		PlacedBytes int64  `db:"placed_size"`
 	}
 	if err := database.SQL.SelectContext(ctx, &rows, `
+		WITH waits AS MATERIALIZED (
+			SELECT DISTINCT w.file_dir, w.volume_uuid FROM file_registry w JOIN file_metadata wm ON wm.file_id = w.id
+			WHERE w.placed = 0 AND w.media_type IN (?, ?) AND NOT EXISTS (
+				SELECT 1 FROM file_metadata m JOIN file_registry p ON p.id = m.file_id AND p.placed = 1
+				WHERE m.file_hash = wm.file_hash AND m.file_sha256 = wm.file_sha256))
 		SELECT fm.file_id AS id, fr2.file_dir AS placed_dir,
 			fr2.file_name AS placed_name, fr2.file_size AS placed_size
 		FROM file_metadata fm
 		JOIN file_registry fr ON fr.id = fm.file_id
 		JOIN file_metadata fm2 ON fm2.file_hash = fm.file_hash AND fm2.file_sha256 = fm.file_sha256
 		JOIN file_registry fr2 ON fr2.id = fm2.file_id AND fr2.placed = 1
-		WHERE fr.placed = 0`); err != nil {
+		WHERE fr.placed = 0 AND NOT EXISTS (
+			SELECT 1 FROM waits WHERE waits.file_dir = fr.file_dir AND waits.volume_uuid = fr.volume_uuid)`,
+		classifier.MediaTypeVideo, classifier.MediaTypeSidecar); err != nil {
 		return fmt.Errorf("find placed duplicates: %w", err)
 	}
 

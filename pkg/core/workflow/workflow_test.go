@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/jammutkarsh/wandersort/pkg/config"
+	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
 	"github.com/jammutkarsh/wandersort/pkg/db"
 	"github.com/jammutkarsh/wandersort/pkg/db/dbtest"
 	"github.com/jammutkarsh/wandersort/pkg/install/installtest"
@@ -240,6 +241,16 @@ func TestPhaseSummaryFormatting(t *testing.T) {
 		t.Errorf("vfs summary after a skip: got %q, want %q", got, want)
 	}
 
+	// files left out are neither skipped nor in the library, and are named
+	res = &Result{Roots: []string{"/root"}, Found: 6, LeftOut: 2}
+	vfsPhase = wf.workflowPhases(res, false)[2]
+	if got, want := vfsPhase.summary(3), "Sorted 3 files into folders · 2 left out · 1 skipped: already in the library, duplicates or unreadable"; got != want {
+		t.Errorf("vfs summary with files left out: got %q, want %q", got, want)
+	}
+	if got, want := vfsPhase.summary(4), "Sorted 4 files into folders · 2 left out"; got != want {
+		t.Errorf("vfs summary with only files left out: got %q, want %q", got, want)
+	}
+
 	// more planned than found: earlier adds still wait to be copied
 	res = &Result{Roots: []string{"/root"}, Found: 1}
 	vfsPhase = wf.workflowPhases(res, false)[2]
@@ -426,6 +437,73 @@ func TestAStopAfterThePlanStillFinishes(t *testing.T) {
 	}
 	if res.Pending != 2 || res.Sidecars != 1 || res.LeftBehind != 1 {
 		t.Errorf("pending %d, sidecars %d, left behind %d; want 2, 1 and 1", res.Pending, res.Sidecars, res.LeftBehind)
+	}
+}
+
+// A scan never says a file left out is already in the library: people wipe a
+// card on that. It counts those found under its own folders, each copy and
+// companion, and one the library does hold as what it is.
+func TestAScanCountsWhatIsLeftOut(t *testing.T) {
+	ctx := context.Background()
+	exiftool := installtest.Exiftool(t)
+	wf, d := newTestWorkflow(t)
+	card, other := t.TempDir(), t.TempDir()
+	write := func(dir, name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(card, "IMG_1.JPG", "blurry")
+	write(card, "IMG_1.MOV", "its video")
+	write(card, "beach.JPG", "beach")
+	write(other, "IMG_9.JPG", "also blurry")
+	var said string
+	wf.deps = Deps{
+		Exiftool: func(context.Context) (string, error) { return exiftool, nil },
+		Location: func(context.Context) (*location.Resolver, error) { return nil, nil },
+		OnStep: func(s Step) {
+			if s.Phase == PhasePlan && s.Done {
+				said = s.Text
+			}
+		},
+	}
+	scan := func(dirs ...string) Result {
+		t.Helper()
+		res, err := wf.RunScan(ctx, dirs, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	if res := scan(card, other); res.LeftOut != 0 || res.Planned != 4 {
+		t.Fatalf("first scan: %d left out, %d planned; want 0 and 4", res.LeftOut, res.Planned)
+	}
+	var blurry []string
+	if err := d.SQL.Select(&blurry, `SELECT fm.file_hash FROM file_metadata fm JOIN file_registry fr ON fr.id = fm.file_id
+		WHERE fr.file_name IN ('IMG_1.JPG', 'IMG_9.JPG')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vfs.LeaveOut(ctx, d, nil, blurry, "Blurry"); err != nil {
+		t.Fatal(err)
+	}
+	if res := scan(card); res.Found != 3 || res.LeftOut != 2 || res.Planned != 1 || res.Pending != 1 {
+		t.Errorf("the card again = %d found, %d left out, %d planned, %d pending; want 3, 2, 1 and 1", res.Found, res.LeftOut, res.Planned, res.Pending)
+	}
+	if !strings.HasPrefix(said, "Sorted 1 file into folders · 2 left out") || strings.Contains(said, "already in the library") {
+		t.Errorf("the scan says %q", said)
+	}
+
+	// the library holds the photo after all: its copy on the card is safe to
+	// lose, and its video is copied to it
+	if _, err := d.SQL.Exec(`INSERT INTO file_registry (id, file_dir, file_name, file_size, file_modified_at, file_extension, media_type, discovered_at, last_seen_at, placed)
+		VALUES (900, '2024', 'IMG_1.JPG', 6, 'm', '.JPG', 'IMAGE', 'd', 's', 1);
+		INSERT INTO file_metadata (file_id, file_hash, file_sha256) SELECT 900, fm.file_hash, fm.file_sha256
+		FROM file_metadata fm JOIN file_registry fr ON fr.id = fm.file_id WHERE fr.file_name = 'IMG_1.JPG' AND fr.placed = 0`); err != nil {
+		t.Fatal(err)
+	}
+	if res := scan(card); res.LeftOut != 0 || res.Planned != 2 || !strings.Contains(said, "Sorted 2 files into folders · 1 skipped: already in the library") {
+		t.Errorf("with the photo in the library: %d left out, %d planned, says %q; want none and 2", res.LeftOut, res.Planned, said)
 	}
 }
 

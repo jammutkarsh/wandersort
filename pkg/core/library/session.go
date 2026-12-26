@@ -223,7 +223,7 @@ func (s *Session) closeLibrary(d *db.DB, l *lock.Lock) {
 
 // ErrReplanning refuses changing the settings or the library while a plan
 // rewrite, which reads both, is waiting or running.
-var ErrReplanning = errors.New("still saving the new settings; try again in a moment")
+var ErrReplanning = errors.New("still saving the last change; try again in a moment")
 
 // ErrLibraryChanged refuses a settings save whose library was switched away
 // while the save waited: the settings were chosen for the other one.
@@ -355,8 +355,12 @@ func (s *Session) UpdateSettings(ctx context.Context, dir string, edit func(*con
 	cfg := s.Configuration()
 	cfg.Settings = settings
 	if settings.SamePlan(before) {
-		if err := config.SaveFolderRules(ctx, s.DB(), before, cfg.Settings); err != nil {
+		changed, err := vfs.SaveFolderRules(ctx, s.DB(), before, settings, func() []config.FolderRule { return s.folderRules(ctx, settings) })
+		if err != nil {
 			return err
+		}
+		if changed {
+			s.Work.plan.Add(1)
 		}
 	} else {
 		// no edit lands from here on: a review refuses them during a rewrite
@@ -379,17 +383,22 @@ func (s *Session) UpdateSettings(ctx context.Context, dir string, edit func(*con
 	return nil
 }
 
-// ErrRulesWait refuses a copy that would go against folder rules saved since
-// the plan was made: a scan, of no folder at all too, sorts by them.
-var ErrRulesWait = errors.New("folder rules changed since the last scan; scan again before copying")
+// ErrRulesWait refuses a copy that would go against the folder rules: some were
+// saved since the plan was made, or a photo left out that stays in a folder
+// copied as is has no place in it. A scan, of no folder at all too, sorts by them.
+var ErrRulesWait = errors.New("the files aren't sorted by the folder rules yet; scan again before copying")
 
 // unlooked is a config.Spell that looks at no disk, so a UI goroutine may use
 // it: a rule takes its folder's every spelling recorded, letter case aside.
 func unlooked(string) (string, error) { return "", config.ErrNoAnswer }
 
 // rulesWait reports whether folder rules saved since the plan was made change
-// what a copy does (vfs.RulesWait), their folders spelled as spell says.
+// what a copy does (vfs.RulesWait), their folders spelled as spell says, or a
+// folder copied as is wouldn't be whole (vfs.AsIsWaits).
 func rulesWait(ctx context.Context, d *db.DB, spell config.Spell) (bool, error) {
+	if waits, err := vfs.AsIsWaits(ctx, d); err != nil || waits {
+		return waits, err
+	}
 	rules, waiting, err := config.PlanRules(ctx, d)
 	if err != nil || !waiting {
 		return false, err
@@ -630,6 +639,9 @@ type State struct {
 	Sidecars int
 	// Placed is how many files are in the library.
 	Placed int
+	// LeftOut is how many files not in the library are left out of it
+	// (Session.LeaveOut); none of them is in Planned.
+	LeftOut int
 	// Exists is "the output folder already holds a library". Known from a
 	// stat, without opening anything.
 	Exists bool
@@ -642,10 +654,12 @@ type State struct {
 
 	// Running is the job running on the library, "" for none.
 	Running Job
-	// Replanning is a plan rewrite (a settings save) waiting or running.
+	// Replanning is a plan rewrite (a settings save, a change to what is left
+	// out) waiting or running.
 	Replanning bool
 	// RulesWait is true when folder rules saved since the plan was made change
-	// what a copy does: it is refused (ErrRulesWait) until a scan, which needs
+	// what a copy does, or the plan lacks a photo that a folder copied as is keeps
+	// though it is left out: it is refused (ErrRulesWait) until a scan, which needs
 	// no folder.
 	RulesWait bool
 }
@@ -727,6 +741,11 @@ func (s *Session) State(ctx context.Context) State {
 	}
 	if st.Placed, err = d.PlacedCount(ctx); err != nil {
 		s.log.Warn("could not count the placed files", "error", err)
+	}
+	if row, err := vfs.LeftOutRow(ctx, d); err != nil {
+		s.log.Warn("could not count the files left out", "error", err)
+	} else {
+		st.LeftOut = row.FileCount
 	}
 	if st.RulesWait, err = rulesWait(ctx, d, unlooked); err != nil {
 		s.log.Warn("could not check the folder rules against the plan", "error", err)

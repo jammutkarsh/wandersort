@@ -610,6 +610,41 @@ func TestRunCleansUpDuplicatesOfPlacedFiles(t *testing.T) {
 	}
 }
 
+// A duplicate beside a video still to copy stays recorded until the video is
+// in: only it says the library holds the video's photo.
+func TestCleanupKeepsThePhotoOfAWaitingVideo(t *testing.T) {
+	d := dbtest.New(t)
+	out := libraryDir(t)
+	seedApproved(t, d, 1, "beach.jpg", "hello")
+	seedHashedFile(t, d, 2, "/card", "IMG_1.jpg", hashOf("hello"))
+	seedHashedFile(t, d, 3, "/card", "IMG_1.mov", "video-hash")
+	if _, err := d.SQL.Exec(`UPDATE file_registry SET media_type = 'VIDEO' WHERE id = 3`); err != nil {
+		t.Fatal(err)
+	}
+	recorded := func() (n int) {
+		t.Helper()
+		if err := d.SQL.Get(&n, `SELECT count(*) FROM file_registry WHERE id = 2`); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if _, err := Run(context.Background(), d, logger.NewNoopLogger(), out, Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if recorded() != 1 {
+		t.Error("the duplicate is forgotten while its video waits")
+	}
+	if _, err := d.SQL.Exec(`UPDATE file_registry SET placed = 1 WHERE id = 3`); err != nil {
+		t.Fatal(err)
+	}
+	if err := cleanupPlacedDuplicates(context.Background(), d, out); err != nil {
+		t.Fatal(err)
+	}
+	if recorded() != 0 {
+		t.Error("the duplicate is still recorded once its video is in")
+	}
+}
+
 // An ERROR row (a file execute itself couldn't place) is never a cleanup
 // target: only one file per hash is ever a master, so an ERROR row's hash
 // can't also belong to a DONE row.

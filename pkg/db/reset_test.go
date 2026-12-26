@@ -18,6 +18,7 @@ func TestResetWipesAllTables(t *testing.T) {
 	}{
 		{`INSERT INTO file_metadata (file_hash, file_id) VALUES ('abc', 1)`, nil},
 		{`INSERT INTO user_labels (label, kind) VALUES ('Goa Trip', 'EVENT')`, nil},
+		{`INSERT INTO left_out (file_hash, label, added_at) VALUES ('abc', 'blurry', 'd')`, nil},
 	}
 	for _, s := range seed {
 		if _, err := d.SQL.ExecContext(ctx, s.query, s.args...); err != nil {
@@ -49,6 +50,10 @@ func TestResetWipesAllTables(t *testing.T) {
 		if remaining != 0 {
 			t.Errorf("%s has %d rows after reset, want 0", table, remaining)
 		}
+	}
+	var leftOut int
+	if err := d.SQL.GetContext(ctx, &leftOut, `SELECT count(*) FROM left_out`); err != nil || leftOut != 0 {
+		t.Errorf("left_out has %d rows after reset (%v), want 0", leftOut, err)
 	}
 	var folders int
 	if err := d.SQL.GetContext(ctx, &folders, `SELECT count(*) FROM folder_nodes`); err != nil {

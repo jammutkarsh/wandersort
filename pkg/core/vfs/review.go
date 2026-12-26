@@ -70,13 +70,13 @@ func (n Node) Fixed() bool {
 const maxSamples = 3
 
 // Orphans counts the pending sidecars BuildTree leaves out: they go to the
-// orphan folder, past review.
+// orphan folder, past review. None left out.
 func Orphans(ctx context.Context, database *db.DB) (int, error) {
 	var n int
 	err := database.SQL.GetContext(ctx, &n,
 		`SELECT count(*) FROM virtual_fs_entries vfe
 		 JOIN folder_nodes fn ON fn.id = vfe.node_id
-		 WHERE `+db.PendingTransfer("vfe.file_id")+` AND fn.level = ?`,
+		 WHERE `+db.PendingTransfer("vfe.file_id")+` AND fn.level = ? AND NOT `+db.LeftOut("vfe.file_id"),
 		LevelOrphan)
 	if err != nil {
 		return 0, fmt.Errorf("count orphans: %w", err)
@@ -85,7 +85,9 @@ func Orphans(ctx context.Context, database *db.DB) (int, error) {
 }
 
 // BuildTree returns the proposed folder tree for the still-reviewable entries
-// of the whole library. Empty means no proposal.
+// of the whole library. Empty means no proposal. A file left out since the plan
+// was made is counted nowhere, but its folder stays, its count 0 if it holds
+// nothing else (Shown): an edit made on it is never lost.
 func BuildTree(ctx context.Context, database *db.DB) ([]Node, error) {
 	var rows []struct {
 		NodeID       int64    `db:"node_id"`
@@ -93,11 +95,12 @@ func BuildTree(ctx context.Context, database *db.DB) ([]Node, error) {
 		LocationNode *int64   `db:"location_node_id"`
 		GPSLat       *float64 `db:"exif_gps_latitude"`
 		GPSLon       *float64 `db:"exif_gps_longitude"`
+		LeftOut      bool     `db:"left_out"`
 	}
 	// orphaned sidecars never enter the tree
 	if err := database.SQL.SelectContext(ctx, &rows,
 		`SELECT vfe.node_id, vfe.source_path, vfe.location_node_id,
-		        fm.exif_gps_latitude, fm.exif_gps_longitude
+		        fm.exif_gps_latitude, fm.exif_gps_longitude, `+db.LeftOut("vfe.file_id")+` AS left_out
 		 FROM virtual_fs_entries vfe
 		 JOIN folder_nodes fn ON fn.id = vfe.node_id
 		 LEFT JOIN file_metadata fm ON fm.file_id = vfe.file_id
@@ -140,6 +143,9 @@ func BuildTree(ctx context.Context, database *db.DB) ([]Node, error) {
 
 	for _, r := range rows {
 		get(r.NodeID)
+		if r.LeftOut {
+			continue
+		}
 		// counts and samples accumulate on every ancestor, so any node a
 		// reviewer lands on can report its size and open a preview
 		for id := r.NodeID; id != 0; id = folders[id].Parent {
@@ -189,6 +195,7 @@ func FilesUnder(ctx context.Context, nodeID int64, database *db.DB) ([]string, e
 		)
 		SELECT source_path FROM virtual_fs_entries
 		WHERE `+db.PendingTransfer("file_id")+` AND node_id IN (SELECT id FROM sub)
+		AND NOT `+db.LeftOut("file_id")+`
 		ORDER BY source_path`,
 		nodeID); err != nil {
 		return nil, fmt.Errorf("query files under folder %d: %w", nodeID, err)

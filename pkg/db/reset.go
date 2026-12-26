@@ -22,7 +22,7 @@ func (d *DB) ResetAll(ctx context.Context) (ResetCounts, error) {
 		// entries first so the count is theirs; folders after the entries
 		// that reference them; the registry cascades to metadata and errors,
 		// so metadata is counted first; user_labels too, so a reset library
-		// behaves like a new one
+		// behaves like a new one, and left_out for the same reason
 		steps := []struct {
 			what  string
 			query string
@@ -33,6 +33,7 @@ func (d *DB) ResetAll(ctx context.Context) (ResetCounts, error) {
 			{"metadata", `DELETE FROM file_metadata`, &resp.FileMetadataDeleted},
 			{"files", `DELETE FROM file_registry`, &resp.FilesDeleted},
 			{"user labels", `DELETE FROM user_labels`, &resp.UserLabelsDeleted},
+			{"files left out", `DELETE FROM left_out`, nil}, // the tables worked out from it went with the registry
 		}
 		for _, step := range steps {
 			result, err := tx.ExecContext(ctx, step.query)
@@ -60,7 +61,8 @@ func (d *DB) IsEmpty(ctx context.Context) (bool, error) {
 		EXISTS (SELECT 1 FROM folder_nodes) OR
 		EXISTS (SELECT 1 FROM file_metadata) OR
 		EXISTS (SELECT 1 FROM file_registry) OR
-		EXISTS (SELECT 1 FROM user_labels)`).Scan(&found)
+		EXISTS (SELECT 1 FROM user_labels) OR
+		EXISTS (SELECT 1 FROM left_out)`).Scan(&found)
 	if err != nil {
 		return false, fmt.Errorf("reset: check for data: %w", err)
 	}

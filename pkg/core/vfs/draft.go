@@ -319,6 +319,9 @@ func (d *Draft) Reset() error {
 // applyEdit is the one place an Edit becomes a tree change. It validates
 // before it touches the tree, so a refusal leaves tree as it was.
 func applyEdit(tree []Node, e Edit) ([]Node, Outcome, error) {
+	if e.Node == LeftOutID || slices.Contains(e.Nodes, LeftOutID) {
+		return tree, Outcome{}, ErrLeftOutRow
+	}
 	switch e.Op {
 	case OpRename:
 		n := FindNode(tree, e.Node)
