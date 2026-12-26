@@ -335,7 +335,7 @@ func splitLast(p string) (dir, last string) {
 	return p[:i], p[i+1:]
 }
 
-// masterColumns is what loadMasters and placedFiles read of a file.
+// masterColumns is what readFiles reads of a file.
 const masterColumns = `
 	SELECT fr.id, fr.volume_uuid, fr.file_dir, fr.file_name, fm.file_hash, fm.file_sha256, fr.media_type, fr.file_extension, fr.file_modified_at, fr.file_mtime_ns,
 		fm.exif_image_width, fm.exif_image_height, fm.exif_orientation,
@@ -345,13 +345,32 @@ const masterColumns = `
 	FROM file_registry fr
 	JOIN file_metadata fm ON fm.file_id = fr.id`
 
+// readFiles is the files that where, an SQL tail, picks, with all captureTime needs.
+func readFiles(ctx context.Context, q sqlx.QueryerContext, where string, args ...any) ([]masterFile, error) {
+	var files []masterFile
+	if err := sqlx.SelectContext(ctx, q, &files, masterColumns+where, args...); err != nil {
+		return nil, err
+	}
+	dates := make([]Dates, len(files))
+	for i := range files {
+		dates[i] = files[i].dates()
+	}
+	if err := readZones(ctx, q, dates); err != nil {
+		return nil, err
+	}
+	for i := range files {
+		files[i].zone = dates[i].zone
+	}
+	return files, nil
+}
+
 // placedFiles is every dated placed file, but those copied as is: they were
 // never sorted into an event.
 func (v *VFS) placedFiles(ctx context.Context) ([]masterFile, error) {
-	var placed []masterFile
-	if err := v.db.SQL.SelectContext(ctx, &placed, masterColumns+` WHERE fr.placed = 1 AND fr.id NOT IN (
+	placed, err := readFiles(ctx, v.db.SQL, ` WHERE fr.placed = 1 AND fr.id NOT IN (
 		SELECT vfe.file_id FROM virtual_fs_entries vfe JOIN folder_nodes fn ON fn.id = vfe.node_id
-		WHERE fn.level = ?)`, LevelSendTo); err != nil {
+		WHERE fn.level = ?)`, LevelSendTo)
+	if err != nil {
 		return nil, fmt.Errorf("query placed files: %w", err)
 	}
 	var folders []struct {
@@ -389,13 +408,13 @@ func (v *VFS) loadMasters(ctx context.Context) ([]masterFile, error) {
 		skip[id] = true
 	}
 	ignored, args := db.UnderAny("fr.file_dir", v.cfg.Ignored)
-	var rows []masterFile
-	if err := v.db.SQL.SelectContext(ctx, &rows, masterColumns+`
+	rows, err := readFiles(ctx, v.db.SQL, `
 		WHERE fr.placed = 0 AND NOT `+ignored+` AND (fm.file_hash, fm.file_sha256) NOT IN (
 			SELECT fm2.file_hash, fm2.file_sha256 FROM file_metadata fm2
 			JOIN file_registry fr2 ON fr2.id = fm2.file_id
 			WHERE fr2.placed = 1)
-		ORDER BY fr.file_dir, fr.file_name, fr.volume_uuid`, args...); err != nil {
+		ORDER BY fr.file_dir, fr.file_name, fr.volume_uuid`, args...)
+	if err != nil {
 		return nil, fmt.Errorf("query master files: %w", err)
 	}
 	all := slices.Clone(rows) // the photos left out too: a folder copied as is may have one

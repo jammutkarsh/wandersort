@@ -134,6 +134,7 @@ Settings and the plan are written together, but for folder rules, which wait for
 36d. `[A]` photos of one day from two phones and a camera, added from a folder each → Peek and the folder's files run by the time they were shot, a RAW, its JPG and its `IMG_E…` edit side by side.
 36e. `[A]` an Android phone's video shot in the evening (`VID_20240604_233000.mp4`, no camera named in it) → in the folder of the day in its name, among the photos of that hour.
 37. `[A]` photo + same-moment iOS video (UTC `CreateDate`, offset `CreationDate`) → same day.
+37a. `[A]` a video of a trip abroad with only a UTC `CreateDate`, written as it was shot, an iPhone video or a photo with GPS from the same half day beside it → on the day it was there, not here; with nothing near → by the computer's time zone; "… at 10.30.00 PM" in a name is 22:30.
 38. `[A]` unpaired `.AAE` → `orphan/`, not shown in review; the Organise header counts them (`· N more to orphan`), so its total matches Copy's.
 39. `[A]` two files planned to one name → earlier capture keeps it, later gets `_2`; a capture group shares one suffix.
 

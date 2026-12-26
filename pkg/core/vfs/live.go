@@ -48,11 +48,11 @@ type Shot struct {
 // folder of it or more, as source paths. A file left out, or whose copy failed,
 // is in none.
 func PlannedItems(ctx context.Context, database *db.DB) (Items, error) {
-	var files []masterFile
-	if err := database.SQL.SelectContext(ctx, &files, masterColumns+`
+	files, err := readFiles(ctx, database.SQL, `
 		WHERE fr.id IN (SELECT file_id FROM virtual_fs_entries)
 		AND `+db.PendingTransfer("fr.id")+` AND NOT `+db.LeftOut("fr.id")+`
-		ORDER BY fr.file_dir, fr.file_name, fr.volume_uuid`); err != nil {
+		ORDER BY fr.file_dir, fr.file_name, fr.volume_uuid`)
+	if err != nil {
 		return Items{}, fmt.Errorf("read the files planned: %w", err)
 	}
 	var entries []struct {
@@ -87,9 +87,9 @@ func PlannedItems(ctx context.Context, database *db.DB) (Items, error) {
 // library, and a video with neither an id nor a capture time of its own is in no
 // pair: two file dates could join two strangers of one name.
 func CopiedItems(ctx context.Context, database *db.DB) (Items, error) {
-	var files []masterFile
-	if err := database.SQL.SelectContext(ctx, &files, masterColumns+`
-		WHERE fr.placed = 1 ORDER BY fr.file_dir, fr.file_name`); err != nil {
+	files, err := readFiles(ctx, database.SQL, `
+		WHERE fr.placed = 1 ORDER BY fr.file_dir, fr.file_name`)
+	if err != nil {
 		return Items{}, fmt.Errorf("read the library's files: %w", err)
 	}
 	files = slices.DeleteFunc(files, func(m masterFile) bool {
@@ -188,10 +188,10 @@ func capturesOf(ctx context.Context, q sqlx.QueryerContext, fileIDs []int64) (ma
 	if err != nil {
 		return nil, err
 	}
-	var files []masterFile
-	if err := sqlx.SelectContext(ctx, q, &files, masterColumns+`
+	files, err := readFiles(ctx, q, `
 		WHERE fr.id IN (SELECT value FROM json_each(?))
-		ORDER BY fr.file_dir, fr.file_name, fr.volume_uuid`, string(list)); err != nil {
+		ORDER BY fr.file_dir, fr.file_name, fr.volume_uuid`, string(list))
+	if err != nil {
 		return nil, fmt.Errorf("read the files of one name: %w", err)
 	}
 	if err := readWith(ctx, q, files); err != nil {

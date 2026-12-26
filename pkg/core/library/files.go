@@ -21,7 +21,8 @@ type LibraryFile struct {
 	ModifiedNs int64  `db:"file_mtime_ns"`    // Unix nanoseconds, 0 from a release that didn't record them
 	Modified   string `db:"file_modified_at"` // wall clock, as db.FormatTime writes it
 	// Taken is when it was shot, wall clock, as the plan has it: what to list
-	// files by. Zero when it has no date at all.
+	// files by. Zero when it has no date at all. For photos only: a video's time may
+	// need the files around it (Session.CopiedInOrder).
 	Taken time.Time `db:"-"`
 }
 

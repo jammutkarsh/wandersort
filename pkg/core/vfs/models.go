@@ -157,6 +157,7 @@ func ConfigFor(appCfg *config.Configuration) Config {
 // DB row → derived segments → proposed entry
 type masterFile struct {
 	takenAt time.Time
+	zone    *time.Duration // Dates.zone
 	// folderDate is the capture time the Year/Month folders come from (the
 	// cluster's start for a short cluster). Read through folderTime.
 	folderDate time.Time

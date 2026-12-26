@@ -384,9 +384,9 @@ func workOutLeftOut(ctx context.Context, q sqlx.QueryerContext, rules []config.F
 	//
 	// before election: a companion sits beside its photo, whichever duplicate
 	// of the photo the plan takes
-	var files []masterFile
-	if err := sqlx.SelectContext(ctx, q, &files, masterColumns+`
-		WHERE fr.placed = 0 ORDER BY fr.file_dir, fr.file_name, fr.volume_uuid`); err != nil {
+	files, err := readFiles(ctx, q, `
+		WHERE fr.placed = 0 ORDER BY fr.file_dir, fr.file_name, fr.volume_uuid`)
+	if err != nil {
 		return left, fmt.Errorf("read the files not copied yet: %w", err)
 	}
 	photoOf := groupCaptures(ctx, files, captureKey)
@@ -657,9 +657,9 @@ type copiedPhotos struct {
 }
 
 func loadCopiedPhotos(ctx context.Context, q sqlx.QueryerContext) (copiedPhotos, error) {
-	var files []masterFile
-	if err := sqlx.SelectContext(ctx, q, &files, masterColumns+` WHERE fr.placed = 1 AND fr.media_type NOT IN (?, ?)`,
-		classifier.MediaTypeVideo, classifier.MediaTypeSidecar); err != nil {
+	files, err := readFiles(ctx, q, ` WHERE fr.placed = 1 AND fr.media_type NOT IN (?, ?)`,
+		classifier.MediaTypeVideo, classifier.MediaTypeSidecar)
+	if err != nil {
 		return copiedPhotos{}, fmt.Errorf("read the photos in the library: %w", err)
 	}
 	deriveAll(ctx, files, Config{})
@@ -791,9 +791,9 @@ func LeftOutFound(ctx context.Context, database *db.DB, lastScan int64) (n int, 
 // leftOutPaths is every content left out and not in the library, one source
 // path for each, as they were shot (byTime).
 func leftOutPaths(ctx context.Context, database *db.DB) ([]string, error) {
-	var files []masterFile
-	if err := database.SQL.SelectContext(ctx, &files, masterColumns+` WHERE `+waitingLeftOut+`
-		ORDER BY fr.file_dir, fr.file_name, fr.volume_uuid`); err != nil {
+	files, err := readFiles(ctx, database.SQL, ` WHERE `+waitingLeftOut+`
+		ORDER BY fr.file_dir, fr.file_name, fr.volume_uuid`)
+	if err != nil {
 		return nil, fmt.Errorf("list the files left out: %w", err)
 	}
 	groupCaptures(ctx, files, captureKey)
