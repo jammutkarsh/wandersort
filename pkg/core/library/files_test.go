@@ -221,6 +221,42 @@ func TestPlannedAndCopiedOrder(t *testing.T) {
 	}
 }
 
+// CopiedInOrder has every copied file, by the time it was shot: a shot's files
+// together, from two folders too, a sidecar with its photo, and a video with only a
+// file date.
+func TestCopiedInOrderHasEveryFile(t *testing.T) {
+	ctx := context.Background()
+	s := testSession(t)
+	if err := s.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	d := s.DB()
+	var want []string
+	for i, f := range []struct{ folder, name, media, shot, written string }{
+		{"2023/raw", "a.dng", classifier.MediaTypeRaw, "2023:06:03 10:00:00", ""},
+		{"2023", "a.jpg", classifier.MediaTypeImage, "2023:06:03 10:00:01", ""},
+		{"2023", "a.aae", classifier.MediaTypeSidecar, "", "2023-06-09T10:00:00.000000000"},
+		{"2023", "b.jpg", classifier.MediaTypeImage, "2023:06:03 10:00:00", ""},
+		{"2023", "clip.mov", classifier.MediaTypeVideo, "", "2023-06-03T11:00:00.000000000"},
+		{"2023", "c.jpg", classifier.MediaTypeImage, "2023:06:03 12:00:00", ""},
+	} {
+		id := int64(9 - i)
+		dbtest.SeedFile(t, d, id, f.folder, f.name, id)
+		dbtest.SeedPlaced(t, d, id)
+		dbtest.SeedHash(t, d, id, f.name)
+		if _, err := d.SQL.ExecContext(ctx, `UPDATE file_registry SET media_type = ?, file_modified_at = ? WHERE id = ?`, f.media, f.written, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.SQL.ExecContext(ctx, `UPDATE file_metadata SET exif_date_time_original = NULLIF(?, '') WHERE file_id = ?`, f.shot, id); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, filepath.Join(s.OutputDir(), filepath.FromSlash(f.folder), f.name))
+	}
+	if dir, got, err := s.CopiedInOrder(ctx); err != nil || dir != s.OutputDir() || !slices.Equal(got, want) {
+		t.Errorf("CopiedInOrder = %q, %v, %v; want %v", dir, got, err, want)
+	}
+}
+
 // A file planned from a folder ignored since is no copy's to bring in, so
 // PlannedAndCopied leaves it out; a copied one stays, its twin planned there
 // or not. KnownFiles still says where every file is.
@@ -306,6 +342,7 @@ func TestFileReadsHoldTheLibrary(t *testing.T) {
 		"KnownFiles":       func(s *Session, _ *Review, _ vfs.Node) error { _, _, err := s.KnownFiles(ctx); return err },
 		"PlannedAndCopied": func(s *Session, _ *Review, _ vfs.Node) error { _, _, err := s.PlannedAndCopied(ctx); return err },
 		"CopiedLiveVideos": func(s *Session, _ *Review, _ vfs.Node) error { _, _, err := s.CopiedLiveVideos(ctx); return err },
+		"CopiedInOrder":    func(s *Session, _ *Review, _ vfs.Node) error { _, _, err := s.CopiedInOrder(ctx); return err },
 		"LibrarySize":      func(s *Session, _ *Review, _ vfs.Node) error { _, err := s.LibrarySize(ctx); return err },
 	} {
 		t.Run(name, func(t *testing.T) {

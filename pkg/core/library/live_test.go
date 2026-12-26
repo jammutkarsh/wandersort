@@ -180,8 +180,22 @@ func TestShotsFromReviewToLibrary(t *testing.T) {
 		t.Errorf("%d files, %d items, %v; want 14 files, three shots and three photos", tree[0].FileCount, counts[tree[0].ID], err)
 	}
 
+	listed, err := r.Files(ctx, tree[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	if _, err := s.Copy(ctx, execute.Options{}); err != nil {
 		t.Fatal(err)
+	}
+	at, inOrder, err := s.CopiedInOrder(ctx)
+	if err != nil || at != s.OutputDir() || len(inOrder) != len(listed) {
+		t.Fatalf("CopiedInOrder of %q = %d files, %v; want the %d planned", at, len(inOrder), err, len(listed))
+	}
+	for i, f := range inOrder {
+		if filepath.Base(f) != filepath.Base(listed[i]) || !strings.HasPrefix(f, at) {
+			t.Errorf("CopiedInOrder[%d] = %s, want %s as planned", i, f, filepath.Base(listed[i]))
+		}
 	}
 	dir, copied, videos, err := s.CopiedShots(ctx)
 	if err != nil || dir != s.OutputDir() {

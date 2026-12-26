@@ -89,22 +89,40 @@ func (r *Review) itemParts(ctx context.Context) (items vfs.Items, sidecars map[i
 // every copied file, so keep the answer until the library changes; dir is as
 // KnownFiles gives it.
 func (s *Session) CopiedShots(ctx context.Context) (dir string, files map[string][]string, videos map[string]LiveVideo, err error) {
+	dir, items, _, err := s.copiedItems(ctx)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	return dir, shots(items, dir), liveVideos(items, dir), nil
+}
+
+// CopiedInOrder is every file copied into the library, by its full path, in the
+// order a person sees them, as Review.Files orders a folder: as they were shot,
+// the files of one shot together. Sort some of them, one person's photos, by their
+// place in it. Read, kept and refused as CopiedShots is.
+func (s *Session) CopiedInOrder(ctx context.Context) (dir string, files []string, err error) {
+	dir, _, files, err = s.copiedItems(ctx)
+	for i, f := range files {
+		files[i] = filepath.Join(dir, f)
+	}
+	return dir, files, err
+}
+
+func (s *Session) copiedItems(ctx context.Context) (dir string, items vfs.Items, inOrder []string, err error) {
 	ctx, cancel := s.bound(ctx)
 	defer cancel()
 	done, err := s.Work.StartOnLibrary()
 	if err != nil {
-		return "", nil, nil, err
+		return "", items, nil, err
 	}
 	defer done()
 	if err := s.openExisting(ctx); err != nil {
-		return "", nil, nil, err
+		return "", items, nil, err
 	}
-	items, err := vfs.CopiedItems(ctx, s.DB())
-	if err != nil {
-		return "", nil, nil, err
+	if items, inOrder, err = vfs.CopiedItems(ctx, s.DB()); err != nil {
+		return "", items, nil, err
 	}
-	dir = s.OutputDir()
-	return dir, shots(items, dir), liveVideos(items, dir), nil
+	return s.OutputDir(), items, inOrder, nil
 }
 
 // CopiedLiveVideos is the videos of CopiedShots.

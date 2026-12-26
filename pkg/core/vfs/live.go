@@ -82,20 +82,37 @@ func PlannedItems(ctx context.Context, database *db.DB) (Items, error) {
 }
 
 // CopiedItems is the items of the library, their files in one folder of it or
-// more, as library-relative paths. The folder they were copied from isn't
+// more, and every file of it in the order a person sees them (byTime), as
+// library-relative paths. The folder they were copied from isn't
 // recorded any more, so a file's shot is looked for in the whole
 // library, and a video with neither an id nor a capture time of its own is in no
 // pair: two file dates could join two strangers of one name.
-func CopiedItems(ctx context.Context, database *db.DB) (Items, error) {
+func CopiedItems(ctx context.Context, database *db.DB) (items Items, inOrder []string, err error) {
 	files, err := readFiles(ctx, database.SQL, `
 		WHERE fr.placed = 1 ORDER BY fr.file_dir, fr.file_name`)
 	if err != nil {
-		return Items{}, fmt.Errorf("read the library's files: %w", err)
+		return Items{}, nil, fmt.Errorf("read the library's files: %w", err)
 	}
-	files = slices.DeleteFunc(files, func(m masterFile) bool {
-		return m.MediaType == classifier.MediaTypeVideo && !m.hasExifTime() && m.liveID() == ""
-	})
-	return itemsOf(ctx, files, func(_, name string) string { return captureStem(name) })
+	var known, strays []masterFile
+	for _, m := range files {
+		if m.MediaType == classifier.MediaTypeVideo && !m.hasExifTime() && m.liveID() == "" {
+			strays = append(strays, m)
+		} else {
+			known = append(known, m)
+		}
+	}
+	key := func(_, name string) string { return captureStem(name) }
+	if items, err = itemsOf(ctx, known, key); err != nil {
+		return Items{}, nil, err
+	}
+	groupCaptures(ctx, strays, key) // alone, so with no photo
+	if ctx.Err() != nil {
+		return Items{}, nil, ctx.Err()
+	}
+	for _, m := range byTime(slices.Concat(known, strays), key) {
+		inOrder = append(inOrder, nativePath(m))
+	}
+	return items, inOrder, nil
 }
 
 // itemsOf is the items of files, in path order; key is pairLiveVideos'.

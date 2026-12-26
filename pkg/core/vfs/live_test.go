@@ -58,7 +58,7 @@ func plannedPairs(ctx context.Context, d *db.DB) ([]LivePair, error) {
 }
 
 func copiedPairs(ctx context.Context, d *db.DB) ([]LivePair, error) {
-	items, err := CopiedItems(ctx, d)
+	items, _, err := CopiedItems(ctx, d)
 	return items.Pairs, err
 }
 
