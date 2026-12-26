@@ -14,32 +14,46 @@ import (
 // conservative budget fits.
 func classForPath(string) (Class, error) { return ClassUnknown, nil }
 
-// uuidForPath returns the GUID of path's volume (GetVolumePathName, then
-// GetVolumeNameForVolumeMountPoint), matching other platforms' UUID shape.
-func uuidForPath(path string) (string, error) {
+// idProvesDrive reports whether the GUID of path's volume proves its drive is there.
+func idProvesDrive(path string) bool {
+	mountW, err := mountPoint(path)
+	return err == nil && windowsIDProves(windows.GetDriveType(mountW))
+}
+
+// mountPoint returns the folder or drive letter path's volume is mounted on,
+// with the trailing backslash volume calls need.
+func mountPoint(path string) (*uint16, error) {
 	pathW, err := windows.UTF16PtrFromString(path)
 	if err != nil {
-		return "", fmt.Errorf("encode path %q: %w", path, err)
+		return nil, fmt.Errorf("encode path %q: %w", path, err)
 	}
 	mount := make([]uint16, windows.MAX_PATH+1)
 	if err := windows.GetVolumePathName(pathW, &mount[0], uint32(len(mount))); err != nil {
-		return "", fmt.Errorf("volume path for %q: %w", path, err)
+		return nil, fmt.Errorf("volume path for %q: %w", path, err)
 	}
-
-	// The mount point must keep its trailing backslash for the GUID lookup
 	mountStr := windows.UTF16ToString(mount)
 	if !strings.HasSuffix(mountStr, `\`) {
 		mountStr += `\`
 	}
 	mountW, err := windows.UTF16PtrFromString(mountStr)
 	if err != nil {
-		return "", fmt.Errorf("encode mount %q: %w", mountStr, err)
+		return nil, fmt.Errorf("encode mount %q: %w", mountStr, err)
+	}
+	return mountW, nil
+}
+
+// uuidForPath returns the GUID of path's volume (GetVolumePathName, then
+// GetVolumeNameForVolumeMountPoint), matching other platforms' UUID shape.
+func uuidForPath(path string) (string, error) {
+	mountW, err := mountPoint(path)
+	if err != nil {
+		return "", err
 	}
 
 	// 50 UTF-16 chars fit `\\?\Volume{GUID}\` per the winapi contract
 	guidPath := make([]uint16, 50)
 	if err := windows.GetVolumeNameForVolumeMountPoint(mountW, &guidPath[0], uint32(len(guidPath))); err != nil {
-		return "", fmt.Errorf("volume name for %q: %w", mountStr, err)
+		return "", fmt.Errorf("volume name for %q: %w", path, err)
 	}
 
 	s := windows.UTF16ToString(guidPath)

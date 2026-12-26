@@ -18,16 +18,13 @@ func TestVolume(t *testing.T) {
 				t.Error("a writable temp dir should report free space")
 			}
 		}},
-		{"ForPathCachesAndNeverErrors", func(t *testing.T) {
-			r := New()
-			first := r.ForPath(t.TempDir())
+		{"ForPathNeverErrors", func(t *testing.T) {
 			if _, err := FreeBytes("/definitely/not/a/path"); err == nil {
 				t.Error("FreeBytes on a missing path should error")
 			}
-			if got := r.ForPath("/definitely/not/a/path"); got != "" {
+			if got := ForPath("/definitely/not/a/path"); got != "" {
 				t.Errorf("unresolvable path returned %q, want empty", got)
 			}
-			_ = first // value is platform-dependent; only the no-panic contract matters
 		}},
 	}
 	for _, tt := range tests {

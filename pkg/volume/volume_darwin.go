@@ -81,6 +81,10 @@ func plistString(plist []byte, key string) (value string, found bool) {
 	return string(m[1]), true
 }
 
+// idProvesDrive is always so on macOS: a volume's UUID is kept on the volume,
+// and one without (a network share) has no id at all.
+func idProvesDrive(string) bool { return true }
+
 // uuidForPath finds the mount point via statfs, then asks diskutil for the
 // volume UUID of that mount
 func uuidForPath(path string) (string, error) {
