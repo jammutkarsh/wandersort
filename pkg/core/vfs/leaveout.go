@@ -708,7 +708,7 @@ func (p plannedSidecars) withCopied(m *masterFile, out []*masterFile, copied cop
 	if target != "" {
 		// with a photo of out in the plan, it was paired with that one
 		return copied.places[placeKey(target)] &&
-			!slices.ContainsFunc(out, func(o *masterFile) bool { return p.photos[o.FileID] })
+			!slices.ContainsFunc(out, func(o *masterFile) bool { return p.contents[o.contentID()] })
 	}
 	// a photo of out planned from another folder was never there to pair with
 	return len(copied.byStem[copiedStem(m.FileName)]) > 0 &&

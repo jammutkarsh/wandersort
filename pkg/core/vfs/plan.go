@@ -285,8 +285,8 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 	// 7. Build each targetPath: a directory per file, then a collision-free
 	// file name in it.
 	// Capture groups and Live Photo pairs span every file, sent ones too, so
-	// a pair keeps one suffix in a copy-as-is folder; a group never mixes the
-	// two (one source folder).
+	// a pair keeps one suffix in a copy-as-is folder; a group mixes the two only
+	// where a sidecar or video goes with a photo of another folder (goWithCopies).
 	masters = all
 	for i := range masters {
 		masters[i].orderTime, masters[i].orderHash = masters[i].takenAt, masters[i].contentID()
@@ -363,7 +363,8 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 		}
 		assignSuffix(taken, paths, func(k int) captureFile {
 			m := &masters[members[k]]
-			return captureFile{dirPath(m.dir) + "/" + path.SanitizeFileName(m.FileName), m.VolumeUUID}
+			_, volume := m.source()
+			return captureFile{dirPath(m.dir) + "/" + path.SanitizeFileName(m.FileName), volume}
 		})
 		for k, j := range members {
 			masters[j].targetPath = paths[k]
@@ -719,7 +720,7 @@ func pairLiveVideos(masters []masterFile, key func(dir, name string) string) (ph
 		if !isPhoto(m) {
 			continue
 		}
-		k := key(m.FileDir, m.FileName)
+		k := key(m.FileDir, m.FileName) // a photo's own folder is its source
 		photos[k] = append(photos[k], i)
 		if id := m.liveID(); id != "" {
 			k := key(m.FileDir, id)
@@ -734,9 +735,10 @@ func pairLiveVideos(masters []masterFile, key func(dir, name string) string) (ph
 		}
 		var best *masterFile
 		var bestRank []int
-		candidates := photos[key(v.FileDir, v.FileName)]
+		dir, volume := v.source()
+		candidates := photos[key(dir, v.FileName)]
 		if id := v.liveID(); id != "" {
-			candidates = slices.Concat(photos[key(v.FileDir, id)], candidates)
+			candidates = slices.Concat(photos[key(dir, id)], candidates)
 		}
 		for _, j := range candidates {
 			p := &masters[j]
@@ -748,10 +750,10 @@ func pairLiveVideos(masters []masterFile, key func(dir, name string) string) (ph
 					continue
 				}
 			}
-			if p.FileDir != v.FileDir {
+			if p.FileDir != dir {
 				otherFolder = 1
 			}
-			if p.nameClash && p.VolumeUUID != v.VolumeUUID {
+			if p.nameClash && p.VolumeUUID != volume {
 				otherVolume = 1
 			}
 			if p.nameClash && upperExt(p.FileName) != upperExt(v.FileName) {
@@ -878,7 +880,8 @@ func captureDirs(masters []masterFile, skip map[string]bool, cfg Config) map[int
 			continue
 		}
 		// candidate key: same source directory + same captureStem
-		key := captureKey(masters[i].FileDir, masters[i].FileName)
+		dir, _ := masters[i].source()
+		key := captureKey(dir, masters[i].FileName)
 		g := groups[key]
 		if g == nil {
 			g = &group{}
@@ -926,7 +929,8 @@ func captureDirs(masters []masterFile, skip map[string]bool, cfg Config) map[int
 		}
 
 		parts := splitCaptures(g.members, func(i int) captureFile {
-			return captureFile{path.SanitizeFileName(masters[i].FileName), masters[i].VolumeUUID}
+			_, volume := masters[i].source()
+			return captureFile{path.SanitizeFileName(masters[i].FileName), volume}
 		}, byVolume)
 		if len(parts) == 1 {
 			captures[key] = g
@@ -974,6 +978,10 @@ func captureDirs(masters []masterFile, skip map[string]bool, cfg Config) map[int
 			// levels and bounds come with the directory, or the member has no
 			// location folder (and no GPS for review renames)
 			masters[i].dir = masters[leader].dir
+			// a sidecar found elsewhere goes beside its photo in a folder copied as is
+			if masters[i].with != 0 {
+				masters[i].sendTo = masters[leader].sendTo
+			}
 			// the leader's time and hash also rank the member when names
 			// collide, so a sidecar keeps its photo's suffix
 			masters[i].orderTime = masters[leader].takenAt

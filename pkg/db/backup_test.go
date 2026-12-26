@@ -645,6 +645,7 @@ func TestOpenUpgradesALibraryWithNothingHashed(t *testing.T) {
 		`DELETE FROM file_metadata`,
 		`ALTER TABLE file_metadata DROP COLUMN file_sha256`,
 		`ALTER TABLE file_metadata DROP COLUMN live_photo_id`,
+		`ALTER TABLE virtual_fs_entries DROP COLUMN with_photo`,
 		`ALTER TABLE library_settings DROP COLUMN plan_rules`,
 		`DROP TABLE left_out_companions`,
 		`DROP TABLE left_out_as_is`,

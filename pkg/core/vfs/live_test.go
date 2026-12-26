@@ -492,9 +492,8 @@ func TestLivePairsWithoutTheFilesLeftOut(t *testing.T) {
 	}
 }
 
-// A photo left out that stays, as its folder is copied as is, keeps its video:
-// one item in the plan when both are from that folder, and in the library
-// wherever they came from.
+// A photo left out that stays, as its folder is copied as is, keeps its video,
+// wherever the plan takes the two from. In two top folders each counts as an item.
 func TestLivePairsOfAFolderCopiedAsIs(t *testing.T) {
 	ctx := context.Background()
 	rules := []config.FolderRule{{Source: "/src/asis", SendTo: "asis"}}
@@ -512,11 +511,11 @@ func TestLivePairsOfAFolderCopiedAsIs(t *testing.T) {
 	}{
 		{"the pair is in it", []source{asIsPhoto, asIsVideo}, pair, pair, 1},
 		{"the pair is there too", with(asIsPhoto, asIsVideo), pair, pair, 1},
-		{"its photo is", with(asIsPhoto), nil, pair, 2},
+		{"its photo is", with(asIsPhoto), pair, pair, 2},
 		{"its video is", with(asIsVideo), nil, nil, 1},
 		{
 			"the edit is", with(source{"a/IMG_E1.HEIC", "edit", shutter, ""}, source{"asis/IMG_E1.HEIC", "edit", shutter, ""}),
-			nil,
+			map[string]string{"edit": "video"},
 			map[string]string{"edit": "video"},
 			2,
 		},
@@ -531,8 +530,12 @@ func TestLivePairsOfAFolderCopiedAsIs(t *testing.T) {
 		}
 		for _, when := range []string{"at once", "after the next plan"} {
 			pairs, err := PlannedLivePairs(ctx, h.d)
-			if got := h.contents(t, pairs, err); !maps.Equal(got, tc.planned) {
-				t.Errorf("%s, %s: planned %v, want %v", tc.name, when, got, tc.planned)
+			want := tc.planned
+			if tc.name == "the edit is" && when == "at once" {
+				want = nil // the plan has the video with the photo now left out
+			}
+			if got := h.contents(t, pairs, err); !maps.Equal(got, want) {
+				t.Errorf("%s, %s: planned %v, want %v", tc.name, when, got, want)
 			}
 			if got := h.items(t, pairs); got != tc.items {
 				t.Errorf("%s, %s: %d items, want %d", tc.name, when, got, tc.items)
@@ -544,6 +547,133 @@ func TestLivePairsOfAFolderCopiedAsIs(t *testing.T) {
 		if got := h.contents(t, pairs, err); !maps.Equal(got, tc.copied) {
 			t.Errorf("%s: copied %v, want %v", tc.name, got, tc.copied)
 		}
+	}
+}
+
+// The plan takes one copy of a photo, and what goes with the photo in another
+// folder goes with the copy taken: one number, one pair, its sidecar beside it.
+// A folder copied as is stays as it was.
+func TestAPhotoTakenFromAnotherFolderKeepsWhatGoesWithIt(t *testing.T) {
+	ctx := context.Background()
+	const autumn = "2024:09:09 10:00:00"
+	june, asIs := "2024/06_June/03/", "asis/"
+	first := source{"a/IMG_1.HEIC", "first", "2024:06:03 09:00:00", ""} // takes the name
+	photo, video, sidecar := source{"DCIM/IMG_1.HEIC", "photo", shutter, ""}, source{"DCIM/IMG_1.MOV", "video", shutter, ""}, source{"DCIM/IMG_1.AAE", "sidecar", "", ""}
+	pair := map[string]string{"photo": "video"}
+	for _, tc := range []struct {
+		name  string
+		files []source
+		ids   map[string]string
+		want  map[string]string // content → where it goes, but for the first
+		pairs map[string]string
+	}{
+		{
+			"the photo alone in a named folder",
+			[]source{first, {"trip/IMG_1.HEIC", "photo", shutter, ""}, photo, video, sidecar},
+			nil,
+			map[string]string{"photo": june + "IMG_1_2.HEIC", "video": june + "IMG_1_2.MOV", "sidecar": june + "IMG_1_2.AAE"},
+			pair,
+		},
+		{
+			"on another drive",
+			[]source{first, {"trip/IMG_1.HEIC", "photo", shutter, "TWO"}, {photo.path, photo.content, shutter, "ONE"}, {video.path, video.content, shutter, "ONE"}, {sidecar.path, sidecar.content, "", "ONE"}},
+			nil,
+			map[string]string{"photo": june + "IMG_1_2.HEIC", "video": june + "IMG_1_2.MOV", "sidecar": june + "IMG_1_2.AAE"},
+			pair,
+		},
+		{
+			"the video alone in a named folder",
+			[]source{first, {"trip/IMG_1.MOV", "video", shutter, ""}, photo, video, sidecar},
+			nil,
+			map[string]string{"photo": june + "IMG_1_2.HEIC", "video": june + "IMG_1_2.MOV", "sidecar": june + "IMG_1_2.AAE"},
+			pair,
+		},
+		{
+			"the photo in a folder copied as is",
+			[]source{first, {"a/IMG_1.MOV", "first video", first.taken, ""}, {"asis/IMG_1.HEIC", "photo", shutter, ""}, photo, video, sidecar},
+			nil,
+			map[string]string{"photo": asIs + "IMG_1_2.HEIC", "video": june + "IMG_1_2.MOV", "sidecar": asIs + "IMG_1_2.AAE"},
+			pair,
+		},
+		{
+			"the video in a folder copied as is",
+			[]source{first, {"asis/IMG_1.MOV", "video", shutter, ""}, photo, video},
+			nil,
+			map[string]string{"photo": june + "IMG_1_2.HEIC", "video": asIs + "IMG_1_2.MOV"},
+			pair,
+		},
+		{
+			"the sidecar in a folder copied as is",
+			[]source{first, {"asis/IMG_1.AAE", "sidecar", "", ""}, photo, video, sidecar},
+			nil,
+			map[string]string{"photo": june + "IMG_1_2.HEIC", "video": june + "IMG_1_2.MOV", "sidecar": asIs + "IMG_1.AAE"},
+			pair,
+		},
+		{
+			"under another name, by the id",
+			[]source{first, {"trip/IMG_9.HEIC", "photo", shutter, ""}, photo, video},
+			map[string]string{"photo": "X", "video": "X"},
+			map[string]string{"photo": june + "IMG_9.HEIC", "video": june + "IMG_1.MOV"},
+			pair,
+		},
+		{ // once copied nothing would tell them for a pair
+			"under another name, no id",
+			[]source{first, {"trip/IMG_9.HEIC", "photo", shutter, ""}, photo, video},
+			nil,
+			map[string]string{"photo": june + "IMG_9.HEIC", "video": june + "IMG_1.MOV"},
+			nil,
+		},
+		{
+			"beside another sidecar of the name",
+			[]source{first, {"trip/IMG_1.HEIC", "photo", shutter, ""}, {"trip/IMG_1.AAE", "its own", "", ""}, photo, video, sidecar},
+			nil,
+			map[string]string{"photo": june + "IMG_1_2.HEIC", "its own": june + "IMG_1_2.AAE", "video": june + "IMG_1_2.MOV", "sidecar": "orphan/IMG_1.AAE"},
+			pair,
+		},
+		{
+			"beside another video of the name",
+			[]source{first, {"trip/IMG_1.HEIC", "photo", shutter, ""}, {"trip/IMG_1.MOV", "stranger", autumn, ""}, photo, video},
+			nil,
+			map[string]string{"photo": june + "IMG_1_2.HEIC", "stranger": "2024/09_September/09/IMG_1.MOV", "video": june + "IMG_1.MOV"},
+			nil,
+		},
+		{
+			"an edit stays with its sidecar",
+			[]source{first, {"trip/IMG_1.HEIC", "photo", shutter, ""}, photo, {"DCIM/IMG_E1.HEIC", "edit", shutter, ""}, sidecar},
+			nil,
+			map[string]string{"photo": june + "IMG_1_2.HEIC", "edit": june + "IMG_E1.HEIC", "sidecar": june + "IMG_1.AAE"},
+			nil,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			for _, s := range tc.files {
+				h.addSource(t, s)
+			}
+			h.giveIDs(t, tc.ids)
+			cfg := DefaultConfig()
+			cfg.SendTo = []config.FolderRule{{Source: "/src/asis", SendTo: "asis"}}
+			h.build(t, cfg, nil)
+			got := h.targets(t)
+			delete(got, "first")
+			delete(got, "first video")
+			if !maps.Equal(got, tc.want) {
+				t.Errorf("the plan puts them at %v, want %v", got, tc.want)
+			}
+			pairs, err := PlannedLivePairs(ctx, h.d)
+			got = h.contents(t, pairs, err)
+			delete(got, "first")
+			if !maps.Equal(got, tc.pairs) {
+				t.Errorf("planned %v, want %v", got, tc.pairs)
+			}
+			h.copyIn(t)
+			pairs, err = CopiedLivePairs(ctx, h.d)
+			got = h.contents(t, pairs, err)
+			delete(got, "first")
+			if !maps.Equal(got, tc.pairs) {
+				t.Errorf("copied %v, want %v", got, tc.pairs)
+			}
+		})
 	}
 }
 
@@ -705,6 +835,12 @@ func TestMergeRenamesOnlyWhatMovedAndItsCapture(t *testing.T) {
 			{"b/IMG_1.MOV", "second video", june10, ""},
 			{"b/IMG_1.AAE", "sidecar", "", ""},
 		}, bySourceMedia(), videos, map[string]string{"second": "IMG_1_2.HEIC", "sidecar": "IMG_1_2.AAE"}},
+		{"the video of a photo taken from another folder", []source{
+			{"a/IMG_1.HEIC", "first", june3, ""},
+			{"trip/IMG_1.HEIC", "second", june10, ""},
+			{"DCIM/IMG_1.HEIC", "second", june10, ""},
+			{"DCIM/IMG_1.MOV", "second video", june10, ""},
+		}, bySourceMedia(), photos, map[string]string{"second video": "IMG_1_2.MOV"}},
 		{"the photo's video, not another card's", []source{
 			{"a/IMG_1.HEIC", "first", june3, ""},
 			{"DCIM/IMG_1.HEIC", "second", june10, "ONE"},

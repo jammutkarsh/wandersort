@@ -25,6 +25,7 @@ var pinned = map[uint]string{
 	8:  "0bdbd8be386e3043243cef3f0d9c06803d215518c117e3c782d4b2713eb71722",
 	9:  "1ab5ed66285ff57145cbfefea1297f140a16d94b920b8c55f64ac1e78d5ec3c9",
 	10: "4b8d9418e7a90da4361d215b2b97972a4090da02dea984c01ba2dd7bb5854c7f",
+	11: "ebd008bdf5cbf67c28c222ce68cd23a7c82fb0e05e7b9cd1198d14d816f2eb63",
 }
 
 func TestMigrationsNeverChange(t *testing.T) {
@@ -251,6 +252,31 @@ func TestLibraryUpgradesToLivePhotoIDs(t *testing.T) {
 	}
 
 	swapSchemas(t, schemas[:9])
+	if _, err := Run(ctx, db); !errors.Is(err, ErrNewerSchema) {
+		t.Errorf("the version before opens it: %v, want ErrNewerSchema", err)
+	}
+}
+
+// A plan made before keeps every entry, none of them tied to a photo of another
+// folder until the next plan.
+func TestLibraryUpgradesToFilesWithAPhotoElsewhere(t *testing.T) {
+	ctx := context.Background()
+	db := openAtVersion(t, 10)
+	if _, err := db.Exec(`INSERT INTO file_registry (id, file_dir, file_name, file_size, file_modified_at,
+		discovered_at, last_seen_at, media_type, file_extension) VALUES (1, '/card', 'a.mov', 1, 'm', 'd', 's', 'VIDEO', '.mov');
+		INSERT INTO folder_nodes (id, name, level) VALUES (1, '2024', 'year');
+		INSERT INTO virtual_fs_entries (file_id, source_path, node_id, target_path) VALUES (1, '/card/a.mov', 1, '2024/a.mov')`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := Run(ctx, db); err != nil || n != len(schemas)-10 {
+		t.Fatalf("Run = %d, %v, want every version from 11 on", n, err)
+	}
+	var kept int
+	if err := db.Get(&kept, `SELECT count(*) FROM virtual_fs_entries WHERE target_path = '2024/a.mov' AND with_photo IS NULL`); err != nil || kept != 1 {
+		t.Errorf("after the upgrade %d entries as they were (%v), want 1", kept, err)
+	}
+
+	swapSchemas(t, schemas[:10])
 	if _, err := Run(ctx, db); !errors.Is(err, ErrNewerSchema) {
 		t.Errorf("the version before opens it: %v, want ErrNewerSchema", err)
 	}

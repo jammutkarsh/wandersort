@@ -49,6 +49,9 @@ func PlannedLivePairs(ctx context.Context, database *db.DB) ([]LivePair, error) 
 	if err := database.SQL.SelectContext(ctx, &entries, `SELECT file_id, node_id FROM virtual_fs_entries`); err != nil {
 		return nil, fmt.Errorf("read the planned files' folders: %w", err)
 	}
+	if err := readWith(ctx, database.SQL, files); err != nil {
+		return nil, err
+	}
 	folderOf := make(map[int64]int64, len(entries))
 	for _, e := range entries {
 		folderOf[e.FileID] = e.Folder
@@ -96,7 +99,7 @@ func livePairs(ctx context.Context, files []masterFile, key func(dir, name strin
 		return 1
 	}
 	otherFolder := func(video int) int {
-		if files[video].FileDir == files[photoOf[video]].FileDir {
+		if dir, _ := files[video].source(); dir == files[photoOf[video]].FileDir {
 			return 0
 		}
 		return 1
@@ -112,7 +115,7 @@ func livePairs(ctx context.Context, files []masterFile, key func(dir, name strin
 	for _, v := range videos {
 		photo, video := &files[photoOf[v]], &files[v]
 		// two cards mounted in turn at one path hold different captures
-		if paired[photoOf[v]] || photo.VolumeUUID != video.VolumeUUID {
+		if _, volume := video.source(); paired[photoOf[v]] || photo.VolumeUUID != volume {
 			continue
 		}
 		paired[photoOf[v]] = true
@@ -138,6 +141,9 @@ func capturesOf(ctx context.Context, q sqlx.QueryerContext, fileIDs []int64) (ma
 		ORDER BY fr.file_dir, fr.file_name, fr.volume_uuid`, string(list)); err != nil {
 		return nil, fmt.Errorf("read the files of one name: %w", err)
 	}
+	if err := readWith(ctx, q, files); err != nil {
+		return nil, err
+	}
 	groupCaptures(ctx, files, captureKey)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -145,10 +151,42 @@ func capturesOf(ctx context.Context, q sqlx.QueryerContext, fileIDs []int64) (ma
 	out := map[int64]capture{}
 	for _, m := range files {
 		if m.pairKey != "" {
-			out[m.FileID] = capture{m.pairKey, m.VolumeUUID}
+			_, volume := m.source()
+			out[m.FileID] = capture{m.pairKey, volume}
 		}
 	}
 	return out, nil
+}
+
+// withPhoto is an SQL join of the photo of another folder that a planned file vfe
+// goes with, as goWithCopies found, while that photo waits to be copied too.
+var withPhoto = `file_registry photo ON photo.id = vfe.with_photo AND photo.placed = 0 AND NOT ` + db.LeftOut("photo.id")
+
+// readWith gives files the photos of other folders that the plan has them go with.
+func readWith(ctx context.Context, q sqlx.QueryerContext, files []masterFile) error {
+	var rows []struct {
+		FileID int64  `db:"file_id"`
+		With   int64  `db:"with_photo"`
+		Dir    string `db:"file_dir"`
+		Volume string `db:"volume_uuid"`
+	}
+	if err := sqlx.SelectContext(ctx, q, &rows, `SELECT vfe.file_id, vfe.with_photo, photo.file_dir, photo.volume_uuid
+		FROM virtual_fs_entries vfe JOIN `+withPhoto); err != nil {
+		return fmt.Errorf("read the photos of other folders: %w", err)
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	at := make(map[int64]*masterFile, len(files))
+	for i := range files {
+		at[files[i].FileID] = &files[i]
+	}
+	for _, r := range rows {
+		if m := at[r.FileID]; m != nil {
+			m.with, m.photoDir, m.photoVolume = r.With, r.Dir, r.Volume
+		}
+	}
+	return nil
 }
 
 // PlannedSidecars is how many edit sidecars each stored folder of the plan's

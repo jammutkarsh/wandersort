@@ -252,14 +252,17 @@ func confirm(ctx context.Context, tx *sqlx.Tx, roots []Node) error {
 		NodeID     int64  `db:"node_id"`
 		TargetPath string `db:"target_path"`
 		SourcePath string `db:"source_path"`
+		SourceDir  string `db:"source_dir"` // its photo's, when that is another
 		VolumeUUID string `db:"volume_uuid"`
 		MediaType  string `db:"media_type"`
 		LeftOut    bool   `db:"left_out"`
 	}
 	if err := tx.SelectContext(ctx, &entries,
-		`SELECT vfe.id, vfe.file_id, vfe.node_id, vfe.target_path, vfe.source_path, fr.volume_uuid, fr.media_type,
+		`SELECT vfe.id, vfe.file_id, vfe.node_id, vfe.target_path, vfe.source_path, COALESCE(photo.file_dir, fr.file_dir) AS source_dir,
+			COALESCE(photo.volume_uuid, fr.volume_uuid) AS volume_uuid, fr.media_type,
 			`+db.LeftOut("vfe.file_id")+` AS left_out
-			FROM virtual_fs_entries vfe JOIN file_registry fr ON fr.id = vfe.file_id WHERE `+
+			FROM virtual_fs_entries vfe JOIN file_registry fr ON fr.id = vfe.file_id
+			LEFT JOIN `+withPhoto+` WHERE `+
 			db.PendingTransfer("vfe.file_id")+` ORDER BY vfe.id`); err != nil {
 		return err
 	}
@@ -325,7 +328,7 @@ func confirm(ctx context.Context, tx *sqlx.Tx, roots []Node) error {
 		}
 		nodeID = edits.survivor(nodeID)
 		newDir := folderPath(folders, dirs, nodeID)
-		key := captureKey(path.Dir(e.SourcePath), path.Base(e.SourcePath))
+		key := captureKey(e.SourceDir, path.Base(e.SourcePath))
 		mv := move{
 			id: e.ID, fileID: e.FileID, source: path.Base(e.SourcePath), media: e.MediaType, leftOut: e.LeftOut,
 			captureFile: captureFile{newDir + "/" + path.Base(e.TargetPath), e.VolumeUUID},

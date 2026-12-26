@@ -192,8 +192,13 @@ type masterFile struct {
 	// nameClash: other photos of this file's capture group wanted its names, so
 	// captureDirs parted them
 	nameClash bool
-	device    string
-	location  string // resolved city; "" when unknown
+	// photoDir and photoVolume are where the photo this file goes with is, when
+	// that is another folder: with, its file ID (goWithCopies). Read through source.
+	photoDir, photoVolume string
+	with                  int64
+
+	device   string
+	location string // resolved city; "" when unknown
 	// city is the geonames city before a saved place's folder name replaced
 	// it — the anchor-folded cities a saved-place folder's Bounds list
 	city         string
@@ -225,6 +230,15 @@ type masterFile struct {
 // contentID names a file's bytes by both hashes: files sharing only an MD5 are
 // two files.
 func (m *masterFile) contentID() string { return m.FileHash + m.FileSHA256 }
+
+// source is the folder and volume m is grouped by: its own, or those of the
+// photo it goes with.
+func (m *masterFile) source() (dir, volume string) {
+	if m.with != 0 {
+		return m.photoDir, m.photoVolume
+	}
+	return m.FileDir, m.VolumeUUID
+}
 
 // segment is one folder of a planned directory: its name, the level that
 // made it, and what it holds (see boundsFor). The location segment is where
