@@ -66,8 +66,8 @@ func PlannedLivePairs(ctx context.Context, database *db.DB) ([]LivePair, error) 
 // CopiedLivePairs is every Live Photo with both files in the library, in one
 // folder of it or two, as library-relative paths. The folder they were copied
 // from isn't recorded any more, so a video's photo is looked for in the whole
-// library, and a video with no capture time of its own is in no pair: two file
-// dates could join two strangers of one name.
+// library, and a video with neither an id nor a capture time of its own is in no
+// pair: two file dates could join two strangers of one name.
 func CopiedLivePairs(ctx context.Context, database *db.DB) ([]LivePair, error) {
 	var files []masterFile
 	if err := database.SQL.SelectContext(ctx, &files, masterColumns+`
@@ -75,19 +75,25 @@ func CopiedLivePairs(ctx context.Context, database *db.DB) ([]LivePair, error) {
 		return nil, fmt.Errorf("read the library's files: %w", err)
 	}
 	files = slices.DeleteFunc(files, func(m masterFile) bool {
-		return m.MediaType == classifier.MediaTypeVideo && !m.hasExifTime()
+		return m.MediaType == classifier.MediaTypeVideo && !m.hasExifTime() && m.liveID() == ""
 	})
 	return livePairs(ctx, files, func(_, name string) string { return captureStem(name) })
 }
 
 // livePairs pairs the videos of files, in path order, with their photos by the
 // plan's rule; key is pairLiveVideos'. Of several videos of one photo it takes
-// one in the photo's own folder, then the one of the photo's own name, then the
-// first by name; the rest stand alone.
+// one with the photo's id, then one in its own folder, then the one of its own
+// name, then the first by name; the rest stand alone.
 func livePairs(ctx context.Context, files []masterFile, key func(dir, name string) string) ([]LivePair, error) {
 	photoOf := groupCaptures(ctx, files, key)
 	if ctx.Err() != nil { // cut short, files are left with no time or device
 		return nil, ctx.Err()
+	}
+	byName := func(video int) int {
+		if sameLive(&files[photoOf[video]], &files[video]) {
+			return 0
+		}
+		return 1
 	}
 	otherFolder := func(video int) int {
 		if files[video].FileDir == files[photoOf[video]].FileDir {
@@ -97,7 +103,7 @@ func livePairs(ctx context.Context, files []masterFile, key func(dir, name strin
 	}
 	videos := slices.Sorted(maps.Keys(photoOf))
 	slices.SortStableFunc(videos, func(a, b int) int {
-		return cmp.Or(cmp.Compare(otherFolder(a), otherFolder(b)),
+		return cmp.Or(cmp.Compare(byName(a), byName(b)), cmp.Compare(otherFolder(a), otherFolder(b)),
 			cmp.Compare(otherName(&files[a], &files[photoOf[a]]), otherName(&files[b], &files[photoOf[b]])))
 	})
 	fullPath := func(m *masterFile) string { return filepath.Join(wspath.FromSourcePath(m.FileDir), m.FileName) }

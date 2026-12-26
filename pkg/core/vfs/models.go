@@ -174,6 +174,7 @@ type masterFile struct {
 	DBCreateDate      *string  `db:"exif_create_date"`
 	DBCreationDate    *string  `db:"exif_creation_date"`
 	DBMediaCreateDate *string  `db:"exif_media_create_date"`
+	DBLiveID          *string  `db:"live_photo_id"`
 	VolumeUUID        string   `db:"volume_uuid"`
 	FileDir           string   `db:"file_dir"`
 	FileName          string   `db:"file_name"`

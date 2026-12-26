@@ -209,6 +209,101 @@ func TestLivePairsNeedOneCameraAndARealTime(t *testing.T) {
 	}
 }
 
+// giveIDs sets the Live Photo id of contents.
+func (h *harness) giveIDs(t *testing.T, ids map[string]string) {
+	t.Helper()
+	for content, id := range ids {
+		if _, err := h.d.SQL.Exec(`UPDATE file_metadata SET live_photo_id = ? WHERE file_hash = ?`, id, content); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The id Apple writes into both files of a Live Photo decides, whatever they are
+// named and dated, before a copy and after; without one on both, name and time do.
+func TestLivePairsByTheirID(t *testing.T) {
+	ctx := context.Background()
+	const autumn = "2024:09:09 10:00:00"
+	live := []source{{"a/IMG_1.HEIC", "photo", shutter, ""}, {"a/IMG_1.MOV", "video", shutter, ""}}
+	with := func(more ...source) []source { return append(slices.Clone(live), more...) }
+	pair := map[string]string{"photo": "video"}
+	for _, tc := range []struct {
+		name  string
+		files []source
+		ids   map[string]string
+		want  map[string]string
+	}{
+		{"other names and times", []source{{"a/beach.HEIC", "photo", autumn, ""}, {"a/IMG_1.MOV", "video", shutter, ""}}, map[string]string{"photo": "X", "video": "X"}, pair},
+		{"a video that lost its time", []source{live[0], {"a/IMG_1.MOV", "video", "", ""}}, map[string]string{"photo": "X", "video": "X"}, pair},
+		{"before a photo of the video's name", with(source{"a/beach.HEIC", "own photo", autumn, ""}), map[string]string{"own photo": "X", "video": "X"}, map[string]string{"own photo": "video"}},
+		{"another id", live, map[string]string{"photo": "X", "video": "Y"}, nil},
+		{"only the photo has one", live, map[string]string{"photo": "X", "video": ""}, pair},
+		{"only the video has one", live, map[string]string{"photo": "", "video": "X"}, pair},
+		{"neither was asked", live, nil, pair},
+		{"none for two files that never had one", []source{{"a/beach.HEIC", "photo", autumn, ""}, live[1]}, map[string]string{"photo": "", "video": ""}, nil},
+		{"an edit with its original's id", with(source{"a/IMG_E1.JPG", "edit", shutter, ""}), map[string]string{"photo": "X", "edit": "X", "video": "X"}, pair},
+		{
+			"an edit and a video of its own, all one id",
+			with(source{"a/IMG_E1.JPG", "edit", shutter, ""}, source{"a/IMG_E1.MOV", "edited video", shutter, ""}),
+			map[string]string{"photo": "X", "edit": "X", "video": "X", "edited video": "X"},
+			map[string]string{"photo": "video", "edit": "edited video"},
+		},
+		{
+			"the JPG's id speaks for its RAW",
+			[]source{{"a/IMG_1.DNG", "raw", shutter, ""}, {"a/IMG_1.JPG", "photo", shutter, ""}, live[1]},
+			map[string]string{"photo": "Y", "raw": "", "video": "X"},
+			nil,
+		},
+		{
+			"the JPG has it, not its RAW",
+			[]source{{"a/IMG_1.DNG", "raw", shutter, ""}, {"a/IMG_1.JPG", "photo", shutter, ""}, live[1]},
+			map[string]string{"photo": "X", "raw": "", "video": "X"},
+			pair,
+		},
+		{
+			"its own video before one of its name without an id",
+			with(source{"a/clip.MOV", "own video", autumn, ""}),
+			map[string]string{"photo": "X", "own video": "X", "video": ""},
+			map[string]string{"photo": "own video"},
+		},
+	} {
+		for layout, cfg := range map[string]Config{"in one folder": DefaultConfig(), "in two folders": bySourceMedia()} {
+			h := newHarness(t)
+			for _, s := range tc.files {
+				h.addSource(t, s)
+			}
+			h.giveIDs(t, tc.ids)
+			h.build(t, cfg, nil)
+			pairs, err := PlannedLivePairs(ctx, h.d)
+			if got := h.contents(t, pairs, err); !maps.Equal(got, tc.want) {
+				t.Errorf("%s %s, planned: %v, want %v", tc.name, layout, got, tc.want)
+			}
+			h.copyIn(t)
+			pairs, err = CopiedLivePairs(ctx, h.d)
+			if got := h.contents(t, pairs, err); !maps.Equal(got, tc.want) {
+				t.Errorf("%s %s, copied: %v, want %v", tc.name, layout, got, tc.want)
+			}
+		}
+	}
+}
+
+// An id found in two source folders joins each folder's own files, and none
+// across them until they are copied: the plan sorts a folder at a time.
+func TestLivePairsByIDShareASourceFolder(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.addSource(t, source{"a/beach.HEIC", "photo", shutter, ""})
+	h.addSource(t, source{"b/IMG_1.MOV", "video", shutter, ""})
+	h.addSource(t, source{"c/lake.HEIC", "edit", shutter, ""})
+	h.addSource(t, source{"c/IMG_9.MOV", "edited video", shutter, ""})
+	h.giveIDs(t, map[string]string{"photo": "X", "video": "X", "edit": "X", "edited video": "X"})
+	h.build(t, DefaultConfig(), nil)
+	pairs, err := PlannedLivePairs(ctx, h.d)
+	if got, want := h.contents(t, pairs, err), map[string]string{"edit": "edited video"}; !maps.Equal(got, want) {
+		t.Errorf("planned: %v, want %v", got, want)
+	}
+}
+
 // Two phones' files of one name in one folder keep apart, though each video is
 // nearer in time to the other phone's photo.
 func TestLivePairsOfTwoPhonesInOneFolder(t *testing.T) {

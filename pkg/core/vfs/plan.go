@@ -702,23 +702,31 @@ func splitCaptures(members []int, file func(i int) captureFile, by splitBy) [][]
 
 // pairLiveVideos puts a Live Photo's video in its photo's capture group for
 // the suffix and ordering key only, never the folder (videos stay out of
-// captureDirs). Pairs within liveVideoLead and liveVideoLag; closest in time
-// wins, but where photos wanted one name a photo of the video's own volume
-// comes first. key names the photos a video may belong to: captureKey, or
+// captureDirs). Files with one Live Photo id (liveID) are a pair whatever their
+// names and times, and files with two never are (otherLiveIn). Without an id on
+// both, a video goes to a photo of its name within liveVideoLead and
+// liveVideoLag. Of several photos the closest in time wins, but where photos
+// wanted one name a photo of the video's own volume comes first; of those
+// equally close, the one with the video's own name, then the first by name. key
+// says where a video's photo is looked for: captureKey, in its source folder, or
 // captureStem alone for copied files, whose source folder is gone; the video's
-// own folder is then looked in first. Of photos equally close, the one with the
-// video's own name is its photo, then the first by name. photoOf is each paired
-// video's photo, by index.
+// own folder then comes first. photoOf is each paired video's photo, by index.
 func pairLiveVideos(masters []masterFile, key func(dir, name string) string) (photoOf map[int]int) {
 	photoOf = map[int]int{}
-	photos := map[string][]int{}
+	photos := map[string][]int{} // by name, and by id: no name is one
 	for i := range masters {
-		if masters[i].MediaType == classifier.MediaTypeVideo || masters[i].MediaType == classifier.MediaTypeSidecar {
+		m := &masters[i]
+		if !isPhoto(m) {
 			continue
 		}
-		k := key(masters[i].FileDir, masters[i].FileName)
+		k := key(m.FileDir, m.FileName)
 		photos[k] = append(photos[k], i)
+		if id := m.liveID(); id != "" {
+			k := key(m.FileDir, id)
+			photos[k] = append(photos[k], i)
+		}
 	}
+	otherLive := otherLiveIn(masters)
 	for i := range masters {
 		v := &masters[i]
 		if v.MediaType != classifier.MediaTypeVideo {
@@ -726,13 +734,20 @@ func pairLiveVideos(masters []masterFile, key func(dir, name string) string) (ph
 		}
 		var best *masterFile
 		var bestRank []int
-		for _, j := range photos[key(v.FileDir, v.FileName)] {
+		candidates := photos[key(v.FileDir, v.FileName)]
+		if id := v.liveID(); id != "" {
+			candidates = slices.Concat(photos[key(v.FileDir, id)], candidates)
+		}
+		for _, j := range candidates {
 			p := &masters[j]
 			lead := p.takenAt.Sub(v.takenAt) // how long before the photo the video began
-			if lead > liveVideoLead || lead < -liveVideoLag || (v.device != "" && p.device != "" && v.device != p.device) {
-				continue
+			byName, otherFolder, otherVolume, otherCase := 0, 0, 0, 0
+			if !sameLive(p, v) {
+				byName = 1
+				if otherLive(p, v) || lead > liveVideoLead || lead < -liveVideoLag || (v.device != "" && p.device != "" && v.device != p.device) {
+					continue
+				}
 			}
-			otherFolder, otherVolume, otherCase := 0, 0, 0
 			if p.FileDir != v.FileDir {
 				otherFolder = 1
 			}
@@ -742,7 +757,7 @@ func pairLiveVideos(masters []masterFile, key func(dir, name string) string) (ph
 			if p.nameClash && upperExt(p.FileName) != upperExt(v.FileName) {
 				otherCase = 1
 			}
-			rank := []int{otherFolder, otherVolume, int(lead.Abs()), otherCase}
+			rank := []int{byName, otherFolder, otherVolume, int(lead.Abs()), otherCase}
 			// by name before hash: an edit saves a photo and a video of its own,
 			// taken at the very time of the first two
 			if best == nil || cmp.Or(slices.Compare(rank, bestRank), cmp.Compare(otherName(p, v), otherName(best, v)),
@@ -759,6 +774,33 @@ func pairLiveVideos(masters []masterFile, key func(dir, name string) string) (ph
 		v.pairKey, v.orderTime, v.orderHash = best.pairKey, best.orderTime, best.orderHash
 	}
 	return photoOf
+}
+
+// liveID is the id Apple writes into both files of a Live Photo; "" when m has
+// none, or was read before the scan asked for it.
+func (m *masterFile) liveID() string { return deref(m.DBLiveID) }
+
+// sameLive reports whether a and b have one Live Photo id.
+func sameLive(a, b *masterFile) bool { return a.liveID() != "" && a.liveID() == b.liveID() }
+
+// otherLiveIn tells whether a photo and a video of files are two Live Photos by
+// their ids. A photo without one, a RAW, goes by those of its capture group.
+func otherLiveIn(files []masterFile) func(photo, video *masterFile) bool {
+	ids := map[string][]string{} // by pairKey
+	for i := range files {
+		if m := &files[i]; isPhoto(m) && m.pairKey != "" && m.liveID() != "" {
+			ids[m.pairKey] = append(ids[m.pairKey], m.liveID())
+		}
+	}
+	return func(photo, video *masterFile) bool {
+		if video.liveID() == "" {
+			return false
+		}
+		if photo.liveID() != "" {
+			return photo.liveID() != video.liveID()
+		}
+		return photo.pairKey != "" && len(ids[photo.pairKey]) > 0 && !slices.Contains(ids[photo.pairKey], video.liveID())
+	}
 }
 
 // otherName is 0 when a and b have one name but for the extension, else 1.

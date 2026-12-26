@@ -813,6 +813,23 @@ func TestBuildTargetsNumbersAVideoBegunEarlyWithItsPhoto(t *testing.T) {
 	}
 }
 
+// A Live Photo's files share a number by their id, not by their names.
+func TestBuildTargetsNumbersALivePhotoByItsID(t *testing.T) {
+	mk := func(dir, name, hash, taken, media, id string) masterFile {
+		return masterFile{FileDir: dir, FileName: name, absPath: dir + "/" + name, FileHash: hash, MediaType: media, DBDateTaken: &taken, DBLiveID: &id}
+	}
+	got := runPlan(t, []masterFile{
+		mk("/a", "IMG_1.HEIC", "a", "2024:07:04 12:00:00", classifier.MediaTypeImage, "A"),
+		mk("/b", "IMG_1.HEIC", "b", "2024:07:04 13:00:00", classifier.MediaTypeImage, "B"),
+		mk("/b", "clip.MOV", "b-mov", "2024:07:04 09:00:00", classifier.MediaTypeVideo, "B"),
+	}, DefaultConfig())
+	for src, want := range map[string]string{"/a/IMG_1.HEIC": "IMG_1.HEIC", "/b/IMG_1.HEIC": "IMG_1_2.HEIC", "/b/clip.MOV": "clip_2.MOV"} {
+		if base := baseOf(got, src); base != want {
+			t.Errorf("%s is named %s, want %s", src, base, want)
+		}
+	}
+}
+
 func TestBuildTargetsAvoidsPlacedNames(t *testing.T) {
 	cfg := DefaultConfig()
 	first := runPlan(t, collisionFixture()[:1], cfg)[0].targetPath
