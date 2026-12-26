@@ -35,6 +35,9 @@ type CommonMetadata struct {
 	// MediaCreateDate is QuickTime's track-level tag; fallback for files
 	// whose top-level CreateDate is missing/bogus (e.g. epoch, pre-1970)
 	MediaCreateDate string `json:"MediaCreateDate"`
+	// ContentIdentifier is Apple's id for a Live Photo, the same in its photo
+	// (maker notes) and its video (QuickTime keys)
+	ContentIdentifier string `json:"ContentIdentifier"`
 
 	GPSLatitude  string `json:"GPSLatitude"`
 	GPSLongitude string `json:"GPSLongitude"`
@@ -113,6 +116,8 @@ func ParseMetadata(ext string, data []byte) (CommonMetadata, error) {
 		DateTimeOriginal: get("DateTimeOriginal"),
 		CreationDate:     get("CreationDate"),
 		MediaCreateDate:  get("MediaCreateDate"),
+
+		ContentIdentifier: get("ContentIdentifier"),
 
 		GPSLatitude:  get("GPSLatitude"),
 		GPSLongitude: get("GPSLongitude"),

@@ -82,6 +82,14 @@ func NotRead(ctx context.Context, database *db.DB, since int64) ([]string, error
 	return paths, nil
 }
 
+// unaskedFiles is the files read by a version that didn't ask for the Live Photo
+// id (NULL), found again since a scan and still to copy, that an iPhone may have
+// made: a shared video can lose its make. exiftool reads their headers alone.
+const unaskedFiles = `
+	FROM file_registry f JOIN file_metadata m ON m.file_id = f.id
+	WHERE m.live_photo_id IS NULL AND f.placed = 0 AND f.last_seen_scan > ?
+	  AND (m.exif_make = 'Apple' OR f.file_extension = '.mov')`
+
 // readBatchSize is how many listed files one page loads. 256 keeps the
 // worker channel (2*workers) fed without holding a long-running statement open.
 const readBatchSize = 256
@@ -104,6 +112,7 @@ type fileRecord struct {
 	id        int64
 	cost      int64
 	size      int64 // as the scan recorded it
+	askID     bool  // read before: only its Live Photo id is asked for
 }
 
 // Extractor hashes discovered files and reads their EXIF in one pass
@@ -111,6 +120,9 @@ type Extractor struct {
 	// Progress, when set, hears each file handled, failed ones included.
 	// photo is file when it is a photo that was read, else "".
 	Progress func(handled, total int, file, photo string)
+	// LastScan is the number of the scan before this one: files found since are
+	// asked for a Live Photo id they were never asked for (unaskedFiles).
+	LastScan int64
 
 	ran  atomic.Bool // Run closes the pool, so it runs once
 	log  logger.Logger
@@ -200,7 +212,7 @@ func (e *Extractor) Run(ctx context.Context) (int, error) {
 	runStartedAt := db.FormatTime(time.Now())
 
 	var total int
-	if err := e.db.QueryRowContext(ctx, `SELECT COUNT(*) `+unreadFiles).Scan(&total); err != nil {
+	if err := e.db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) `+unreadFiles+`) + (SELECT COUNT(*) `+unaskedFiles+`)`, e.LastScan).Scan(&total); err != nil {
 		e.log.Warn("Failed to count files to read", "error", err)
 	}
 
@@ -301,7 +313,43 @@ func (e *Extractor) producer(ctx context.Context, cancel context.CancelFunc, toR
 		}
 		drained = append(drained, v.uuid)
 	}
+	unasked, err := e.unasked(ctx)
+	if err != nil {
+		fail(err)
+		return
+	}
+	for _, record := range unasked {
+		select {
+		case toRead <- record:
+		case <-ctx.Done():
+			producerErr <- ctx.Err()
+			return
+		}
+	}
 	producerErr <- nil
+}
+
+// unasked lists unaskedFiles, a drive at a time in walk order.
+func (e *Extractor) unasked(ctx context.Context) ([]fileRecord, error) {
+	var rows []struct {
+		ID     int64  `db:"id"`
+		Dir    string `db:"file_dir"`
+		Name   string `db:"file_name"`
+		Volume string `db:"volume_uuid"`
+	}
+	if err := e.db.SQL.SelectContext(ctx, &rows, `SELECT f.id, f.file_dir, f.file_name, f.volume_uuid `+unaskedFiles+`
+		ORDER BY f.volume_uuid, f.id`, e.LastScan); err != nil {
+		return nil, fmt.Errorf("list files to ask for a Live Photo id: %w", err)
+	}
+	if len(rows) > 0 {
+		e.log.Info("Asking files read before for their Live Photo id", "files", len(rows))
+	}
+	records := make([]fileRecord, len(rows))
+	for i, r := range rows {
+		dir := wspath.FromSourcePath(r.Dir)
+		records[i] = fileRecord{id: r.ID, absPath: filepath.Join(dir, r.Name), cost: readCost(e.classOf(r.Volume, dir), e.budget), askID: true}
+	}
+	return records, nil
 }
 
 // pendingVolume is one volume's unread work. all marks the closing sweep,
@@ -455,6 +503,9 @@ func (e *Extractor) readOne(ctx context.Context, file fileRecord) (stored, keepG
 		}
 	}()
 
+	if file.askID {
+		return false, e.askLivePhotoID(ctx, file)
+	}
 	read, err := e.readFile(ctx, file)
 	if err != nil {
 		// A cancelled pipeline aborts the budget wait rather than the
@@ -503,6 +554,27 @@ func (e *Extractor) readOne(ctx context.Context, file fileRecord) (stored, keepG
 		return false, false
 	}
 	return true, true
+}
+
+// askLivePhotoID stores the Live Photo id of a file read before. One exiftool
+// can't read stays unasked, for the next scan: it was read, so it is no failure.
+func (e *Extractor) askLivePhotoID(ctx context.Context, file fileRecord) (keepGoing bool) {
+	if err := e.reads.Acquire(ctx, file.cost); err != nil {
+		return false // cancelled
+	}
+	defer e.reads.Release(file.cost)
+	meta, err := e.pool.Extract(ctx, file.absPath)
+	if ctx.Err() != nil {
+		return false
+	}
+	if errors.Is(err, exiftool.ErrProcess) || errors.Is(err, exiftool.ErrUnreadable) || errors.Is(err, exiftool.ErrUnsafePath) {
+		e.log.Debug("Could not ask for the Live Photo id", "fileId", file.id, "path", file.absPath, "error", err)
+		return true
+	}
+	return e.db.Writer.Write(func(ctx context.Context, tx *sqlx.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE file_metadata SET live_photo_id = ? WHERE file_id = ?`, meta.ContentIdentifier, file.id)
+		return err
+	})
 }
 
 // ErrChangedSinceScan means a file's bytes are not the size the scan
@@ -601,8 +673,8 @@ func (e *Extractor) store(fileID int64, read sums, meta classifier.CommonMetadat
 				exif_gps_latitude, exif_gps_longitude,
 				exif_make, exif_model,
 				exif_date_time_original, exif_create_date, exif_creation_date, exif_media_create_date,
-				is_screenshot
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				is_screenshot, live_photo_id
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (file_id) DO UPDATE SET
 				file_hash = excluded.file_hash,
 				file_sha256 = excluded.file_sha256,
@@ -617,7 +689,8 @@ func (e *Extractor) store(fileID int64, read sums, meta classifier.CommonMetadat
 				exif_create_date = excluded.exif_create_date,
 				exif_creation_date = excluded.exif_creation_date,
 				exif_media_create_date = excluded.exif_media_create_date,
-				is_screenshot = excluded.is_screenshot`,
+				is_screenshot = excluded.is_screenshot,
+				live_photo_id = excluded.live_photo_id`,
 			read.md5,
 			read.sha256,
 			fileID,
@@ -633,6 +706,7 @@ func (e *Extractor) store(fileID int64, read sums, meta classifier.CommonMetadat
 			db.StrOrNil(meta.CreationDate),
 			db.StrOrNil(meta.MediaCreateDate),
 			isScreenshot,
+			meta.ContentIdentifier,
 		)
 		return err
 	}

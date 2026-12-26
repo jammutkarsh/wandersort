@@ -15,6 +15,7 @@ import (
 
 	"github.com/jmoiron/sqlx"
 
+	"github.com/jammutkarsh/wandersort/pkg/classifier"
 	"github.com/jammutkarsh/wandersort/pkg/db"
 	"github.com/jammutkarsh/wandersort/pkg/logger"
 	wspath "github.com/jammutkarsh/wandersort/pkg/path"
@@ -247,14 +248,21 @@ func confirm(ctx context.Context, tx *sqlx.Tx, roots []Node) error {
 	// the paths they were moved under
 	var entries []struct {
 		ID         int64  `db:"id"`
+		FileID     int64  `db:"file_id"`
 		NodeID     int64  `db:"node_id"`
 		TargetPath string `db:"target_path"`
 		SourcePath string `db:"source_path"`
+		SourceDir  string `db:"source_dir"` // its photo's, when that is another
 		VolumeUUID string `db:"volume_uuid"`
+		MediaType  string `db:"media_type"`
+		LeftOut    bool   `db:"left_out"`
 	}
 	if err := tx.SelectContext(ctx, &entries,
-		`SELECT vfe.id, vfe.node_id, vfe.target_path, vfe.source_path, fr.volume_uuid
-			FROM virtual_fs_entries vfe JOIN file_registry fr ON fr.id = vfe.file_id WHERE `+
+		`SELECT vfe.id, vfe.file_id, vfe.node_id, vfe.target_path, vfe.source_path, COALESCE(photo.file_dir, fr.file_dir) AS source_dir,
+			COALESCE(photo.volume_uuid, fr.volume_uuid) AS volume_uuid, fr.media_type,
+			`+db.LeftOut("vfe.file_id")+` AS left_out
+			FROM virtual_fs_entries vfe JOIN file_registry fr ON fr.id = vfe.file_id
+			LEFT JOIN `+withPhoto+` WHERE `+
 			db.PendingTransfer("vfe.file_id")+` ORDER BY vfe.id`); err != nil {
 		return err
 	}
@@ -285,25 +293,32 @@ func confirm(ctx context.Context, tx *sqlx.Tx, roots []Node) error {
 	dirs := map[int64]string{}
 
 	// Moved folders can land two files on one name: unmoved rows and placed
-	// files keep theirs, moved rows take the next _N, one per capture group.
+	// files keep theirs, moved rows take the next _N, one per capture group. An
+	// unmoved row takes it too when a file of its own capture moved (a Live Photo
+	// in two folders): once copied, the two are known by their one name. Not a
+	// sidecar the plan paired with nothing, nor one beside a copied file of its
+	// name, unless its own photo waits too: the copied one may be its photo, which
+	// keeps its name.
 	//
-	// groups are rebuilt from source dir + captureStem (no time
-	// window) and numbered in row order, not capture time. Stable, but a pair
-	// split across folders stays matched only when both move. Persist the
-	// pair key if that bites.
+	// moved rows are grouped by source dir + captureStem (no time window), so
+	// strangers of one name moved together share a suffix, and numbered in row
+	// order, not capture time. Stable. Persist the pair key if that bites.
 	placed, err := placedPaths(ctx, tx)
 	if err != nil {
 		return err
 	}
 	taken := make(map[string]bool, len(placed)+len(entries))
+	placedAt := make(map[string]bool, len(placed))
 	for _, p := range placed {
-		taken[nameKey(p)] = true
+		taken[nameKey(p)], placedAt[placeKey(p)] = true, true
 	}
 	type move struct {
-		id int64
+		id, fileID        int64
+		source, media     string
+		leftOut, heldBack bool // heldBack: a sidecar beside a copied file of its name
 		captureFile
 	}
-	groups := map[string][]move{}
+	groups, unmoved := map[string][]move{}, map[string][]move{}
 	var keys []string
 	for _, e := range entries {
 		// split and merged-away folders' entries were moved above
@@ -313,18 +328,60 @@ func confirm(ctx context.Context, tx *sqlx.Tx, roots []Node) error {
 		}
 		nodeID = edits.survivor(nodeID)
 		newDir := folderPath(folders, dirs, nodeID)
+		key := captureKey(e.SourceDir, path.Base(e.SourcePath))
+		if folders[nodeID].Level == LevelSendTo {
+			key += "|as is" // numbered by itself, as the plan does
+		}
+		mv := move{
+			id: e.ID, fileID: e.FileID, source: path.Base(e.SourcePath), media: e.MediaType, leftOut: e.LeftOut,
+			captureFile: captureFile{newDir + "/" + path.Base(e.TargetPath), e.VolumeUUID},
+		}
 		if newDir == path.Dir(e.TargetPath) {
 			taken[nameKey(e.TargetPath)] = true
+			mv.heldBack = e.MediaType == classifier.MediaTypeSidecar && placedAt[placeKey(e.TargetPath)]
+			if folders[nodeID].Level != LevelOrphan {
+				unmoved[key] = append(unmoved[key], mv)
+			}
 			continue
 		}
-		key := captureKey(path.Dir(e.SourcePath), path.Base(e.SourcePath))
 		if groups[key] == nil {
 			keys = append(keys, key)
 		}
-		groups[key] = append(groups[key], move{e.ID, captureFile{newDir + "/" + path.Base(e.TargetPath), e.VolumeUUID}})
+		groups[key] = append(groups[key], mv)
+	}
+	// only a name both moved and not can be one capture in two folders
+	var split []int64
+	for _, key := range keys {
+		if len(unmoved[key]) == 0 {
+			continue
+		}
+		for _, mv := range slices.Concat(groups[key], unmoved[key]) {
+			split = append(split, mv.fileID)
+		}
+	}
+	captures := map[int64]capture{}
+	if len(split) > 0 {
+		if captures, err = capturesOf(ctx, tx, split); err != nil {
+			return err
+		}
 	}
 	for _, key := range keys {
 		members := groups[key]
+		for _, mv := range unmoved[key] {
+			own, ok := captures[mv.fileID]
+			follows := ok && slices.ContainsFunc(groups[key], func(m move) bool { return captures[m.fileID] == own })
+			if follows && mv.heldBack {
+				// a photo left out isn't the photo of a sidecar that isn't
+				follows = slices.ContainsFunc(slices.Concat(groups[key], unmoved[key]), func(m move) bool {
+					return captures[m.fileID] == own && m.media != classifier.MediaTypeSidecar && m.media != classifier.MediaTypeVideo &&
+						sameStem(m.source, mv.source) && m.leftOut == mv.leftOut
+				})
+			}
+			if follows {
+				members = append(members, mv)
+				delete(taken, nameKey(mv.path)) // its own, to keep or give up
+			}
+		}
 		paths := make([]string, len(members))
 		assignSuffix(taken, paths, func(k int) captureFile { return members[k].captureFile })
 		for k, mv := range members {

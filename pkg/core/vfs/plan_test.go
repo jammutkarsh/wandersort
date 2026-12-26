@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jammutkarsh/wandersort/pkg/classifier"
+	"github.com/jammutkarsh/wandersort/pkg/config"
 
 	"github.com/jammutkarsh/wandersort/pkg/logger"
 	"golang.org/x/text/unicode/norm"
@@ -791,6 +792,66 @@ func TestBuildTargetsKeepsLiveVideoSuffixWithItsPhoto(t *testing.T) {
 	}
 }
 
+// A video that began before the shutter is numbered with its photo, not by its
+// own, earlier time.
+func TestBuildTargetsNumbersAVideoBegunEarlyWithItsPhoto(t *testing.T) {
+	mk := func(dir, name, hash, taken, media string) masterFile {
+		return masterFile{FileDir: dir, FileName: name, FileHash: hash, MediaType: media, DBDateTaken: &taken}
+	}
+	got := runPlan(t, []masterFile{
+		mk("/a", "IMG_0002.HEIC", "a", "2024:07:04 12:00:03", classifier.MediaTypeImage),
+		mk("/a", "IMG_0002.MOV", "a-mov", "2024:07:04 12:00:00", classifier.MediaTypeVideo),
+		mk("/b", "IMG_0002.HEIC", "b", "2024:07:04 12:00:01", classifier.MediaTypeImage),
+		mk("/b", "IMG_0002.MOV", "b-mov", "2024:07:04 12:00:01", classifier.MediaTypeVideo),
+	}, DefaultConfig())
+	for src, want := range map[string]string{
+		"/a/IMG_0002.HEIC": "IMG_0002_2.HEIC", "/a/IMG_0002.MOV": "IMG_0002_2.MOV",
+		"/b/IMG_0002.HEIC": "IMG_0002.HEIC", "/b/IMG_0002.MOV": "IMG_0002.MOV",
+	} {
+		if base := baseOf(got, src); base != want {
+			t.Errorf("%s is named %s, want %s", src, base, want)
+		}
+	}
+}
+
+// A Live Photo's files share a number by their id, not by their names.
+func TestBuildTargetsNumbersALivePhotoByItsID(t *testing.T) {
+	mk := func(dir, name, hash, taken, media, id string) masterFile {
+		return masterFile{FileDir: dir, FileName: name, absPath: dir + "/" + name, FileHash: hash, MediaType: media, DBDateTaken: &taken, DBLiveID: &id}
+	}
+	got := runPlan(t, []masterFile{
+		mk("/a", "IMG_1.HEIC", "a", "2024:07:04 12:00:00", classifier.MediaTypeImage, "A"),
+		mk("/b", "IMG_1.HEIC", "b", "2024:07:04 13:00:00", classifier.MediaTypeImage, "B"),
+		mk("/b", "clip.MOV", "b-mov", "2024:07:04 09:00:00", classifier.MediaTypeVideo, "B"),
+	}, DefaultConfig())
+	for src, want := range map[string]string{"/a/IMG_1.HEIC": "IMG_1.HEIC", "/b/IMG_1.HEIC": "IMG_1_2.HEIC", "/b/clip.MOV": "clip_2.MOV"} {
+		if base := baseOf(got, src); base != want {
+			t.Errorf("%s is named %s, want %s", src, base, want)
+		}
+	}
+}
+
+// A file copied as is has the first claim on a name in its folder, also where a
+// copied year folder was renamed to that name and takes new files too.
+func TestBuildTargetsNamesFoldersCopiedAsIsFirst(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Rules = nil
+	cfg.SendTo = []config.FolderRule{{Source: "/trip", SendTo: "trip"}}
+	cfg.placedTree = newPlacedTree([]folderRow{
+		{ID: 1, Name: "trip", Level: LevelYear, Bounds: Bounds{{Year: []int{2024}}}},
+		{ID: 2, Parent: 1, Name: "june", Level: LevelMonth, Bounds: Bounds{{Year: []int{2024}, Month: []int{6}}}},
+	})
+	got := runPlan(t, []masterFile{
+		{FileDir: "/a", FileName: "IMG_1.HEIC", FileHash: "a", MediaType: classifier.MediaTypeImage, DBDateTaken: new("2024:06:03 09:00:00")},
+		{FileDir: "/trip/june", FileName: "IMG_1.HEIC", FileHash: "b", MediaType: classifier.MediaTypeImage, DBDateTaken: new("2024:06:03 10:00:00")},
+	}, cfg)
+	for _, m := range got {
+		if want := map[string]string{"/a": "trip/june/IMG_1_2.HEIC", "/trip/june": "trip/june/IMG_1.HEIC"}[m.FileDir]; m.targetPath != want {
+			t.Errorf("the file of %s goes to %s, want %s", m.FileDir, m.targetPath, want)
+		}
+	}
+}
+
 func TestBuildTargetsAvoidsPlacedNames(t *testing.T) {
 	cfg := DefaultConfig()
 	first := runPlan(t, collisionFixture()[:1], cfg)[0].targetPath
@@ -858,7 +919,7 @@ func TestPairLiveVideosNeedsAgreeingTimes(t *testing.T) {
 	for i := range ms {
 		ms[i].absPath = ms[i].FileDir + "/" + ms[i].FileName
 	}
-	pairLiveVideos(ms)
+	pairLiveVideos(ms, captureKey)
 	if ms[1].pairKey != "" {
 		t.Errorf("weeks-apart video paired: %q", ms[1].pairKey)
 	}
@@ -885,7 +946,7 @@ func TestPairLiveVideosOwnPhotoOnly(t *testing.T) {
 		ms[i].absPath = "/a/" + ms[i].FileName + string(rune('0'+i))
 		ms[i].orderHash = string(rune('a' + i))
 	}
-	pairLiveVideos(ms)
+	pairLiveVideos(ms, captureKey)
 	if ms[1].pairKey != ms[0].absPath || ms[3].pairKey != ms[2].absPath {
 		t.Errorf("videos paired %q and %q, want their own photos %q and %q",
 			ms[1].pairKey, ms[3].pairKey, ms[0].absPath, ms[2].absPath)

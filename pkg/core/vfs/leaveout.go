@@ -325,7 +325,8 @@ func writeLeftOut(ctx context.Context, tx *sqlx.Tx, left leftOut) error {
 // leftOut is the unplaced files left_out keeps out, whatever folder they are in.
 type leftOut struct {
 	files []int64 // all of them: every file of a listed content but asIs, and companions
-	// companions is the Live Photo videos and sidecars out only for their photo
+	// companions is the Live Photo videos and sidecars out only for their photo,
+	// every copy of them
 	companions []int64
 	// passedOver is the companions that stay in because a file of the same
 	// content stands on its own elsewhere: the plan takes that one
@@ -349,11 +350,14 @@ type shotPhoto struct {
 
 // workOutLeftOut is what left_out, less the contents being put back, keeps out:
 // the photos of one shot all or none, but one the library holds already. A
-// companion stays while another photo of its capture does or is in the library,
-// or while a file of the same content stands on its own outside the ignored
-// folders: a content is out everywhere or nowhere. A sidecar also stays where
-// the plan shows it to be a copied photo's (withCopied). A folder copied as is
-// is copied whole: every file in it stays.
+// video goes with its own photo, unless another photo of the capture stays that
+// has no video, or one is in the library. A sidecar stays while any other photo
+// of its capture does or is in the library, and where the plan shows it to be a
+// copied photo's (withCopied). Both stay while a file of the same content stands
+// on its own outside the ignored folders: a content is out everywhere or
+// nowhere. One found alone doesn't stand on its own when the plan would have it
+// go with the photo left out (leftAlone). A folder copied as is is copied whole:
+// every file in it stays.
 func workOutLeftOut(ctx context.Context, q sqlx.QueryerContext, rules []config.FolderRule, puttingBack []string) (left leftOut, err error) {
 	var list []listedContent
 	if err := sqlx.SelectContext(ctx, q, &list, `SELECT file_hash, COALESCE(shot, '') AS shot FROM left_out ORDER BY rowid`); err != nil {
@@ -385,10 +389,11 @@ func workOutLeftOut(ctx context.Context, q sqlx.QueryerContext, rules []config.F
 		WHERE fr.placed = 0 ORDER BY fr.file_dir, fr.file_name, fr.volume_uuid`); err != nil {
 		return left, fmt.Errorf("read the files not copied yet: %w", err)
 	}
-	groupCaptures(ctx, files)
+	photoOf := groupCaptures(ctx, files, captureKey)
+	if ctx.Err() != nil {
+		return left, ctx.Err()
+	}
 
-	// two cards mounted in turn at one path hold different captures
-	type capture struct{ key, volume string }
 	captureOf := func(m *masterFile) capture { return capture{m.pairKey, m.VolumeUUID} }
 	copied, err := loadCopiedPhotos(ctx, q)
 	if err != nil {
@@ -439,6 +444,26 @@ func workOutLeftOut(ctx context.Context, q sqlx.QueryerContext, rules []config.F
 			}
 		}
 	}
+	// a video goes with its own photo, unless another of the capture stays that
+	// has none; one the library holds, or will from a folder copied as is, stays
+	hasVideo := map[int]bool{}
+	for _, photo := range photoOf {
+		hasVideo[photo] = true
+	}
+	otherLive := otherLiveIn(files)
+	photosOf := map[capture][]int{}
+	for i := range files {
+		if m := &files[i]; m.pairKey != "" && isPhoto(m) && (!isListed(m) || asIsContents[m.contentID()] || copied.contents[m.contentID()]) {
+			photosOf[captureOf(m)] = append(photosOf[captureOf(m)], i)
+		}
+	}
+	keepsVideo := func(i int) bool {
+		v := &files[i]
+		return copied.hold(v) || slices.ContainsFunc(photosOf[captureOf(v)], func(photo int) bool {
+			own, ok := photoOf[i]
+			return ok && photo == own || !hasVideo[photo] && !otherLive(&files[photo], v)
+		})
+	}
 	// one the library holds, or will from a folder copied as is, stays, on the
 	// list or not
 	for c, photos := range photoOut {
@@ -450,20 +475,40 @@ func workOutLeftOut(ctx context.Context, q sqlx.QueryerContext, rules []config.F
 	if err != nil {
 		return left, err
 	}
-	follows := func(m *masterFile) bool {
+	follows := func(i int) bool {
+		m := &files[i]
 		c := captureOf(m)
-		if isPhoto(m) || len(photoOut[c]) == 0 || photoStays[c] {
+		if isPhoto(m) || len(photoOut[c]) == 0 {
+			return false
+		}
+		if m.MediaType == classifier.MediaTypeVideo {
+			return !keepsVideo(i)
+		}
+		return !photoStays[c] && !planned.withCopied(m, photoOut[c], copied)
+	}
+	ignored := config.Settings{FolderRules: rules}.IgnoredFolders()
+	goesWith := map[string][]*masterFile{} // the photos left out, by the content of what follows them
+	for i := range files {
+		if m := &files[i]; follows(i) {
+			goesWith[m.contentID()] = append(goesWith[m.contentID()], photoOut[captureOf(m)]...)
+		}
+	}
+	joined := joinedByPlan(files, goesWith, ignored)
+	// leftAlone is a copy with no photo beside it, of a content the plan would
+	// have go with a photo left out, unless it is a copied photo's
+	leftAlone := func(m *masterFile) bool {
+		id := m.contentID()
+		if !joined[id] || under(m.FileDir, ignored) || copiedAsIs(m.FileDir) || photoStays[captureOf(m)] {
 			return false
 		}
 		if m.MediaType == classifier.MediaTypeVideo {
 			return !copied.hold(m)
 		}
-		return !planned.withCopied(m, photoOut[c], copied)
+		return !planned.withCopied(m, goesWith[id], copied)
 	}
-	ignored := config.Settings{FolderRules: rules}.IgnoredFolders()
 	stays := map[string]bool{} // contents of a file that stands on its own
 	for i := range files {
-		if m := &files[i]; !isListed(m) && !follows(m) && !under(m.FileDir, ignored) {
+		if m := &files[i]; !isListed(m) && !follows(i) && !leftAlone(m) && !under(m.FileDir, ignored) {
 			stays[m.contentID()] = true
 		}
 	}
@@ -471,13 +516,45 @@ func workOutLeftOut(ctx context.Context, q sqlx.QueryerContext, rules []config.F
 		switch m := &files[i]; {
 		case isListed(m):
 			left.files = append(left.files, m.FileID)
-		case follows(m) && stays[m.contentID()]:
+		case follows(i) && stays[m.contentID()]:
 			left.passedOver = append(left.passedOver, m.FileID)
-		case follows(m):
+		case follows(i) || leftAlone(m) && !stays[m.contentID()]:
 			left.files, left.companions = append(left.files, m.FileID), append(left.companions, m.FileID)
 		}
 	}
 	return left, nil
+}
+
+// joinedByPlan is the contents of goesWith that the plan would have go with one
+// of their photos, whichever copies of the two it takes: goWithCopies' rule.
+func joinedByPlan(files []masterFile, goesWith map[string][]*masterFile, ignored []string) map[string]bool {
+	either := map[string]bool{}
+	for id, photos := range goesWith {
+		either[id] = true
+		for _, p := range photos {
+			either[p.contentID()] = true
+		}
+	}
+	var copies []masterFile
+	for i := range files {
+		if m := &files[i]; either[m.contentID()] && !under(m.FileDir, ignored) {
+			copies = append(copies, *m)
+		}
+	}
+	masters, _ := electMasters(copies)
+	taken := make(map[string]*masterFile, len(masters))
+	for i := range masters {
+		taken[masters[i].contentID()] = &masters[i]
+	}
+	joined := map[string]bool{}
+	for id, photos := range goesWith {
+		m := taken[id]
+		joined[id] = m != nil && slices.ContainsFunc(photos, func(photo *masterFile) bool {
+			p := taken[photo.contentID()]
+			return p != nil && namedTogether(p, m)
+		})
+	}
+	return joined
 }
 
 func isPhoto(m *masterFile) bool {
@@ -555,8 +632,9 @@ func sameShot(a, b *masterFile) bool {
 }
 
 // groupCaptures gives each file the pairKey the plan would: a photo, its Live
-// Photo video and its sidecars share one.
-func groupCaptures(ctx context.Context, files []masterFile) {
+// Photo video and its sidecars share one. key and photoOf are pairLiveVideos'.
+// A cancelled ctx cuts it short: check ctx.Err() before using the answer.
+func groupCaptures(ctx context.Context, files []masterFile, key func(dir, name string) string) (photoOf map[int]int) {
 	deriveAll(ctx, files, Config{})
 	for i := range files {
 		m := &files[i]
@@ -565,7 +643,7 @@ func groupCaptures(ctx context.Context, files []masterFile) {
 		m.orderHash = m.contentID()
 	}
 	captureDirs(files, nil, Config{})
-	pairLiveVideos(files)
+	return pairLiveVideos(files, key)
 }
 
 // copiedPhotos is the photos in the library, to tell which of them a file not
@@ -573,6 +651,7 @@ func groupCaptures(ctx context.Context, files []masterFile) {
 // keeps its name, but for a _N, and its metadata.
 type copiedPhotos struct {
 	contents map[string]bool
+	liveIDs  map[string]bool
 	byStem   map[string][]*masterFile
 	places   map[string]bool // placeKey of each
 }
@@ -584,11 +663,14 @@ func loadCopiedPhotos(ctx context.Context, q sqlx.QueryerContext) (copiedPhotos,
 		return copiedPhotos{}, fmt.Errorf("read the photos in the library: %w", err)
 	}
 	deriveAll(ctx, files, Config{})
-	c := copiedPhotos{contents: map[string]bool{}, byStem: map[string][]*masterFile{}, places: map[string]bool{}}
+	c := copiedPhotos{contents: map[string]bool{}, liveIDs: map[string]bool{}, byStem: map[string][]*masterFile{}, places: map[string]bool{}}
 	for i := range files {
 		m := &files[i]
 		m.device = caseName(m.device)
 		c.contents[m.contentID()] = true
+		if id := m.liveID(); id != "" {
+			c.liveIDs[id] = true
+		}
 		c.places[placeKey(m.FileDir+"/"+m.FileName)] = true
 		// any _N may be the copy's or the camera's: take the name with and without
 		stem := copiedStem(m.FileName)
@@ -611,9 +693,14 @@ func copiedStem(name string) string {
 
 // hold reports whether the library holds m itself or a photo of m's capture, by
 // what captureDirs asks of one: name, and time and device where both are known.
+// For a video the Live Photo id decides, where both have one.
 // Taking one too many only copies a companion that could have stayed behind.
 func (c copiedPhotos) hold(m *masterFile) bool {
-	return c.contents[m.contentID()] || slices.ContainsFunc(c.byStem[copiedStem(m.FileName)], func(p *masterFile) bool {
+	video := m.MediaType == classifier.MediaTypeVideo
+	return c.contents[m.contentID()] || video && c.liveIDs[m.liveID()] || slices.ContainsFunc(c.byStem[copiedStem(m.FileName)], func(p *masterFile) bool {
+		if video && m.liveID() != "" && p.liveID() != "" && m.liveID() != p.liveID() {
+			return false
+		}
 		if m.device != "" && p.device != "" && m.device != p.device {
 			return false
 		}
@@ -675,7 +762,7 @@ func (p plannedSidecars) withCopied(m *masterFile, out []*masterFile, copied cop
 	if target != "" {
 		// with a photo of out in the plan, it was paired with that one
 		return copied.places[placeKey(target)] &&
-			!slices.ContainsFunc(out, func(o *masterFile) bool { return p.photos[o.FileID] })
+			!slices.ContainsFunc(out, func(o *masterFile) bool { return p.contents[o.contentID()] })
 	}
 	// a photo of out planned from another folder was never there to pair with
 	return len(copied.byStem[copiedStem(m.FileName)]) > 0 &&

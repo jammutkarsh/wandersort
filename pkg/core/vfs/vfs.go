@@ -342,7 +342,7 @@ const masterColumns = `
 		fm.exif_image_width, fm.exif_image_height, fm.exif_orientation,
 		fm.exif_gps_latitude, fm.exif_gps_longitude,
 		fm.exif_make, fm.exif_model, fm.exif_date_time_original, fm.exif_create_date,
-		fm.exif_creation_date, fm.exif_media_create_date, fm.is_screenshot
+		fm.exif_creation_date, fm.exif_media_create_date, fm.is_screenshot, fm.live_photo_id
 	FROM file_registry fr
 	JOIN file_metadata fm ON fm.file_id = fr.id`
 
@@ -390,6 +390,7 @@ func (v *VFS) loadMasters(ctx context.Context) ([]masterFile, error) {
 		ORDER BY fr.file_dir, fr.file_name, fr.volume_uuid`, args...); err != nil {
 		return nil, fmt.Errorf("query master files: %w", err)
 	}
+	all := slices.Clone(rows) // the photos left out too: a folder copied as is may have one
 	rows = slices.DeleteFunc(rows, func(m masterFile) bool { return skip[m.FileID] })
 	for i := range rows {
 		rows[i].absPath = filepath.Join(rows[i].FileDir, rows[i].FileName)
@@ -399,7 +400,94 @@ func (v *VFS) loadMasters(ctx context.Context) ([]masterFile, error) {
 	if groups > 0 {
 		v.log.Info("Kept the best copy of "+human.Plural(groups, "file found more than once", "files found more than once"), logger.UserKey, true)
 	}
+	if len(masters) < len(all) {
+		goWithCopies(ctx, all, masters)
+	}
 	return masters, nil
+}
+
+// goWithCopies points each video and sidecar of masters at the photo it goes
+// with, when the plan takes that photo from another folder than the one the two
+// are together in: files, every file the plan could take, says which are. One
+// that would take a name there, but for a video with the photo's id, or that the
+// two names wouldn't show to belong together once copied, stays as it is; so does
+// a sidecar beside another photo of its capture, or in a folder copied as is.
+func goWithCopies(ctx context.Context, files, masters []masterFile) {
+	photoOf := groupCaptures(ctx, files, captureKey)
+	photosOf := map[capture][]int{}
+	for i := range files {
+		if m := &files[i]; m.pairKey != "" && isPhoto(m) {
+			c := capture{m.pairKey, m.VolumeUUID}
+			photosOf[c] = append(photosOf[c], i)
+		}
+	}
+	type place struct{ dir, volume, name string }
+	planned := make(map[string]*masterFile, len(masters)) // by content
+	names := make(map[place]bool, len(masters))
+	for i := range masters {
+		m := &masters[i]
+		planned[m.contentID()] = m
+		names[place{m.FileDir, m.VolumeUUID, nameKey(m.FileName)}] = true
+	}
+	// photo is the planned copy of the photo files[i] goes with
+	photo := func(i int) *masterFile {
+		m := &files[i]
+		photos := slices.Clone(photosOf[capture{m.pairKey, m.VolumeUUID}])
+		own := func(j int) bool { return sameStem(files[j].FileName, m.FileName) }
+		if of, ok := photoOf[i]; ok {
+			own = func(j int) bool { return j == of }
+		}
+		slices.SortStableFunc(photos, func(a, b int) int {
+			switch {
+			case own(a) && !own(b):
+				return -1
+			case own(b) && !own(a):
+				return 1
+			}
+			return 0
+		})
+		for _, j := range photos {
+			if p := planned[files[j].contentID()]; p != nil {
+				return p
+			}
+		}
+		return nil
+	}
+	beside := func(a, b *masterFile) bool { return a.FileDir == b.FileDir && a.VolumeUUID == b.VolumeUUID }
+	settled := map[int64]bool{}
+	for _, here := range []bool{true, false} { // a photo of its own folder first
+		for i := range files {
+			if files[i].pairKey == "" || isPhoto(&files[i]) {
+				continue
+			}
+			m := planned[files[i].contentID()]
+			if m == nil || settled[m.FileID] {
+				continue
+			}
+			sidecar := m.MediaType == classifier.MediaTypeSidecar
+			if here && sidecar {
+				settled[m.FileID] = len(m.sendTo) > 0 || slices.ContainsFunc(photosOf[capture{files[i].pairKey, files[i].VolumeUUID}], func(j int) bool {
+					p := planned[files[j].contentID()]
+					return p != nil && beside(p, m)
+				})
+				continue
+			}
+			p := photo(i)
+			if p == nil {
+				continue
+			}
+			if here {
+				settled[m.FileID] = beside(p, m)
+				continue
+			}
+			at := place{p.FileDir, p.VolumeUUID, nameKey(m.FileName)}
+			if names[at] && !sameLive(p, m) || !namedTogether(p, m) {
+				continue
+			}
+			names[at], settled[m.FileID] = true, true
+			m.with, m.photoDir, m.photoVolume = p.FileID, p.FileDir, p.VolumeUUID
+		}
+	}
 }
 
 // forgetIgnored forgets the unplaced files recorded under the folders the
@@ -566,9 +654,9 @@ const insertChunk = 50
 func insertStatement(chunk []masterFile, kept map[int64]bool) (stmt string, args []any, n int) {
 	var b strings.Builder
 	b.WriteString(`INSERT INTO virtual_fs_entries
-		(file_id, source_path, node_id, target_path, cluster_id, location_node_id)
+		(file_id, source_path, node_id, target_path, cluster_id, location_node_id, with_photo)
 		VALUES `)
-	args = make([]any, 0, len(chunk)*6)
+	args = make([]any, 0, len(chunk)*7)
 	for i := range chunk {
 		m := &chunk[i]
 		if kept[m.FileID] {
@@ -577,9 +665,9 @@ func insertStatement(chunk []masterFile, kept map[int64]bool) (stmt string, args
 		if n > 0 {
 			b.WriteString(",")
 		}
-		b.WriteString("(?,?,?,?,?,?)")
+		b.WriteString("(?,?,?,?,?,?,?)")
 		args = append(args, m.FileID, wspath.ToSourcePath(m.absPath), m.nodeID, wspath.ToLibrary(m.targetPath),
-			nullable(m.clusterID), nullableID(m.locationNodeID))
+			nullable(m.clusterID), nullableID(m.locationNodeID), nullableID(m.with))
 		n++
 	}
 	return b.String(), args, n
