@@ -56,8 +56,10 @@ func TestAStayOverAMonthEndIsOneFolder(t *testing.T) {
 	const dec, jan = "2023/12_December/Goa", "2024/01_January/Goa"
 	stay := func(third, fourth string) []shot {
 		return []shot{
-			{"2023-12-30 10:00", "Goa", false, dec}, {"2023-12-31 10:00", "Goa", false, dec},
-			{"2024-01-01 22:00", "Goa", false, third}, {"2024-01-02 23:00", "Goa", false, fourth},
+			{"2023-12-30 10:00", "Goa", false, dec},
+			{"2023-12-31 10:00", "Goa", false, dec},
+			{"2024-01-01 22:00", "Goa", false, third},
+			{"2024-01-02 23:00", "Goa", false, fourth},
 		}
 	}
 	planShots(t, "a stay", placeOnly(), stay(dec, dec))
