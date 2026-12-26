@@ -71,3 +71,39 @@ edits made against it are gone.
 
 **Accepted because:** a re-plan means the user changed settings or added
 files, and the plan is meant to be reviewed again afterwards.
+
+## A missing photo can read as deleted when its drive can't be told apart
+
+`copy` skips a photo whose original is missing, and a scan forgets the last
+photos of an emptied folder, once `volume.Proven` says the drive that held them
+is there. That is wrong when:
+
+- two drives have one id (a cloned drive, two FAT cards with the same serial)
+  and the other one is mounted at the same path: photos missing from it read as
+  deleted;
+- on Linux, a folder bind-mounted from the same filesystem is unmounted: the
+  empty folder under it has the same id, and nothing says a mount was there;
+- on macOS 13, iCloud offloads a photo: it leaves a placeholder of another name.
+
+**Accepted because:** no original is touched, `copy` says how many files it
+skipped and leaves them planned, and a scan with the photos there plans them
+again. Telling these apart needs more recorded with each file than its volume.
+
+## A file recorded without a volume id can go too early, or stay too long
+
+A network share has no volume id, so nothing in its files' records says which
+share they were on. A scan keeps them while the share is offline, except:
+
+- when the scanned folder's own id can't be read during that scan;
+- when the offline share was mounted inside another share;
+- when its mount folder holds a file of the same name, seen on the drive: that
+  folder's files are then taken for the drive's own.
+
+The other way round, a file recorded before its drive's id could be read stays
+planned if its whole folder was deleted, and every `copy` fails it. What takes
+it off the list: start over (`ctrl+r`), or make an empty folder at that path,
+ignore it and scan. A folder that isn't there can't be ignored.
+
+**Accepted because:** no original is touched, and a scan with the share online
+plans its files again. The rest needs an id for shares, and a new kind of id
+would make files already recorded look new.

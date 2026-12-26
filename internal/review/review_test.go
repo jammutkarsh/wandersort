@@ -1248,20 +1248,23 @@ func TestReview(t *testing.T) {
 			ctx := context.Background()
 			usePreviewRoot(t)
 			d := dbtest.New(t)
-			// a source that isn't there fails copyFiles partway through the batch
+			// a folder in a file's place fails copyFiles partway through the batch
 			present := filepath.Join(t.TempDir(), "a.jpg")
 			if err := os.WriteFile(present, []byte("hello"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			missing := filepath.Join(t.TempDir(), "gone.jpg")
+			broken := filepath.Join(t.TempDir(), "b.jpg")
+			if err := os.Mkdir(broken, 0o755); err != nil {
+				t.Fatal(err)
+			}
 			insertVFSEntry(t, d, 1, present, "2024/June/a.jpg")
-			insertVFSEntry(t, d, 2, missing, "2024/June/gone.jpg")
+			insertVFSEntry(t, d, 2, broken, "2024/June/b.jpg")
 
 			pm := peekCmd(ctx, dbPeek(d), &vfs.Node{ID: nodeAt(t, d, "2024/June")})().(previewDoneMsg)
 			if pm.err == nil {
-				t.Fatal("expected an error copying a missing source file")
+				t.Fatal("expected an error copying a source that can't be read")
 			}
-			if _, err := os.Stat(preview.DirFor("", []string{present, missing})); !os.IsNotExist(err) {
+			if _, err := os.Stat(preview.DirFor("", []string{present, broken})); !os.IsNotExist(err) {
 				t.Error("a failed copy left a directory under the hash name, which a later peek would reuse")
 			}
 			entries, err := os.ReadDir(preview.Root(""))

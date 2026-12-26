@@ -144,7 +144,7 @@ func (a *app) newCopyScreen(session context.Context) (screen tui.Tab, stop conte
 				err = context.Canceled // quitting: the screen is going too
 			}
 			return tui.CopyResult{
-				Copied: done.Done, Failed: done.Failed, Bytes: done.Bytes, NotRead: len(done.NotRead),
+				Copied: done.Done, Failed: done.Failed, Gone: done.Gone, Bytes: done.Bytes, NotRead: len(done.NotRead),
 				Report: done.Page, Problems: copyProblems(done.Failures),
 			}, err
 		},
