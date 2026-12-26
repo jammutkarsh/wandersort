@@ -58,10 +58,12 @@ func TestCaptureTimeOfAVideoDatedInUTC(t *testing.T) {
 	}
 }
 
-// A video dated in UTC, by when it was written, has the time zone of the files
-// shot nearest to it that show one, on a computer of another zone too.
+// A video dated in UTC, by when it was written, has the time zone the files shot
+// near it show, on a computer of another zone too. When they show two it keeps its
+// date: which of them is right nothing says.
 func TestAVideoInUTCHasTheZoneOfWhatWasShotNearIt(t *testing.T) {
-	// a file written at, on a computer at +05:30; a photo's local time is zone from it
+	// a file written at, on a computer at +05:30; a photo's local time is zone from
+	// it, or, on a card that keeps local times, from what the computer makes of them
 	type file struct {
 		name, at string // UTC, on a day of June 2024
 		zone     time.Duration
@@ -80,7 +82,11 @@ func TestAVideoInUTCHasTheZoneOfWhatWasShotNearIt(t *testing.T) {
 		"a photo shot at -8":                {"10 04:00", 0, []file{{"a.JPG", "10 08:00", -8 * time.Hour, "", seattle}}, "09"},
 		"a video that states +4":            {"10 19:00", 0, []file{{"a.MOV", "10 12:00", 0, "+04:00", 0}}, "10"},
 		"another day's photo":               {"10 22:00", 0, []file{{"a.JPG", "10 09:00", 0, "", london}, {"b.JPG", "11 11:00", 0, "", london}}, "11"},
-		"the nearest of two":                {"10 22:00", 0, []file{{"a.JPG", "10 12:00", 5*time.Hour + 30*time.Minute, "", delhi}, {"b.JPG", "11 01:00", 0, "", london}}, "10"},
+		"a camera's clock left at home":     {"10 23:30", 0, []file{{"a.MOV", "10 23:20", 0, "+00:00", 0}, {"b.JPG", "10 23:28", time.Hour, "", london}}, "10"},
+		"a card that keeps local times":     {"10 23:30", 0, []file{{"a.MOV", "10 20:00", 0, "+00:00", 0}, {"b.JPG", "10 22:28", time.Hour, "", london}}, "10"},
+		"somebody at home":                  {"10 23:30", 0, []file{{"a.MOV", "10 23:00", 0, "+00:00", 0}, {"b.MOV", "10 23:29", 0, "+05:30", 0}}, "10"},
+		"the flight there":                  {"10 23:30", 0, []file{{"a.MOV", "10 14:00", 0, "+05:30", 0}, {"b.MOV", "10 23:00", 0, "+00:00", 0}}, "10"},
+		"the flight home":                   {"10 23:30", 0, []file{{"a.MOV", "10 20:30", 0, "+00:00", 0}, {"b.MOV", "11 02:00", 0, "+05:30", 0}}, "10"},
 		"a camera's clock in another zone":  {"10 04:00", 0, []file{{"a.JPG", "10 04:10", -8 * time.Hour, "", delhi}}, "10"},
 		"a photo that doesn't say where":    {"10 22:00", 0, []file{{"a.JPG", "10 20:00", 0, "", 0}}, "11"},
 		"a photo written later":             {"10 22:00", 0, []file{{"a.JPG", "10 20:00", -7 * time.Minute, "", london}}, "11"},

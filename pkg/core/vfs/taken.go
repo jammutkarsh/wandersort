@@ -27,7 +27,8 @@ type Dates struct {
 	ModifiedNs int64  `db:"-"` // the same as Unix nanoseconds; 0 from a release that didn't record them
 
 	// zone is the offset from UTC where it was shot, by files shot near it in
-	// time, for a video that needs it: readZones sets it. nil: none tells.
+	// time, for a video that needs it: readZones sets it. nil: none tells; 0 also
+	// when they disagree.
 	zone *time.Duration
 }
 
@@ -139,10 +140,11 @@ type zoneAt struct {
 }
 
 // readZones sets the zone of the videos among dates that are in UTC and don't
-// say of which zone: that of the file nearest in time, of all the library knows,
-// that shows one. A video from an iPhone states it. A photo shows it by its local
-// time against when it was written, if its place is in that zone: a camera's
-// clock may be set to another.
+// say of which zone: the one shown by the files shot within zoneWithin of it, of
+// all the library knows, but for any its own GPS is far from. When they show two
+// its date stays. A video from an iPhone states its zone. A photo shows it by its
+// local time against when it was written, if a clock there can have it: a camera's
+// may be set to another place's.
 func readZones(ctx context.Context, q sqlx.QueryerContext, dates []Dates) error {
 	videos := map[int]time.Time{} // when each was shot, UTC
 	var first, last time.Time
@@ -197,14 +199,17 @@ func readZones(ctx context.Context, q sqlx.QueryerContext, dates []Dates) error 
 	}
 	slices.SortFunc(known, func(a, b zoneAt) int { return a.at.Compare(b.at) })
 	for i, shot := range videos {
-		nearest := zoneWithin + 1
 		from, _ := slices.BinarySearchFunc(known, shot.Add(-zoneWithin), func(k zoneAt, t time.Time) int { return k.at.Compare(t) })
 		for _, k := range known[from:] {
-			if k.at.Sub(shot) >= nearest {
+			if k.at.Sub(shot) > zoneWithin {
 				break
 			}
-			if off := k.at.Sub(shot).Abs(); off < nearest && zoneFits(k.zone, dates[i].Longitude) {
-				nearest, dates[i].zone = off, new(k.zone)
+			switch zone := dates[i].zone; {
+			case !zoneFits(k.zone, dates[i].Longitude):
+			case zone == nil:
+				dates[i].zone = new(k.zone)
+			case *zone != k.zone: // nothing says which: its date stays
+				*zone = 0
 			}
 		}
 	}
