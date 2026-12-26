@@ -44,15 +44,30 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 	// see only the rest, and step 7 puts it in the rule's folders.
 	masters := all[:setAsideSent(all, cfg.SendTo)]
 
-	// 1. Cluster by capture time (one cluster ≈ one event). Sorts masters.
+	// 1. Title-case location and device names. Filenames are left alone.
+	for _, files := range [][]masterFile{masters, cfg.placed} {
+		forEachMaster(ctx, files, cfg.Workers, func(_ int, m *masterFile) {
+			m.location = caseName(m.location)
+			m.city = caseName(m.city)
+			m.device = caseName(m.device)
+		})
+	}
+
+	// 1b. A photo with no place goes with its neighbours in time.
+	sortByCaptureTime(masters)
+	line := timeline(masters, cfg.placed)
+	if hasLocationRule {
+		guessPlaces(line)
+	}
+
+	// 2. Cluster by capture time (one cluster ≈ one event).
 	// Writes folderDate for short clusters, and clusterID + eventSegment for
-	// clusters with nothing located. A GPS-less file never borrows a located
-	// sibling's city: step 5 gives it an Unknown folder instead.
+	// clusters with nothing located. A file still without a place gets an
+	// Unknown folder from step 5.
 	gap := cfg.ClusterGap
 	if gap <= 0 {
 		gap = defaultClusterGap
 	}
-	sortByCaptureTime(masters)
 	placed := make([]time.Time, len(cfg.placed))
 	for i := range cfg.placed {
 		placed[i] = cfg.placed[i].takenAt
@@ -115,15 +130,6 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 		}
 	}
 
-	// 2. Title-case location and device names. Filenames are left alone.
-	for _, files := range [][]masterFile{masters, cfg.placed} {
-		forEachMaster(ctx, files, cfg.Workers, func(_ int, m *masterFile) {
-			m.location = caseName(m.location)
-			m.city = caseName(m.city)
-			m.device = caseName(m.device)
-		})
-	}
-
 	// 3. skip = collapsible levels naming at most one folder library-wide.
 	// Library-wide, not per branch, so the tree has one depth everywhere.
 	var skip map[string]bool
@@ -154,7 +160,7 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 	dateIdx, locIdx := slices.Index(cfg.Rules, RuleDate), slices.Index(cfg.Rules, RuleLocation)
 	daysMerge := dateIdx >= 0 && (locIdx < 0 || dateIdx <= locIdx)
 	if cfg.MergeSameLocationDays && hasLocationRule && !daysMerge {
-		keepStaysWhole(timeline(masters, cfg.placed))
+		keepStaysWhole(line)
 	}
 
 	// 4. SavedPlacesDateOnly drops the city folder for everyday shots, unless

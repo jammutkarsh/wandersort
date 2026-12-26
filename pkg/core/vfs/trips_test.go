@@ -69,3 +69,37 @@ func TestAStayOverAMonthEndIsOneFolder(t *testing.T) {
 	}
 	planShots(t, "40 days", placeOnly(), weeks)
 }
+
+// A photo with no place goes with its neighbours in time: with both when they are
+// at one place, with the only one near, with none when they differ or are far.
+func TestAPhotoWithoutAPlaceGoesWithItsNeighbours(t *testing.T) {
+	const goa, pune, unknown = "2024/06_June/Goa", "2024/06_June/Pune", "2024/06_June/Unknown"
+	planShots(t, "a day", placeOnly(), []shot{
+		{"2024-06-03 08:30", "", false, goa}, // only one after it
+		{"2024-06-03 09:00", "Goa", false, goa},
+		{"2024-06-03 09:50", "", false, goa},
+		{"2024-06-03 10:40", "Goa", false, goa},
+		{"2024-06-03 11:10", "", false, unknown}, // between two places
+		{"2024-06-03 11:40", "Pune", false, pune},
+		{"2024-06-03 12:30", "", false, pune},
+		{"2024-06-03 13:20", "", false, unknown}, // near a guess only
+		{"2024-07-10 09:00", "Indore", true, "2024/07_July"},
+		{"2024-07-10 09:30", "", false, "2024/07_July"}, // home, as if it said so
+	})
+	for name, file := range map[string]masterFile{
+		"a screenshot":        {FileName: "x.png", MediaType: "IMAGE", DBDateTaken: new("2024:06:03 09:10:00"), IsScreenshot: true},
+		"dated by its file":   {FileName: "x.jpg", MediaType: "IMAGE", ModifiedAt: "2024-06-03T09:10:00.000000000"},
+		"where no town is":    {FileName: "x.jpg", MediaType: "IMAGE", DBDateTaken: new("2024:06:03 09:10:00"), DBLat: new(1.5), DBLon: new(1.5)},
+		"a sidecar by itself": {FileName: "x.aae", MediaType: "SIDECAR", ModifiedAt: "2024-06-03T09:10:00.000000000"},
+	} {
+		file.FileDir = "/src"
+		files := runPlan(t, []masterFile{
+			{FileDir: "/src", FileName: "a.jpg", MediaType: "IMAGE", DBDateTaken: new("2024:06:03 09:00:00"), location: "Goa"}, file,
+		}, placeOnly())
+		for _, m := range files {
+			if m.FileName != "a.jpg" && m.location == "Goa" {
+				t.Errorf("%s is sorted into %s", name, m.targetPath)
+			}
+		}
+	}
+}

@@ -426,11 +426,12 @@ func TestPlanCaptureGroupRejectsDeviceMismatch(t *testing.T) {
 		{
 			FileDir: "/phone", FileName: "IMG_1051.JPG",
 			DBDateTaken: new("2025:12:14 16:56:10"), DBMake: new("Apple"), DBModel: new("iPhone 16 Pro"),
+			location: "Goa",
 		},
 	}, cfg)
 	want := []string{
 		"2025/12_December/14/Indore/IMG_1051.HEIC",
-		"2025/12_December/14/Unknown/IMG_1051.JPG",
+		"2025/12_December/14/Goa/IMG_1051.JPG",
 	}
 	for i, m := range got {
 		if m.targetPath != want[i] {

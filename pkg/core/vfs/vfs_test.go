@@ -170,15 +170,15 @@ func TestScreenshotGroupsByMonthOnly(t *testing.T) {
 	}
 }
 
-// TestClusterNoSpillover pins the strict rule: a GPS-less file never borrows a
-// located neighbour's city, however close in time. It gets an Unknown folder
-// beside that neighbour instead, and the reviewer can merge the two if they
-// know better.
+// TestClusterNoSpillover: a GPS-less file doesn't take the city of a located one
+// for being of one event with it, only for being near in time (guessWithin). It
+// gets an Unknown folder beside that one instead, and the reviewer can merge the
+// two if they know better.
 func TestClusterNoSpillover(t *testing.T) {
 	h := newHarness(t)
 	// two files without GPS, one with — all within the 12h gap
-	a := h.addFile(t, "dump/DSC_0001.JPG", "IMAGE", metaWith("2024:06:03 10:00:00", 0, 0, 4000, 3000))
-	b := h.addFile(t, "dump/DSC_0002.JPG", "IMAGE", metaWith("2024:06:03 12:00:00", 0, 0, 4000, 3000))
+	a := h.addFile(t, "dump/DSC_0001.JPG", "IMAGE", metaWith("2024:06:03 09:00:00", 0, 0, 4000, 3000))
+	b := h.addFile(t, "dump/DSC_0002.JPG", "IMAGE", metaWith("2024:06:03 13:00:00", 0, 0, 4000, 3000))
 	// 32.2432,77.1892 is the real Manali, Himachal Pradesh — the geonames
 	// row for it carries a diacritic ("Manāli") that's stripped for display,
 	// and it's the only candidate within the tight first-pass search box, so
@@ -435,7 +435,7 @@ func TestSavedPlacesDateOnly(t *testing.T) {
 func TestSavedPlacesDateOnlyMixedDayNestsBothWays(t *testing.T) {
 	h := newHarness(t)
 	withGPS := h.addFile(t, "d/h1.HEIC", "IMAGE", metaWith("2024:12:01 10:00:00", 22.7196, 75.8577, 3024, 4032))
-	noGPS := h.addFile(t, "d/h2.HEIC", "IMAGE", metaWith("2024:12:01 10:05:00", 0, 0, 3024, 4032))
+	noGPS := h.addFile(t, "d/h2.HEIC", "IMAGE", metaWith("2024:12:01 18:00:00", 0, 0, 3024, 4032))
 	geo := installtest.Resolver(t)
 
 	cfg := DefaultConfig() // SavedPlacesDateOnly defaults true
