@@ -20,6 +20,7 @@ func TestCaptureTimeOfAVideoDatedInUTC(t *testing.T) {
 	}
 	atOnce, atOnceNs := written("2024-06-03 22:03:00")
 	later, laterNs := written("2024-06-05 09:00:00")
+	hours, hoursNs := written("2024-06-04 03:33:00")
 	str := func(s string) *string { return &s }
 	for name, tc := range map[string]struct {
 		dates Dates
@@ -32,6 +33,13 @@ func TestCaptureTimeOfAVideoDatedInUTC(t *testing.T) {
 		"the name's time is another day's":              {Dates{Name: "20240611_033000.mp4"}, "2024-06-03 22:00:00"},
 		"written as it was shot":                        {Dates{Name: "C0001.MP4", Modified: atOnce, ModifiedNs: atOnceNs}, "2024-06-04 03:30:00"},
 		"a name in UTC, written as it was shot":         {Dates{Name: "PXL_20240603_215950.mp4", Modified: atOnce, ModifiedNs: atOnceNs}, "2024-06-04 03:30:00"},
+		"the name agrees, written as it was shot":       {Dates{Name: "VID_20240603_215955.mp4", Modified: atOnce, ModifiedNs: atOnceNs}, "2024-06-03 22:00:00"},
+		"the name agrees, written hours later":          {Dates{Name: "20240603_220000.mp4", Modified: hours, ModifiedNs: hoursNs}, "2024-06-03 22:00:00"},
+		"a name with PM that agrees":                    {Dates{Name: "Video 2024-06-03 at 10.00.00 PM.mp4", Modified: atOnce, ModifiedNs: atOnceNs}, "2024-06-03 22:00:00"},
+		"a name with PM, its space a narrow one":        {Dates{Name: "Video 2024-06-03 at 11.00.00\u202fPM.mp4"}, "2024-06-03 23:00:00"},
+		"a name with AM":                                {Dates{Name: "Video 2024-06-04 at 3.30.00 AM.mp4"}, "2024-06-04 03:30:00"},
+		"a name with 12 AM":                             {Dates{Name: "Video 2024-06-04 at 12.30.00 AM.mp4"}, "2024-06-04 00:30:00"},
+		"a name with 12 PM":                             {Dates{Name: "Video 2024-06-04 at 12.00.00 PM.mp4"}, "2024-06-04 12:00:00"},
 		"written later":                                 {Dates{Name: "MVI_0001.MOV", Modified: later, ModifiedNs: laterNs}, "2024-06-03 22:00:00"},
 		"written when, a release before did not record": {Dates{Name: "C0001.MP4", Modified: atOnce}, "2024-06-03 22:00:00"},
 		"a date that says its zone":                     {Dates{Name: "VID_20240604_033000.mp4", Creation: str("2024:06:04 00:00:00+02:00")}, "2024-06-04 00:00:00"},
