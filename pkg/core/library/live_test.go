@@ -7,10 +7,12 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/jammutkarsh/wandersort/pkg/core/execute"
 	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
 	"github.com/jammutkarsh/wandersort/pkg/path"
+	"github.com/jammutkarsh/wandersort/pkg/volume"
 )
 
 // A folder's Live Photo is found by the paths Files gives and counted once,
@@ -95,5 +97,99 @@ func TestLiveVideosFromReviewToLibrary(t *testing.T) {
 				t.Errorf("%s holds %q, %v; want %q", file, got, err, bytes)
 			}
 		}
+	}
+}
+
+// A Live Photo with one file deleted from the source copies the other, and is a
+// pair again once the deleted one, or another copy of it, is copied too.
+func TestALivePhotoWithADeletedFile(t *testing.T) {
+	const video = "DCIM/IMG_1.mov"
+	for _, tc := range []struct {
+		name    string
+		twin    bool // the photo is in trip/ too, which the plan takes
+		deleted string
+		again   int // planned after the next scan
+	}{
+		{"the photo", false, "DCIM/IMG_1.jpg", 0},
+		{"the video", false, video, 0},
+		{"the photo the plan took, another copy left", true, "trip/IMG_1.jpg", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			base, err := path.New().RealPath(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if volume.Proven(base) == "" {
+				t.Skip("this disk's id proves nothing")
+			}
+			s, scan := scanned(t, base, "DCIM/IMG_1.jpg", video, "DCIM/lake.jpg")
+			at := func(rel string) string { return filepath.Join(base, filepath.FromSlash(rel)) }
+			if tc.twin {
+				if err := os.MkdirAll(at("trip"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Link(at("DCIM/IMG_1.jpg"), at("trip/IMG_1.jpg")); err != nil {
+					t.Fatal(err)
+				}
+				scan()
+			}
+			plan := func() (pairs map[string]LiveVideo) {
+				t.Helper()
+				if _, err := s.DB().SQL.Exec(`UPDATE file_metadata SET exif_date_time_original = '2024:06:03 12:00:00', live_photo_id = 'X'
+					WHERE file_id IN (SELECT id FROM file_registry WHERE file_name LIKE 'IMG_1.%')`); err != nil {
+					t.Fatal(err)
+				}
+				scan()
+				pairs, err := openReview(t, s).LiveVideos(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return pairs
+			}
+			if pairs := plan(); len(pairs) != 1 {
+				t.Fatalf("planned %v, want the pair", pairs)
+			}
+
+			if err := os.Remove(at(tc.deleted)); err != nil {
+				t.Fatal(err)
+			}
+			res, err := s.Copy(ctx, execute.Options{})
+			if err != nil || res.Done != 2 || res.Gone != 1-tc.again || res.Failed != tc.again {
+				t.Fatalf("Copy = %+v, %v; want the other file and the lake copied", res, err)
+			}
+			if _, copied, err := s.CopiedLiveVideos(ctx); err != nil || len(copied) != 0 {
+				t.Errorf("with one file copied: %v, %v; want no pair", copied, err)
+			}
+			scan()
+			var planned int
+			if err := s.DB().SQL.Get(&planned, `SELECT count(*) FROM virtual_fs_entries WHERE file_id IN (SELECT id FROM file_registry WHERE placed = 0)`); err != nil || planned != tc.again {
+				t.Errorf("after a scan %d files are planned (%v), want %d", planned, err, tc.again)
+			}
+
+			if !tc.twin { // it is back
+				if err := os.WriteFile(at(tc.deleted), []byte("bytes of "+tc.deleted), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				when := time.Date(2024, 6, 3, 12, 0, 0, 0, time.UTC)
+				if err := os.Chtimes(at(tc.deleted), when, when); err != nil {
+					t.Fatal(err)
+				}
+				scan()
+			}
+			plan()
+			if res, err := s.Copy(ctx, execute.Options{}); err != nil || res.Done != 1 || res.Failed != 0 {
+				t.Fatalf("Copy = %+v, %v; want the file that was missing", res, err)
+			}
+			_, copied, err := s.CopiedLiveVideos(ctx)
+			if err != nil || len(copied) != 1 {
+				t.Errorf("once both are copied: %v, %v; want the pair", copied, err)
+			}
+			for photo, v := range copied {
+				if filepath.Base(photo) != "IMG_1.jpg" || filepath.Base(v.Path) != "IMG_1.mov" {
+					t.Errorf("copied as %s and %s, want one name", photo, v.Path)
+				}
+			}
+		})
 	}
 }
