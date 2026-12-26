@@ -15,15 +15,16 @@ import (
 // pinned is the hash of every migration's queries. A library that ran one
 // never runs it again, so a change to it reaches new libraries only.
 var pinned = map[uint]string{
-	1: "3db298b62f4eaa32491cfa99838bd1d96af99821bfa138a97dd726f84aaa1d48",
-	2: "b9c6747de26e587363e07b249cea74ae61b9fb51b935367504cc3e18636a724b",
-	3: "b389a5f8d88dce261e3fdfe4afdc36974d73378290340ab95c98e504e24933d4",
-	4: "8ffa636eb1d1f765b1b559b0944a89fc25e173004c0bcceee2089677f5a90ed4",
-	5: "19856d6266446c2d6aea8906bff4707ac32535780355116d7d0e90aea15e0e39",
-	6: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-	7: "4c97c6e7ba0a6eb2a91bb1c02cb6f841a22cac90318214ecb759f48b895a07bf",
-	8: "0bdbd8be386e3043243cef3f0d9c06803d215518c117e3c782d4b2713eb71722",
-	9: "1ab5ed66285ff57145cbfefea1297f140a16d94b920b8c55f64ac1e78d5ec3c9",
+	1:  "3db298b62f4eaa32491cfa99838bd1d96af99821bfa138a97dd726f84aaa1d48",
+	2:  "b9c6747de26e587363e07b249cea74ae61b9fb51b935367504cc3e18636a724b",
+	3:  "b389a5f8d88dce261e3fdfe4afdc36974d73378290340ab95c98e504e24933d4",
+	4:  "8ffa636eb1d1f765b1b559b0944a89fc25e173004c0bcceee2089677f5a90ed4",
+	5:  "19856d6266446c2d6aea8906bff4707ac32535780355116d7d0e90aea15e0e39",
+	6:  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+	7:  "4c97c6e7ba0a6eb2a91bb1c02cb6f841a22cac90318214ecb759f48b895a07bf",
+	8:  "0bdbd8be386e3043243cef3f0d9c06803d215518c117e3c782d4b2713eb71722",
+	9:  "1ab5ed66285ff57145cbfefea1297f140a16d94b920b8c55f64ac1e78d5ec3c9",
+	10: "4b8d9418e7a90da4361d215b2b97972a4090da02dea984c01ba2dd7bb5854c7f",
 }
 
 func TestMigrationsNeverChange(t *testing.T) {
@@ -189,8 +190,8 @@ func TestLibraryUpgradesToLeavingFilesOut(t *testing.T) {
 		INSERT INTO file_metadata (file_hash, file_id) VALUES ('md5:aa', 1)`); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := Run(ctx, db); err != nil || n != 2 {
-		t.Fatalf("Run = %d, %v, want versions 8 and 9", n, err)
+	if n, err := Run(ctx, db); err != nil || n != len(schemas)-7 {
+		t.Fatalf("Run = %d, %v, want every version from 8 on", n, err)
 	}
 	var files, out int
 	if err := db.QueryRow(`SELECT (SELECT count(*) FROM file_registry r JOIN file_metadata m ON m.file_id = r.id),
@@ -215,8 +216,8 @@ func TestLibraryUpgradesToWholeShots(t *testing.T) {
 		INSERT INTO left_out_companions (file_id) VALUES (1)`); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := Run(ctx, db); err != nil || n != 1 {
-		t.Fatalf("Run = %d, %v, want version 9 alone", n, err)
+	if n, err := Run(ctx, db); err != nil || n != len(schemas)-8 {
+		t.Fatalf("Run = %d, %v, want every version from 9 on", n, err)
 	}
 	var listed, tied, companions, asIs int
 	if err := db.QueryRow(`SELECT (SELECT count(*) FROM left_out WHERE label = 'Blurry'), (SELECT count(shot) FROM left_out),
@@ -226,6 +227,30 @@ func TestLibraryUpgradesToWholeShots(t *testing.T) {
 	}
 
 	swapSchemas(t, schemas[:8])
+	if _, err := Run(ctx, db); !errors.Is(err, ErrNewerSchema) {
+		t.Errorf("the version before opens it: %v, want ErrNewerSchema", err)
+	}
+}
+
+// A library read before Live Photo ids were asked for keeps what it read, and
+// says that no file was asked, which is not the same as having none.
+func TestLibraryUpgradesToLivePhotoIDs(t *testing.T) {
+	ctx := context.Background()
+	db := openAtVersion(t, 9)
+	if _, err := db.Exec(`INSERT INTO file_registry (id, file_dir, file_name, file_size, file_modified_at,
+		discovered_at, last_seen_at, media_type, file_extension) VALUES (1, '/card', 'a.mov', 1, 'm', 'd', 's', 'VIDEO', '.mov');
+		INSERT INTO file_metadata (file_hash, file_id, exif_creation_date) VALUES ('md5:aa', 1, 'c')`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := Run(ctx, db); err != nil || n != len(schemas)-9 {
+		t.Fatalf("Run = %d, %v, want every version from 10 on", n, err)
+	}
+	var kept int
+	if err := db.Get(&kept, `SELECT count(*) FROM file_metadata WHERE file_hash = 'md5:aa' AND exif_creation_date = 'c' AND live_photo_id IS NULL`); err != nil || kept != 1 {
+		t.Errorf("after the upgrade %d files as they were with no id asked for (%v), want 1", kept, err)
+	}
+
+	swapSchemas(t, schemas[:9])
 	if _, err := Run(ctx, db); !errors.Is(err, ErrNewerSchema) {
 		t.Errorf("the version before opens it: %v, want ErrNewerSchema", err)
 	}

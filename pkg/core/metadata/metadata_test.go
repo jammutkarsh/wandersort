@@ -2,6 +2,7 @@ package metadata
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -1128,4 +1129,66 @@ func runHashes(t *testing.T, d *db.DB) []sums {
 		out = append(out, sums{md5: r.MD5, sha256: r.SHA256})
 	}
 	return out
+}
+
+// Apple's id for a Live Photo is stored from its photo and its video alike; a
+// file read and found to have none is told from one never asked.
+func TestRunStoresTheLivePhotoID(t *testing.T) {
+	const id = "0A1B2C3D-0000-4000-8000-00000000000F"
+	d := dbtest.New(t)
+	root := t.TempDir()
+	for i, f := range []struct {
+		name  string
+		bytes []byte
+	}{{"photo.jpg", appleJPEG(id)}, {"video.mov", appleMOV(id)}, {"plain.jpg", []byte("bytes")}, {"edit.AAE", []byte("bytes")}} {
+		if err := os.WriteFile(filepath.Join(root, f.name), f.bytes, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		dbtest.SeedFile(t, d, int64(i+1), root, f.name, int64(len(f.bytes)))
+	}
+	if _, err := d.SQL.Exec(`UPDATE file_registry SET media_type = 'SIDECAR' WHERE file_name = 'edit.AAE'`); err != nil {
+		t.Fatal(err)
+	}
+	runHashes(t, d)
+	var got []*string
+	if err := d.SQL.Select(&got, `SELECT live_photo_id FROM file_metadata ORDER BY file_id`); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{id, id, "", ""} {
+		if len(got) != 4 || got[i] == nil || *got[i] != want {
+			t.Fatalf("live_photo_id of file %d of %d is not %q", i+1, len(got), want)
+		}
+	}
+}
+
+// appleJPEG is a JPEG header holding an iPhone's maker note with id alone.
+func appleJPEG(id string) []byte {
+	be := binary.BigEndian
+	entry := func(tag, kind uint16, n, value uint32) []byte {
+		return be.AppendUint32(be.AppendUint32(be.AppendUint16(be.AppendUint16(nil, tag), kind), n), value)
+	}
+	const ascii, long, undefined = 2, 4, 7
+	text := append([]byte(id), 0)
+	note := append([]byte("Apple iOS\x00\x00\x01MM\x00\x01"), entry(0x11, ascii, uint32(len(text)), 32)...)
+	note = append(append(note, 0, 0, 0, 0), text...)
+
+	tiff := append([]byte("MM\x00\x2a\x00\x00\x00\x08\x00\x02"), entry(0x10f, ascii, 6, 38)...)
+	tiff = append(append(tiff, entry(0x8769, long, 1, 44)...), 0, 0, 0, 0)
+	tiff = append(tiff, "Apple\x00\x00\x01"...)
+	tiff = append(append(tiff, entry(0x927c, undefined, uint32(len(note)), 62)...), 0, 0, 0, 0)
+	exif := append(append([]byte("Exif\x00\x00"), tiff...), note...)
+	jpeg := be.AppendUint16([]byte("\xff\xd8\xff\xe1"), uint16(len(exif)+2))
+	return append(append(jpeg, exif...), "\xff\xd9"...)
+}
+
+// appleMOV is a QuickTime file with no track, holding id as an iPhone writes it.
+func appleMOV(id string) []byte {
+	box := func(name string, body ...string) string {
+		b := strings.Join(body, "")
+		return string(binary.BigEndian.AppendUint32(nil, uint32(len(b)+8))) + name + b
+	}
+	return []byte(box("ftyp", "qt  \x00\x00\x00\x00qt  ") + box("moov", box("meta",
+		box("hdlr", strings.Repeat("\x00", 8), "mdta", strings.Repeat("\x00", 13)),
+		box("keys", "\x00\x00\x00\x00\x00\x00\x00\x01", box("mdta", "com.apple.quicktime.content.identifier")),
+		box("ilst", box("\x00\x00\x00\x01", box("data", "\x00\x00\x00\x01\x00\x00\x00\x00", id))))))
 }

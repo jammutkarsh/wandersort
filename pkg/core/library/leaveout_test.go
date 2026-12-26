@@ -771,7 +771,8 @@ func TestALibraryThatLeftFilesOutBeforeWholeShots(t *testing.T) {
 	for _, stmt := range []string{
 		`DROP TABLE left_out_as_is`,
 		`ALTER TABLE left_out DROP COLUMN shot`,
-		`DELETE FROM schema_migrations WHERE version = 9`,
+		`ALTER TABLE file_metadata DROP COLUMN live_photo_id`,
+		`DELETE FROM schema_migrations WHERE version >= 9`,
 		`INSERT INTO left_out (file_hash, label, added_at) VALUES ('` + raw + `', 'Blurry', 'd'), ('` + second + `', 'Doubles', 'd'), ('` + wall + `', 'Blurry', 'd')`,
 		`INSERT INTO left_out_companions (file_id) SELECT id FROM file_registry WHERE file_name = 'IMG_2.mov'`,
 	} {

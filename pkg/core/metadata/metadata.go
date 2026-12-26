@@ -601,8 +601,8 @@ func (e *Extractor) store(fileID int64, read sums, meta classifier.CommonMetadat
 				exif_gps_latitude, exif_gps_longitude,
 				exif_make, exif_model,
 				exif_date_time_original, exif_create_date, exif_creation_date, exif_media_create_date,
-				is_screenshot
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				is_screenshot, live_photo_id
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (file_id) DO UPDATE SET
 				file_hash = excluded.file_hash,
 				file_sha256 = excluded.file_sha256,
@@ -617,7 +617,8 @@ func (e *Extractor) store(fileID int64, read sums, meta classifier.CommonMetadat
 				exif_create_date = excluded.exif_create_date,
 				exif_creation_date = excluded.exif_creation_date,
 				exif_media_create_date = excluded.exif_media_create_date,
-				is_screenshot = excluded.is_screenshot`,
+				is_screenshot = excluded.is_screenshot,
+				live_photo_id = excluded.live_photo_id`,
 			read.md5,
 			read.sha256,
 			fileID,
@@ -633,6 +634,7 @@ func (e *Extractor) store(fileID int64, read sums, meta classifier.CommonMetadat
 			db.StrOrNil(meta.CreationDate),
 			db.StrOrNil(meta.MediaCreateDate),
 			isScreenshot,
+			meta.ContentIdentifier,
 		)
 		return err
 	}
