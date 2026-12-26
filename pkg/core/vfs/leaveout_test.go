@@ -71,6 +71,12 @@ func TestLeaveOutTakesEveryCopyAndCompanion(t *testing.T) {
 			{"trip/beach.HEIC", "photo", shutter, ""}, {"DCIM/IMG_1.HEIC", "photo", shutter, ""}, {"DCIM/IMG_1.MOV", "video", shutter, ""},
 		}, []string{"photo"}, nil},
 		{"not a video that is also elsewhere on its own", with(source{"b/holiday.MOV", "video", shutter, ""}), []string{"photo"}, []string{"video"}},
+		{"a video and sidecar also elsewhere without a photo", with(source{"trip/IMG_1.MOV", "video", shutter, ""}, source{"trip/IMG_1.AAE", "sidecar", "", ""}), []string{"photo"}, nil},
+		{"not a sidecar that is also elsewhere under another name", with(source{"b/holiday.AAE", "sidecar", "", ""}), []string{"photo"}, []string{"sidecar"}},
+		{"not what is also beside a photo that stays", with(
+			source{"trip/IMG_1.HEIC", "other", shutter, ""}, source{"trip/IMG_1.MOV", "video", shutter, ""}, source{"trip/IMG_1.AAE", "sidecar", "", ""},
+			source{"c/IMG_1.MOV", "video", shutter, ""},
+		), []string{"photo"}, []string{"other", "sidecar", "video"}},
 		{"a sidecar goes alone", live, []string{"sidecar"}, []string{"photo", "video"}},
 		{"a video goes alone", live, []string{"video"}, []string{"photo", "sidecar"}},
 		{"another card's capture at the same path stays", []source{
@@ -423,6 +429,20 @@ func TestLeaveOutLeavesFoldersCopiedAsIsWhole(t *testing.T) {
 			0,
 		},
 		{
+			"what goes with a photo left out elsewhere",
+			[]source{
+				{"asis/IMG_1.MOV", "video", shutter, ""},
+				{"asis/IMG_1.AAE", "sidecar", "", ""},
+				{"a/IMG_1.JPG", "photo", shutter, ""},
+				{"a/IMG_1.MOV", "video", shutter, ""},
+				{"a/IMG_1.AAE", "sidecar", "", ""},
+			},
+			[]string{"photo"},
+			nil,
+			[]string{"asis/IMG_1.AAE", "asis/IMG_1.MOV"},
+			1,
+		},
+		{
 			"the RAW of a JPG left out elsewhere",
 			[]source{{"asis/IMG_1.DNG", "raw", shutter, ""}, {"a/IMG_1.DNG", "raw", shutter, ""}, {"a/IMG_1.JPG", "photo", shutter, ""}},
 			[]string{"photo", "raw"},
@@ -533,6 +553,56 @@ func TestLeaveOutLooksForTheCaptureInTheLibrary(t *testing.T) {
 			h.build(t, DefaultConfig(), nil)
 			if got := h.toCopy(t); !slices.Equal(got, tc.want) {
 				t.Errorf("a copy brings in %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A video or sidecar found alone, too, stays while it is a copied photo's, though
+// the plan would have it go with the photo left out.
+func TestLeaveOutKeepsWhatIsAloneOfACopiedPhoto(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		copied        string
+		listed, found []source // before and after the photo is left out
+		want          string
+	}{
+		{
+			"a sidecar", "IMG_1.JPG",
+			[]source{{"b/IMG_1.HEIC", "photo", "2020:01:09 10:00:00", ""}, {"trip/IMG_1.AAE", "sidecar", "", ""}},
+			[]source{{"a/IMG_1.HEIC", "photo", "2020:01:09 10:00:00", ""}, {"a/IMG_1.AAE", "sidecar", "", ""}},
+			"sidecar",
+		},
+		{
+			"a video", "beach.JPG",
+			[]source{{"a/IMG_1.HEIC", "photo", shutter, ""}, {"a/IMG_1.MOV", "video", shutter, ""}, {"trip/beach.MOV", "video", shutter, ""}},
+			nil, "video",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.addSource(t, source{"old/" + tc.copied, "copied", shutter, ""})
+			h.build(t, DefaultConfig(), nil)
+			if _, err := h.d.SQL.Exec(`UPDATE file_registry SET placed = 1, file_dir = '2024/06_June/03'`); err != nil {
+				t.Fatal(err)
+			}
+			for _, s := range tc.listed {
+				h.addSource(t, s)
+			}
+			h.giveIDs(t, map[string]string{"photo": "X", "video": "X"})
+			h.build(t, DefaultConfig(), nil)
+			if _, err := LeaveOut(context.Background(), h.d, nil, []string{"photo"}, "why"); err != nil {
+				t.Fatal(err)
+			}
+			h.build(t, DefaultConfig(), nil)
+			for _, s := range tc.found {
+				h.addSource(t, s)
+			}
+			for range 2 {
+				h.build(t, DefaultConfig(), nil)
+				if got := h.toCopy(t); !slices.Equal(got, []string{"copied", tc.want}) {
+					t.Errorf("the plan shows %v, want what is copied and the %s", got, tc.want)
+				}
 			}
 		})
 	}
@@ -667,7 +737,7 @@ func TestLeaveOutCancelledIsNoAnswer(t *testing.T) {
 func TestSaveFolderRulesIsOneStepWithTheCompanions(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
-	for _, s := range []source{{"a/IMG_1.JPG", "photo", shutter, ""}, {"a/IMG_1.MOV", "video", shutter, ""}, {"junk/holiday.MOV", "video", shutter, ""}} {
+	for _, s := range []source{{"a/IMG_1.JPG", "photo", shutter, ""}, {"a/IMG_1.MOV", "video", shutter, ""}, {"c/IMG_1.MOV", "video", shutter, ""}, {"junk/holiday.MOV", "video", shutter, ""}} {
 		h.addSource(t, s)
 	}
 	if _, err := LeaveOut(ctx, h.d, nil, []string{"photo"}, "why"); err != nil {
@@ -700,8 +770,8 @@ func TestSaveFolderRulesIsOneStepWithTheCompanions(t *testing.T) {
 	if changed, err := SaveFolderRules(ctx, h.d, before, after, func() []config.FolderRule { return after.FolderRules }); err != nil || !changed {
 		t.Fatalf("SaveFolderRules = %v, %v; want the companions changed", changed, err)
 	}
-	if rules, companions := saved(); rules != 1 || companions != 1 {
-		t.Errorf("%d settings and %d companions are saved, want one of each", rules, companions)
+	if rules, companions := saved(); rules != 1 || companions != 2 {
+		t.Errorf("%d settings and %d companions are saved, want one and both copies of the video", rules, companions)
 	}
 }
 

@@ -794,6 +794,12 @@ func (m *masterFile) liveID() string { return deref(m.DBLiveID) }
 // sameLive reports whether a and b have one Live Photo id.
 func sameLive(a, b *masterFile) bool { return a.liveID() != "" && a.liveID() == b.liveID() }
 
+// namedTogether reports whether a and b, once copied, still show to belong
+// together: by one Live Photo id or by their names.
+func namedTogether(a, b *masterFile) bool {
+	return sameLive(a, b) || captureStem(a.FileName) == captureStem(b.FileName)
+}
+
 // otherLiveIn tells whether a photo and a video of files are two Live Photos by
 // their ids. A photo without one, a RAW, goes by those of its capture group.
 func otherLiveIn(files []masterFile) func(photo, video *masterFile) bool {

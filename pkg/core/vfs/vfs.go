@@ -481,7 +481,7 @@ func goWithCopies(ctx context.Context, files, masters []masterFile) {
 				continue
 			}
 			at := place{p.FileDir, p.VolumeUUID, nameKey(m.FileName)}
-			if names[at] || !sameLive(p, m) && captureStem(p.FileName) != captureStem(m.FileName) {
+			if names[at] || !namedTogether(p, m) {
 				continue
 			}
 			names[at], settled[m.FileID] = true, true

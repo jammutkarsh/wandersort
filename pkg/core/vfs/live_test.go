@@ -451,6 +451,8 @@ func TestLivePairsWithoutTheFilesLeftOut(t *testing.T) {
 	}{
 		{"the photo", live, "photo", nil, nil, 0, nil},
 		{"the photo, its video found elsewhere too", with(source{"b/holiday.MOV", "video", shutter, ""}), "photo", nil, []string{"video"}, 1, nil},
+		{"the photo, its video elsewhere under its name too", with(source{"trip/IMG_1.MOV", "video", shutter, ""}), "photo", nil, nil, 0, nil},
+		{"the photo, its video elsewhere by its id too", with(source{"b/holiday.MOV", "video", shutter, ""}), "photo", nil, nil, 0, map[string]string{"photo": "X", "video": "X"}},
 		{"the video", live, "video", nil, []string{"photo"}, 1, nil},
 		{"the original of an edit", with(edit), "photo", nil, nil, 0, nil},
 		{"the edit", with(edit, editVideo), "edit", nil, nil, 0, nil},
