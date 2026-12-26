@@ -233,7 +233,7 @@ func SanitizeSegment(seg string) string {
 	if seg == "" {
 		return "-"
 	}
-	return unreserve(seg)
+	return strings.TrimRight(truncate(unreserve(seg), maxNameBytes), " .")
 }
 
 // SanitizeFileName makes a file name safe on every library filesystem, keeping
@@ -245,6 +245,7 @@ func SanitizeFileName(name string) string {
 		}
 		return r
 	}, name)
+	name = strings.TrimRight(name, " .") // Windows drops them, so refuses the name
 	ext := filepath.Ext(name)
 	if len(ext) > maxExtBytes {
 		ext = ""
@@ -253,11 +254,11 @@ func SanitizeFileName(name string) string {
 	if strings.HasPrefix(stem, copyTempPrefix) {
 		stem = copyTempEscape + stem
 	}
-	stem = strings.TrimRight(truncate(stem, maxNameBytes-len(ext)-suffixRoom), " .")
+	stem = strings.TrimRight(truncate(unreserve(stem), maxNameBytes-len(ext)-suffixRoom), " .")
 	if stem == "" {
 		stem = "-"
 	}
-	return unreserve(stem) + ext
+	return stem + ext
 }
 
 const (
@@ -299,16 +300,18 @@ func truncate(s string, n int) string {
 }
 
 // unreserve suffixes a name Windows reserves for a device (CON, NUL, COM1…),
-// which it refuses as a file or folder name with or without an extension.
+// which it refuses as a file or folder name with or without an extension. It
+// reads the superscripts ¹, ² and ³ as digits.
 func unreserve(name string) string {
 	stem := strings.ToUpper(name)
 	if i := strings.IndexByte(stem, '.'); i >= 0 {
 		stem = stem[:i]
 	}
+	stem = strings.TrimRight(stem, " ") // "CON .tar.gz" is CON too
 	switch stem {
-	case "CON", "PRN", "AUX", "NUL",
-		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
+		"COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "COM¹", "COM²", "COM³",
+		"LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "LPT¹", "LPT²", "LPT³":
 		i := len(stem)
 		return name[:i] + "_" + name[i:]
 	}
