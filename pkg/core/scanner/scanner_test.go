@@ -79,11 +79,12 @@ func createTestTree(t *testing.T) string {
 func newTestScanner(t *testing.T) *Scanner {
 	t.Helper()
 	return &Scanner{
-		classifier: classifier.NewFileClassifier(),
-		log:        logger.NewNoopLogger(),
-		path:       &path.Resolver{HomeDir: "/tmp"},
-		volumeOf:   volume.New().ForPath,
-		device:     volume.Device,
+		classifier:     classifier.NewFileClassifier(),
+		log:            logger.NewNoopLogger(),
+		path:           &path.Resolver{HomeDir: "/tmp"},
+		volumeOf:       volume.ForPath,
+		provenVolumeOf: volume.Proven,
+		device:         volume.Device,
 	}
 }
 
@@ -664,7 +665,8 @@ func TestScanner(t *testing.T) {
 		}},
 		// Another card mounted at the same path does not sweep the first
 		// card's rows. A root whose volume can't be read might be that other
-		// card, so it sweeps only rows of no known volume.
+		// card, so it sweeps only rows of no known volume; and a row of none
+		// may be on a share inside the root, so a card sweeps only its own.
 		{"SweepKeepsRowsOfAnotherVolume", func(t *testing.T) {
 			tests := []struct {
 				name       string
@@ -675,7 +677,8 @@ func TestScanner(t *testing.T) {
 				{"different card at the same path", "card-A", "card-B", true},
 				{"same card", "card-A", "card-A", false},
 				{"root volume unknown", "card-A", "", true},
-				{"row volume unknown", "", "card-B", false},
+				{"row volume unknown", "", "card-B", true},
+				{"neither known, as on a share", "", "", false},
 			}
 			for _, tt := range tests {
 				t.Run(tt.name, func(t *testing.T) {
@@ -994,6 +997,7 @@ func TestRunWalksHiddenFoldersOnlyWhenPicked(t *testing.T) {
 func TestRunSweepsAPickedHiddenFolderByItsOwnWalk(t *testing.T) {
 	ctx := context.Background()
 	sc, d := newDBScanner(t)
+	sc.provenVolumeOf = func(string) string { return "" } // a drive that can't be told
 	root, err := sc.path.RealPath(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

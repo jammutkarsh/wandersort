@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/spf13/pathologize"
 )
 
 func TestPathUtil_ExpandPath(t *testing.T) {
@@ -74,6 +76,7 @@ func TestSanitizeSegment(t *testing.T) {
 		{"CON", "CON_"},
 		{"nul", "nul_"},
 		{"Console", "Console"},
+		{"COM¹", "COM¹_"},
 		{strings.Repeat("a", 300), strings.Repeat("a", 255)},
 		{strings.Repeat("é", 200), strings.Repeat("é", 127)},
 	}
@@ -132,6 +135,7 @@ func TestSanitizeFileName(t *testing.T) {
 		{"trailing dots and spaces in the stem", "photo. .jpg", "photo.jpg"},
 		{"reserved stem", "con.jpg", "con_.jpg"},
 		{"reserved with a longer stem is fine", "cone.jpg", "cone.jpg"},
+		{"reserved with a superscript digit", "lpt³.jpg", "lpt³_.jpg"},
 		{"long stem leaves room for _N", long, strings.Repeat("a", 255-4-8) + ".JPG"},
 		{"empty stem", ".jpg", "-.jpg"},
 		{"copy temp prefix escaped", ".copy-a1b2.jpg", "_.copy-a1b2.jpg"},
@@ -140,6 +144,31 @@ func TestSanitizeFileName(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := SanitizeFileName(tt.in); got != tt.want {
 				t.Errorf("SanitizeFileName(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
+// Every name we make must work on Windows, exFAT and a Mac alike: pathologize,
+// which knows their rules by itself, has to find nothing left to clean. Leading
+// spaces, which it also refuses, are left out: every library filesystem takes them.
+func TestCleanedNamesWorkOnEverySystem(t *testing.T) {
+	pieces := []string{
+		"", "CON", "aux", "NUL", "COM1", "com¹", "LPT9", "lpt³", "COM0", "CONIN$", "conout$",
+		".", " ", "_", "-", ",", ":", "?", "\\", "\x01", "\xff", ".copy-", "é", "😀", "IMG_0001", ".jpg", ".tar.gz",
+		strings.Repeat("a", 240), strings.Repeat("é", 125),
+	}
+	for name, clean := range map[string]func(string) string{"file": SanitizeFileName, "folder": SanitizeSegment} {
+		t.Run(name, func(t *testing.T) {
+			for _, a := range pieces {
+				for _, b := range pieces {
+					for _, c := range pieces {
+						in := strings.TrimLeft(a+b+c, " ")
+						if got := clean(in); !pathologize.IsClean(got) {
+							t.Errorf("%q became %q, which some system refuses: %q would do", in, got, pathologize.Clean(got))
+						}
+					}
+				}
 			}
 		})
 	}

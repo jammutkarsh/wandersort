@@ -966,8 +966,8 @@ func TestRunRecordsLandedFilePastAGap(t *testing.T) {
 	}
 }
 
-// A missing source with nothing in the library is still a plain failure: the
-// reconcile above must not swallow a file the user actually deleted.
+// A missing source with nothing in the library, its drive unknown, is still a
+// plain failure: the reconcile above must not swallow it.
 func TestRunFailsWhenSourceIsGoneAndNothingLanded(t *testing.T) {
 	d := dbtest.New(t)
 	out := libraryDir(t)

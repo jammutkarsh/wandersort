@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 )
@@ -21,10 +20,9 @@ func Space(path string) (free, total uint64, err error) {
 	return st.Bavail * uint64(st.Bsize), st.Blocks * uint64(st.Bsize), nil
 }
 
-// uuidForPath finds path's longest mount-point prefix in /proc/self/mounts and
-// matches its device against /dev/disk/by-uuid.
+// uuidForPath finds path's mount in /proc/self/mountinfo and matches its device against /dev/disk/by-uuid.
 func uuidForPath(path string) (string, error) {
-	device, _, err := deviceForPath(path)
+	m, err := mountOf(path)
 	if err != nil {
 		return "", err
 	}
@@ -36,61 +34,52 @@ func uuidForPath(path string) (string, error) {
 	}
 	for _, e := range entries {
 		target, err := filepath.EvalSymlinks(filepath.Join(byUUID, e.Name()))
-		if err == nil && target == device {
+		if err == nil && target == m.device {
 			return e.Name(), nil
 		}
 	}
-	return "", fmt.Errorf("no by-uuid entry for device %q", device)
+	return "", fmt.Errorf("no by-uuid entry for device %q", m.device)
 }
 
-// deviceForPath returns the source device and filesystem type of the longest
-// mount point that is a prefix of path
-func deviceForPath(path string) (device, fstype string, err error) {
+// idProvesDrive reports whether the UUID of path's volume proves its drive is there.
+func idProvesDrive(path string) bool {
+	m, err := mountOf(path)
+	return err == nil && linuxIDProves(m)
+}
+
+// mountOf returns the mount path is on, its device resolved.
+func mountOf(path string) (mount, error) {
 	// "/" covers every string, so a missing path would otherwise get the root device
 	if _, err := os.Stat(path); err != nil {
-		return "", "", fmt.Errorf("stat %q: %w", path, err)
+		return mount{}, fmt.Errorf("stat %q: %w", path, err)
 	}
-
-	data, err := os.ReadFile("/proc/self/mounts")
+	data, err := os.ReadFile("/proc/self/mountinfo")
 	if err != nil {
-		return "", "", fmt.Errorf("read mounts: %w", err)
+		return mount{}, fmt.Errorf("read mounts: %w", err)
 	}
-
-	bestLen := -1
-	for line := range strings.SplitSeq(string(data), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 3 {
-			continue
-		}
-		mount := unescapeMount(fields[1])
-		if !coversPath(mount, path) || len(mount) <= bestLen {
-			continue
-		}
-		device, fstype, bestLen = fields[0], fields[2], len(mount)
+	m, ok := mountFor(string(data), path)
+	if !ok {
+		return mount{}, fmt.Errorf("no mount covers %q", path)
 	}
-	if device == "" {
-		return "", "", fmt.Errorf("no mount covers %q", path)
+	// virtual sources (tmpfs, overlay) aren't symlinks
+	if resolved, err := filepath.EvalSymlinks(m.device); err == nil {
+		m.device = resolved
 	}
-
-	resolved, err := filepath.EvalSymlinks(device)
-	if err != nil {
-		return device, fstype, nil // virtual sources (tmpfs, overlay) aren't symlinks
-	}
-	return resolved, fstype, nil
+	return m, nil
 }
 
 // classForPath asks sysfs whether the backing block device seeks. The fstype
 // is checked first: a network mount's backing device is unknowable from here
 func classForPath(path string) (Class, error) {
-	device, fstype, err := deviceForPath(path)
+	m, err := mountOf(path)
 	if err != nil {
 		return ClassUnknown, err
 	}
-	if networkFilesystems[fstype] {
+	if networkFilesystems[m.fstype] {
 		return ClassNetwork, nil
 	}
 
-	name := strings.TrimPrefix(device, "/dev/")
+	name := strings.TrimPrefix(m.device, "/dev/")
 	if name == "" || strings.Contains(name, "/") {
 		return ClassUnknown, nil // tmpfs, overlay, anything not a block device
 	}
@@ -160,29 +149,4 @@ func allDigits(s string) bool {
 		}
 	}
 	return true
-}
-
-// coversPath reports whether mount is "/", equal to path, or an ancestor of it
-func coversPath(mount, path string) bool {
-	return mount == "/" || mount == path || strings.HasPrefix(path, mount+"/")
-}
-
-// unescapeMount decodes the octal escapes /proc/self/mounts uses for
-// whitespace in mount points (e.g. "\040" for a space)
-func unescapeMount(s string) string {
-	if !strings.Contains(s, `\`) {
-		return s
-	}
-	var b strings.Builder
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\\' && i+3 < len(s) {
-			if code, err := strconv.ParseUint(s[i+1:i+4], 8, 8); err == nil {
-				b.WriteByte(byte(code))
-				i += 3
-				continue
-			}
-		}
-		b.WriteByte(s[i])
-	}
-	return b.String()
 }

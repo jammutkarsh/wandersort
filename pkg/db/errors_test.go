@@ -37,6 +37,7 @@ func TestRecordErrorKinds(t *testing.T) {
 		{"disk full", fmt.Errorf("write: %w", syscall.ENOSPC), db.KindNoSpace},
 		{"io", fmt.Errorf("read: %w", syscall.EIO), db.KindIO},
 		{"checksum", fmt.Errorf("copy: %w", db.ErrChecksumMismatch), db.KindChecksumMismatch},
+		{"deleted copy", fmt.Errorf("%w: %w", db.ErrDeletedCopy, fs.ErrNotExist), db.KindDeletedCopy},
 		{"other", errors.New("boom"), db.KindOther},
 		{"panic", db.PanicError("index out of range"), db.KindPanic},
 	}

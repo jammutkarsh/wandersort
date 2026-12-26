@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	stdpath "path"
 	"path/filepath"
@@ -43,6 +44,9 @@ type Options struct {
 	// freeSpace reports the output volume's free and total bytes; nil means
 	// volume.Space. Tests set it to run out of room.
 	freeSpace func(path string) (free, total uint64, err error)
+	// volumeOf names the drive a path is on; nil means volume.Proven. Tests
+	// set it to unplug one.
+	volumeOf func(path string) string
 	// DryRun touches nothing and reports the paths a real run would use, review
 	// edits applied.
 	DryRun bool
@@ -65,7 +69,10 @@ func (o Options) step(name string) {
 // Report is what a Run produced.
 type Report struct {
 	Done, Failed int
-	Bytes        int64
+	// Gone is how many files were skipped because the user deleted their
+	// originals (see deletions). They are no failure, and stay planned.
+	Gone  int
+	Bytes int64
 }
 
 // NotEnoughSpaceError is Run refusing a transfer the output volume can't
@@ -326,6 +333,10 @@ func run(ctx context.Context, database *db.DB, log logger.Logger, outputDir stri
 	o.step(StepCopy)
 	start := time.Now()
 	var rep Report
+	deleted := deletions{volumeOf: o.volumeOf, looks: map[uint64]driveLook{}}
+	if deleted.volumeOf == nil {
+		deleted.volumeOf = volume.Proven
+	}
 	for i, r := range rows {
 		if ctx.Err() != nil {
 			break // everything left stays pending — the next run picks it up
@@ -359,6 +370,20 @@ func run(ctx context.Context, database *db.DB, log logger.Logger, outputDir stri
 		}
 
 		landed, size, xerr := xfer(ctx, src, dst, r.scanned(), commit)
+		if committed == "" && failedOp(xerr) == opStat && errors.Is(xerr, fs.ErrNotExist) {
+			gone, everyCopy, err := deleted.photo(ctx, database, r.FileID)
+			if err != nil && ctx.Err() == nil {
+				log.Warn("could not tell a deleted file from an unplugged drive", "source", src, "error", err)
+			}
+			if everyCopy {
+				rep.Gone++
+				log.Debug("skipped a file whose original was deleted", "source", src)
+				continue
+			}
+			if gone {
+				xerr = &stepError{opStat, fmt.Errorf("%w: %w", db.ErrDeletedCopy, xerr)}
+			}
+		}
 		if xerr != nil && committed == "" && ctx.Err() != nil {
 			break // stopped mid-file: nothing landed, so it stays pending
 		}
@@ -388,10 +413,16 @@ func run(ctx context.Context, database *db.DB, log logger.Logger, outputDir stri
 		return rep, fmt.Errorf("record transfer results: %w", err)
 	}
 
+	say := func(end string) {
+		log.Info(summary(o, rep, time.Since(start).Round(time.Millisecond))+end, logger.UserKey, true)
+		if rep.Gone > 0 {
+			log.Info("Skipped "+human.Plural(rep.Gone, "file whose original was deleted or moved", "files whose originals were deleted or moved"), logger.UserKey, true)
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		// stopped between files: the rest stays pending; duplicate cleanup
 		// waits for a run that finishes
-		log.Info(summary(o, rep, time.Since(start).Round(time.Millisecond))+" — stopped", logger.UserKey, true)
+		say(" — stopped")
 		return rep, err
 	}
 
@@ -402,8 +433,7 @@ func run(ctx context.Context, database *db.DB, log logger.Logger, outputDir stri
 		}
 	}
 
-	elapsed := time.Since(start).Round(time.Millisecond)
-	log.Info(summary(o, rep, elapsed), logger.UserKey, true)
+	say("")
 	return rep, nil
 }
 

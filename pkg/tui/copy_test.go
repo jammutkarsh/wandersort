@@ -65,6 +65,19 @@ func TestCopyNamesWhatWasLeftOut(t *testing.T) {
 	}
 }
 
+// Photos the user deleted are said, but leave nothing undone.
+func TestCopySaysWhatItSkipped(t *testing.T) {
+	m := newTestCopy(fits, func(func(string), func(string, int64, int, int)) (CopyResult, error) {
+		return CopyResult{Copied: 1, Gone: 1}, nil
+	})
+	view := ansi.Strip(runToEnd(t, m).View())
+	for _, want := range []string{"All done", "Skipped 1 file whose original was deleted or moved."} {
+		if !strings.Contains(view, want) {
+			t.Errorf("copy that skipped a file is missing %q:\n%s", want, view)
+		}
+	}
+}
+
 func TestCopyRefusesWhatWontFit(t *testing.T) {
 	plan := fits
 	plan.Fits = false

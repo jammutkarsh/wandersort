@@ -30,6 +30,7 @@ const (
 	KindIO               = "io-error"
 	KindNoSpace          = "no-space"
 	KindChecksumMismatch = "checksum-mismatch"
+	KindDeletedCopy      = "deleted-copy"
 	KindPanic            = "panic"
 	KindOther            = "other"
 )
@@ -37,6 +38,10 @@ const (
 // ErrChecksumMismatch marks a copy whose bytes do not hash to what the scan
 // stored; RecordError files it under KindChecksumMismatch.
 var ErrChecksumMismatch = errors.New("checksum mismatch")
+
+// ErrDeletedCopy marks a file the user deleted while a scan found another copy
+// of it; RecordError files it under KindDeletedCopy.
+var ErrDeletedCopy = errors.New("the original was deleted, but another copy was found")
 
 // maxFrames bounds the frames kept per error: enough to name the code path.
 const maxFrames = 16
@@ -147,6 +152,8 @@ func errorKind(err error, panicked bool) string {
 	switch {
 	case panicked:
 		return KindPanic
+	case errors.Is(err, ErrDeletedCopy): // before the not-found it wraps
+		return KindDeletedCopy
 	case errors.Is(err, fs.ErrPermission):
 		return KindPermissionDenied
 	case errors.Is(err, fs.ErrNotExist):

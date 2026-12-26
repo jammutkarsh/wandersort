@@ -71,13 +71,24 @@ func hash(s string) string {
 
 // Copy copies up to maxPreviewBytes of files (native paths) into their
 // preview dir, reusing a finished copy, and returns the dir for a viewer.
+// Files that are gone are left out; it fails when every one is.
 // Older copies, of any library, are evicted to keep all of them in budget.
 func Copy(ctx context.Context, library string, files []string) (string, error) {
 	root := Root(library)
 	dir := DirFor(library, files)
-	if _, err := os.Stat(dir); err == nil {
-		touch(dir) // makeRoom evicts by mtime, so a reuse is a use
+	if reuse(dir) {
 		return dir, nil
+	}
+	pick, bytes, gone := planned(files, maxPreviewBytes)
+	switch {
+	case len(pick) == 0:
+		pick = files // every one is gone: copying them says so
+	case gone:
+		// a copy without the gone ones has a name of its own: under this one it
+		// would go on hiding them once they are back
+		if dir = DirFor(library, pick); reuse(dir) {
+			return dir, nil
+		}
 	}
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return "", err
@@ -85,7 +96,7 @@ func Copy(ctx context.Context, library string, files []string) (string, error) {
 	// Best-effort: a volume that won't report its free space evicts nothing
 	// rather than refusing the peek.
 	if free, err := volume.FreeBytes(root); err == nil {
-		if err := makeRoom(allRoot(), plannedBytes(files), int64(free)); err != nil {
+		if err := makeRoom(allRoot(), bytes, int64(free)); err != nil {
 			return "", err
 		}
 	}
@@ -97,7 +108,7 @@ func Copy(ctx context.Context, library string, files []string) (string, error) {
 		return "", err
 	}
 	defer os.RemoveAll(tmp) // no-op once the rename succeeded
-	if _, err := copyFiles(ctx, files, tmp, maxPreviewBytes); err != nil {
+	if _, err := copyFiles(ctx, pick, tmp, maxPreviewBytes); err != nil {
 		return "", err
 	}
 	if err := os.Rename(tmp, dir); err != nil {
@@ -110,26 +121,43 @@ func Copy(ctx context.Context, library string, files []string) (string, error) {
 	return dir, nil
 }
 
-// plannedBytes is what copyFiles will write for these files; unstattable files
-// count as zero.
-func plannedBytes(files []string) int64 {
-	var total int64
+// planned picks the files a preview copies: one of each name, up to maxBytes
+// in all and none that is gone, with their total size and whether any was
+// left out as gone. Files past maxBytes aren't looked at; one that can't be
+// looked at for another reason counts as zero.
+func planned(files []string, maxBytes int64) (pick []string, total int64, gone bool) {
+	picked := map[string]bool{}
 	for _, f := range files {
-		if total >= maxPreviewBytes {
+		if total >= maxBytes {
 			break
 		}
-		if fi, err := os.Stat(f); err == nil {
+		name := filepath.Base(f)
+		if picked[name] {
+			continue
+		}
+		fi, err := os.Stat(f)
+		if errors.Is(err, fs.ErrNotExist) {
+			gone = true
+			continue
+		}
+		picked[name] = true
+		pick = append(pick, f)
+		if err == nil {
 			total += fi.Size()
 		}
 	}
-	return total
+	return pick, total, gone
 }
 
-// touch marks a preview copy as just used, so eviction is least-recently-used.
-// Best-effort.
-func touch(dir string) {
+// reuse reports whether dir is a finished copy, and marks it as just used:
+// makeRoom evicts the least recently used first. Best-effort.
+func reuse(dir string) bool {
+	if _, err := os.Stat(dir); err != nil {
+		return false
+	}
 	now := time.Now()
 	_ = os.Chtimes(dir, now, now)
+	return true
 }
 
 // makeRoom evicts least-recently-used preview copies of every library under
@@ -228,7 +256,7 @@ func copyFiles(ctx context.Context, srcPaths []string, destDir string, maxBytes 
 		dest := filepath.Join(destDir, filepath.Base(src))
 		n, err := atomicfile.Copy(ctx, src, dest, nil, nil)
 		if errors.Is(err, fs.ErrExist) {
-			continue // two sources share a basename; a preview needs only one
+			continue // names one drive tells apart may be one here; a preview needs only one
 		}
 		if err != nil {
 			return copied, err

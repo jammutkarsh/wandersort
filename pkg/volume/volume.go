@@ -2,32 +2,13 @@
 // on external drives can be re-anchored when the drive remounts elsewhere.
 package volume
 
-import "sync"
-
-// Resolver caches volume UUID lookups per path. Lookups shell out or read
-// system tables, so scan roots and the drives mounted inside them (a handful
-// per run) are the intended keys
-type Resolver struct {
-	cache map[string]string
-	mu    sync.Mutex
-}
-
-func New() *Resolver {
-	return &Resolver{cache: map[string]string{}}
-}
-
 // ForPath returns the UUID of the volume containing path, or "" when it can't
-// be resolved.
-func (r *Resolver) ForPath(path string) string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if id, ok := r.cache[path]; ok {
-		return id
-	}
+// be resolved. It looks afresh every time, as the drive at a path can change,
+// and may start a process: ask it per drive, not per file.
+func ForPath(path string) string {
 	id, err := uuidForPath(path)
 	if err != nil {
-		id = ""
+		return ""
 	}
-	r.cache[path] = id
 	return id
 }
