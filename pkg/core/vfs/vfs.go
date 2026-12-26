@@ -627,7 +627,8 @@ func (v *VFS) persist(ctx context.Context, masters []masterFile) (int, error) {
 			}
 		}
 
-		for chunk := range slices.Chunk(masters, insertChunk) {
+		// written in the order they are listed and copied in
+		for chunk := range slices.Chunk(byTime(masters), insertChunk) {
 			stmt, args, n := insertStatement(chunk, kept)
 			if n == 0 {
 				continue
@@ -651,14 +652,13 @@ const insertChunk = 50
 
 // insertStatement builds one multi-row INSERT for a chunk, skipping masters
 // in kept. n is the rows it inserts (0 = nothing to run).
-func insertStatement(chunk []masterFile, kept map[int64]bool) (stmt string, args []any, n int) {
+func insertStatement(chunk []*masterFile, kept map[int64]bool) (stmt string, args []any, n int) {
 	var b strings.Builder
 	b.WriteString(`INSERT INTO virtual_fs_entries
 		(file_id, source_path, node_id, target_path, cluster_id, location_node_id, with_photo)
 		VALUES `)
 	args = make([]any, 0, len(chunk)*7)
-	for i := range chunk {
-		m := &chunk[i]
+	for _, m := range chunk {
 		if kept[m.FileID] {
 			continue
 		}
@@ -689,30 +689,18 @@ func nullableID(id int64) any {
 
 // NodeFiles is every file proposed under node, as native paths ready to open.
 // A merged node's files still live under the folded-away folders until
-// Confirm rewrites them, so it looks under each. A flattened or deleted
-// folder's ID is still below node in the database, so its files would come
-// up twice; each is listed once. The Left out row's are the files left out.
+// Confirm rewrites them, so it looks under each. The Left out row's are the
+// files left out. All in the order they were shot (byTime).
 func NodeFiles(ctx context.Context, database *db.DB, node Node) ([]string, error) {
+	var paths []string
+	var err error
 	if node.ID == LeftOutID {
-		paths, err := leftOutPaths(ctx, database)
-		for i, p := range paths {
-			paths[i] = wspath.FromSourcePath(p)
-		}
-		return paths, err
+		paths, err = leftOutPaths(ctx, database)
+	} else {
+		paths, err = FilesUnder(ctx, node.ID, database, node.MergedIDs...)
 	}
-	var files []string
-	seen := map[string]bool{}
-	for _, id := range append([]int64{node.ID}, node.MergedIDs...) {
-		under, err := FilesUnder(ctx, id, database)
-		if err != nil {
-			return nil, err
-		}
-		for _, f := range under {
-			if !seen[f] {
-				seen[f] = true
-				files = append(files, wspath.FromSourcePath(f))
-			}
-		}
+	for i, p := range paths {
+		paths[i] = wspath.FromSourcePath(p)
 	}
-	return files, nil
+	return paths, err
 }

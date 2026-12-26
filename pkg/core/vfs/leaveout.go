@@ -789,15 +789,24 @@ func LeftOutFound(ctx context.Context, database *db.DB, lastScan int64) (n int, 
 }
 
 // leftOutPaths is every content left out and not in the library, one source
-// path for each.
+// path for each, as they were shot (byTime).
 func leftOutPaths(ctx context.Context, database *db.DB) ([]string, error) {
-	var paths []string
-	if err := database.SQL.SelectContext(ctx, &paths, `
-		SELECT MIN(fr.file_dir || '/' || fr.file_name) AS source_path
-		FROM file_registry fr JOIN file_metadata fm ON fm.file_id = fr.id
-		WHERE `+waitingLeftOut+`
-		GROUP BY fm.file_hash, fm.file_sha256 ORDER BY source_path`); err != nil {
+	var files []masterFile
+	if err := database.SQL.SelectContext(ctx, &files, masterColumns+` WHERE `+waitingLeftOut+`
+		ORDER BY fr.file_dir, fr.file_name, fr.volume_uuid`); err != nil {
 		return nil, fmt.Errorf("list the files left out: %w", err)
+	}
+	groupCaptures(ctx, files, captureKey)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	var paths []string
+	listed := map[string]bool{}
+	for _, m := range byTime(files) {
+		if !listed[m.contentID()] {
+			listed[m.contentID()] = true
+			paths = append(paths, m.absPath)
+		}
 	}
 	return paths, nil
 }

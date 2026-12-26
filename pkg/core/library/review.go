@@ -146,6 +146,8 @@ func (r *Review) Peek(ctx context.Context, node vfs.Node) (string, error) {
 
 // Files is every source file planned under node, a folder of this review's
 // tree, or left out when node is its LeftOut row, as full paths ready to open.
+// The order is the one they were shot in, by the plan's time, the files of one
+// shot together, whichever folder or device they came from; an undated one last.
 // They are read while the library can't be switched; once the plan moved on
 // (another library, a scan, a copy) the folder may not exist, so it is
 // ErrStaleReview.

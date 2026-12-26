@@ -5,6 +5,7 @@ package vfs
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"maps"
@@ -184,21 +185,25 @@ func BuildTree(ctx context.Context, database *db.DB) ([]Node, error) {
 	return finalize(root.children), nil
 }
 
-// FilesUnder returns the source paths of every file proposed under nodeID, in
-// a stable order (for the review preview).
-func FilesUnder(ctx context.Context, nodeID int64, database *db.DB) ([]string, error) {
+// FilesUnder returns the source paths of every file proposed under nodeID and
+// the folders merged into it, as they were shot (byTime).
+func FilesUnder(ctx context.Context, nodeID int64, database *db.DB, merged ...int64) ([]string, error) {
+	folders, err := json.Marshal(slices.Concat([]int64{nodeID}, merged))
+	if err != nil {
+		return nil, err
+	}
 	var paths []string
 	if err := database.SQL.SelectContext(ctx, &paths, `
 		WITH RECURSIVE sub(id) AS (
-			SELECT ?
-			UNION ALL
+			SELECT value FROM json_each(?)
+			UNION
 			SELECT fn.id FROM folder_nodes fn JOIN sub ON fn.parent_id = sub.id
 		)
 		SELECT source_path FROM virtual_fs_entries
 		WHERE `+db.PendingTransfer("file_id")+` AND node_id IN (SELECT id FROM sub)
 		AND NOT `+db.LeftOut("file_id")+`
-		ORDER BY source_path`,
-		nodeID); err != nil {
+		ORDER BY id`,
+		string(folders)); err != nil {
 		return nil, fmt.Errorf("query files under folder %d: %w", nodeID, err)
 	}
 	return paths, nil
