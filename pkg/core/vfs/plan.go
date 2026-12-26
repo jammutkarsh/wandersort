@@ -492,13 +492,6 @@ func deriveAll(ctx context.Context, masters []masterFile, cfg Config) {
 	})
 }
 
-// captureTime is when m was shot, as wall-clock time: the EXIF dates, else the
-// stored file date. CreationDate (iOS video) carries an offset, which
-// stripOffset drops so every time is read the same way.
-func (m *masterFile) captureTime() time.Time {
-	return firstTime(deref(m.DBDateTaken), stripOffset(deref(m.DBCreationDate)), deref(m.DBCreateDate), deref(m.DBMediaCreateDate), m.ModifiedAt)
-}
-
 // resolveLocations reverse-geocodes every GPS-tagged master, then folds a
 // city within range of a saved place into that place.
 func resolveLocations(ctx context.Context, masters []masterFile, cfg Config, geo *location.Resolver, log logger.Logger) {

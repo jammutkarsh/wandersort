@@ -338,7 +338,7 @@ func splitLast(p string) (dir, last string) {
 
 // masterColumns is what loadMasters and placedTimes read of a file.
 const masterColumns = `
-	SELECT fr.id, fr.volume_uuid, fr.file_dir, fr.file_name, fm.file_hash, fm.file_sha256, fr.media_type, fr.file_extension, fr.file_modified_at,
+	SELECT fr.id, fr.volume_uuid, fr.file_dir, fr.file_name, fm.file_hash, fm.file_sha256, fr.media_type, fr.file_extension, fr.file_modified_at, fr.file_mtime_ns,
 		fm.exif_image_width, fm.exif_image_height, fm.exif_orientation,
 		fm.exif_gps_latitude, fm.exif_gps_longitude,
 		fm.exif_make, fm.exif_model, fm.exif_date_time_original, fm.exif_create_date,

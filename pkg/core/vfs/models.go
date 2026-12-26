@@ -183,6 +183,7 @@ type masterFile struct {
 	MediaType         string   `db:"media_type"`
 	Extension         string   `db:"file_extension"`
 	ModifiedAt        string   `db:"file_modified_at"`
+	ModifiedNs        int64    `db:"file_mtime_ns"`
 
 	absPath   string
 	orderHash string

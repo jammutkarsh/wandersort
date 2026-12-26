@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"time"
 
 	"github.com/jammutkarsh/wandersort/pkg/classifier"
 	"github.com/jammutkarsh/wandersort/pkg/config"
+	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
 	"github.com/jammutkarsh/wandersort/pkg/db"
 	"github.com/jammutkarsh/wandersort/pkg/path"
 )
@@ -18,6 +20,9 @@ type LibraryFile struct {
 	Size       int64  `db:"file_size"`
 	ModifiedNs int64  `db:"file_mtime_ns"`    // Unix nanoseconds, 0 from a release that didn't record them
 	Modified   string `db:"file_modified_at"` // wall clock, as db.FormatTime writes it
+	// Taken is when it was shot, wall clock, as the plan has it: what to list
+	// files by. Zero when it has no date at all.
+	Taken time.Time `db:"-"`
 }
 
 // KnownFiles is where the library's files are now, opening it first: a full
@@ -69,7 +74,8 @@ func (s *Session) contents(ctx context.Context, rest func(config.Settings) (tail
 	}
 	tail, args := rest(s.Settings()) // held: no save lands before the read ends
 	rows, err := s.DB().SQL.QueryxContext(ctx, `
-		SELECT fm.file_hash, fr.file_dir, fr.file_name, fr.placed, fr.file_size, fr.file_mtime_ns, fr.file_modified_at
+		SELECT fm.file_hash, fr.file_dir, fr.file_name, fr.placed, fr.file_size, fr.file_mtime_ns, fr.file_modified_at, fr.media_type,
+			fm.exif_date_time_original, fm.exif_creation_date, fm.exif_create_date, fm.exif_media_create_date
 		FROM file_registry fr
 		JOIN file_metadata fm ON fm.file_id = fr.id
 		LEFT JOIN virtual_fs_entries vfe ON vfe.file_id = fr.id `+tail, args...)
@@ -82,8 +88,10 @@ func (s *Session) contents(ctx context.Context, rest func(config.Settings) (tail
 	for rows.Next() {
 		var row struct {
 			LibraryFile
+			vfs.Dates
 			Dir    string `db:"file_dir"`
 			Name   string `db:"file_name"`
+			Media  string `db:"media_type"`
 			Placed bool   `db:"placed"`
 		}
 		if err := rows.StructScan(&row); err != nil {
@@ -97,6 +105,9 @@ func (s *Session) contents(ctx context.Context, rest func(config.Settings) (tail
 		if row.Placed { // recorded relative to the library, which may have moved
 			row.Path = filepath.Join(dir, row.Path)
 		}
+		dates := row.Dates
+		dates.Name, dates.Media, dates.Modified, dates.ModifiedNs = row.Name, row.Media, row.LibraryFile.Modified, row.LibraryFile.ModifiedNs
+		row.Taken = dates.CaptureTime()
 		files = append(files, row.LibraryFile)
 	}
 	if err := rows.Err(); err != nil {

@@ -127,6 +127,7 @@ Settings and the plan are written together, but for folder rules, which wait for
 36a. `[A]` an iPhone's Live Photo with its photo renamed, or its video's dates removed → still one: leaving the photo out takes the video, and once copied the two are still found as a pair.
 36b. `[A]` a photo in `trip/` and the same photo with its `.MOV` and `.AAE` in `DCIM/` → the video has the photo's number and the `.AAE` is beside the photo, not in `orphan/`; also with `trip/` copied as is.
 36c. `[A]` a library made before Live Photo ids were read, its folder added again → the scan reads the ids once (the log says how many); added once more → none.
+36d. `[A]` an Android phone's video shot in the evening (`VID_20240604_233000.mp4`, no camera named in it) → in the folder of the day in its name, among the photos of that hour.
 37. `[A]` photo + same-moment iOS video (UTC `CreateDate`, offset `CreationDate`) → same day.
 38. `[A]` unpaired `.AAE` → `orphan/`, not shown in review; the Organise header counts them (`· N more to orphan`), so its total matches Copy's.
 39. `[A]` two files planned to one name → earlier capture keeps it, later gets `_2`; a capture group shares one suffix.

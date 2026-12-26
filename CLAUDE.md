@@ -77,7 +77,7 @@ One file per command, plus `app.go` (the `app` struct embedding `*library.Sessio
 
 - Hash and EXIF stay one pass (page cache). The hidden `WriteTo` in `atomicfile.ContextReader` (the hash and the copy both read through it) is load-bearing.
 - Source paths are stored byte-exact (`ToSourcePath`); library paths are NFC (`ToLibrary`).
-- Every time is wall clock with no zone: EXIF times as written, file and run times via `db.FormatTime` (`db.TimeLayout`).
+- Every time is wall clock with no zone: EXIF times as written, file and run times via `db.FormatTime` (`db.TimeLayout`). When a file was shot is one rule, `vfs.Dates.CaptureTime` (`LibraryFile.Taken` for a front end): a video with only QuickTime's CreateDate, UTC by the standard and local time from some cameras, is moved to local time only when its name's time or its last write shows by how much.
 - Placed files are never re-proposed or moved; folders holding them are never reused by a new plan.
 - Year and Month folders are fixed in review (`vfs.ErrFixedFolder`); another top folder (copy as is, Unsorted) can't be deleted from the plan (`vfs.ErrTopFolder`).
 - One day lives in exactly one date folder.
