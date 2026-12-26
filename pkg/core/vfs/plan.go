@@ -326,8 +326,20 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 	// Order by the capture group leader's time and hash, then the file's own
 	// name, never by source path, so any folder layout gives the same
 	// suffixes. A sidecar ranks with its photo, which Apple Photos pairs it
-	// with by name. Files copied as is come first: only their own folder can take
-	// a name from them.
+	// with by name. Files copied as is come first, then the sidecars put beside
+	// them: only their own folder can take a name from them.
+	broughtIn := func(m *masterFile) bool {
+		return m.MediaType == classifier.MediaTypeSidecar && len(m.sendTo) > 0 && m.with != 0
+	}
+	rank := func(m *masterFile) int {
+		switch {
+		case broughtIn(m):
+			return 1
+		case len(m.sendTo) > 0:
+			return 0
+		}
+		return 2
+	}
 	order := make([]int, len(masters))
 	for i := range order {
 		order[i] = i
@@ -335,7 +347,7 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 	slices.SortStableFunc(order, func(a, b int) int {
 		ma, mb := &masters[a], &masters[b]
 		return cmp.Or(
-			cmp.Compare(min(len(mb.sendTo), 1), min(len(ma.sendTo), 1)),
+			cmp.Compare(rank(ma), rank(mb)),
 			ma.orderTime.Compare(mb.orderTime),
 			strings.Compare(ma.orderHash, mb.orderHash),
 			strings.Compare(ma.FileName, mb.FileName),
@@ -344,9 +356,13 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 	})
 
 	// A capture group takes one suffix: the lowest number free for all members.
-	// Its part in a folder copied as is takes its own.
+	// Its part in a folder copied as is takes its own; a sidecar put beside that
+	// takes the photo's, or the next one free.
 	groupOf := func(m *masterFile) string {
-		if m.pairKey != "" && len(m.sendTo) > 0 {
+		switch {
+		case broughtIn(m):
+			return ""
+		case m.pairKey != "" && len(m.sendTo) > 0:
 			return m.pairKey + "|as is"
 		}
 		return m.pairKey
@@ -357,6 +373,7 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 			groups[k] = append(groups[k], i)
 		}
 	}
+	numberOf := map[int64]string{} // "_2", of the files copied as is
 	done := make([]bool, len(masters))
 	for _, i := range order {
 		if done[i] {
@@ -373,10 +390,21 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 		assignSuffix(taken, paths, func(k int) captureFile {
 			m := &masters[members[k]]
 			_, volume := m.source()
-			return captureFile{dirPath(m.dir) + "/" + path.SanitizeFileName(m.FileName), volume}
+			name := path.SanitizeFileName(m.FileName)
+			if broughtIn(m) {
+				ext := filepath.Ext(name)
+				name = strings.TrimSuffix(name, ext) + numberOf[m.with] + ext
+			}
+			return captureFile{dirPath(m.dir) + "/" + name, volume}
 		})
 		for k, j := range members {
-			masters[j].targetPath = paths[k]
+			m := &masters[j]
+			m.targetPath = paths[k]
+			if len(m.sendTo) > 0 {
+				name := path.SanitizeFileName(m.FileName)
+				ext := filepath.Ext(name)
+				numberOf[m.FileID] = strings.TrimSuffix(strings.TrimPrefix(m.targetPath, dirPath(m.dir)+"/"+strings.TrimSuffix(name, ext)), ext)
+			}
 		}
 	}
 }

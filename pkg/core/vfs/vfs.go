@@ -409,9 +409,9 @@ func (v *VFS) loadMasters(ctx context.Context) ([]masterFile, error) {
 // goWithCopies points each video and sidecar of masters at the photo it goes
 // with, when the plan takes that photo from another folder than the one the two
 // are together in: files, every file the plan could take, says which are. One
-// that would take a name there, but for a video with the photo's id, or that the two names wouldn't show to belong
-// together once copied, stays as it is; so does a sidecar beside another photo of
-// its capture, or in a folder copied as is.
+// that would take a name there, but for a video with the photo's id, or that the
+// two names wouldn't show to belong together once copied, stays as it is; so does
+// a sidecar beside another photo of its capture, or in a folder copied as is.
 func goWithCopies(ctx context.Context, files, masters []masterFile) {
 	photoOf := groupCaptures(ctx, files, captureKey)
 	photosOf := map[capture][]int{}

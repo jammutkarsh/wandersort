@@ -708,6 +708,48 @@ func TestAPhotoTakenFromAnotherFolderKeepsWhatGoesWithIt(t *testing.T) {
 	}
 }
 
+// A sidecar put beside its photo in a folder copied as is takes no name from the
+// files there, copied or waiting, nor the name of another photo's sidecar.
+func TestASidecarFromElsewhereLeavesAFolderCopiedAsIsItsNames(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.SendTo = []config.FolderRule{{Source: "/src/asis", SendTo: "asis"}}
+	const early = "2024:06:03 09:00:00"
+	for _, tc := range []struct {
+		name            string
+		copied, waiting []source
+		want            map[string]string // content → where it goes
+	}{
+		{
+			"the photo's own sidecar is copied",
+			[]source{{"asis/IMG_1.AAE", "its own", "", ""}},
+			[]source{{"asis/IMG_1_2.AAE", "a name with a number", "", ""}},
+			map[string]string{"its own": "asis/IMG_1.AAE", "a name with a number": "asis/IMG_1_2.AAE", "photo": "asis/IMG_1.HEIC", "sidecar": "asis/IMG_1_3.AAE"},
+		},
+		{
+			"another photo of the name is copied",
+			[]source{{"asis/IMG_1.HEIC", "older", early, ""}},
+			nil,
+			map[string]string{"older": "asis/IMG_1.HEIC", "photo": "asis/IMG_1_2.HEIC", "sidecar": "asis/IMG_1_2.AAE"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			for _, s := range tc.copied {
+				h.addSource(t, s)
+			}
+			h.build(t, cfg, nil)
+			h.copyIn(t)
+			for _, s := range append(tc.waiting, source{"asis/IMG_1.HEIC", "photo", shutter, ""}, source{"DCIM/IMG_1.HEIC", "photo", shutter, ""}, source{"DCIM/IMG_1.AAE", "sidecar", "", ""}) {
+				h.addSource(t, s)
+			}
+			h.build(t, cfg, nil)
+			if got := h.targets(t); !maps.Equal(got, tc.want) {
+				t.Errorf("the plan puts them at %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // A merge that gives a video a new number leaves its photo's name in a folder
 // copied as is.
 func TestMergeKeepsTheNamesOfAFolderCopiedAsIs(t *testing.T) {
