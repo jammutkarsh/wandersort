@@ -21,6 +21,7 @@ import (
 	"github.com/jammutkarsh/wandersort/pkg/install/installtest"
 	"github.com/jammutkarsh/wandersort/pkg/logger"
 	"github.com/jammutkarsh/wandersort/pkg/path"
+	"github.com/jammutkarsh/wandersort/pkg/volume"
 )
 
 // writeSources makes each file (slash-separated, under base) with bytes of its
@@ -307,6 +308,67 @@ func TestPreviewSettingsReplansOnlyWhenTheSaveWould(t *testing.T) {
 	}
 	if !s.Settings().Equal(saved) || !onDisk.Equal(saved) {
 		t.Error("PreviewSettings changed the library's settings")
+	}
+}
+
+// The planned one of two identical photos is deleted: the copy fails it, and
+// what the failure advises is what gets the other one copied. A scan of the
+// other's folder alone doesn't.
+func TestAdviceForADeletedPhotoWithAnotherCopy(t *testing.T) {
+	ctx := context.Background()
+	exiftool := installtest.Exiftool(t)
+	deps := workflow.Deps{
+		Exiftool: func(context.Context) (string, error) { return exiftool, nil },
+		Location: noPlaces,
+	}
+	for _, tc := range []struct{ name, deleted, rescan string }{
+		{"its folder still there", "trip/photo.jpg", "trip"},
+		{"its folder gone too, the one above scanned", "trip", "."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testSession(t)
+			base, err := path.New().RealPath(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if volume.Proven(base) == "" {
+				t.Skip("this disk's id proves nothing")
+			}
+			when := time.Date(2024, 6, 3, 12, 0, 0, 0, time.UTC)
+			writeSources(t, base, when, "trip/photo.jpg", "backup/photo (1).jpg")
+			if err := os.WriteFile(filepath.Join(base, "backup", "photo (1).jpg"), []byte("bytes of trip/photo.jpg"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			scan := func(dir string) {
+				t.Helper()
+				if _, err := s.Scan(ctx, []string{filepath.Join(base, dir)}, false, deps); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fails := func() {
+				t.Helper()
+				res, err := s.Copy(ctx, execute.Options{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				reasons := res.Failures.ByReason()
+				const advice = "Add the folder it was deleted from again"
+				if res.Failed != 1 || len(reasons) != 1 || !strings.HasPrefix(reasons[0].Next, advice) {
+					t.Fatalf("copy = %+v, failures %+v; want 1, advised %q", res.Report, reasons, advice)
+				}
+			}
+			scan(".")
+			if err := os.RemoveAll(filepath.Join(base, filepath.FromSlash(tc.deleted))); err != nil {
+				t.Fatal(err)
+			}
+			fails()
+			scan("backup")
+			fails()
+			scan(tc.rescan)
+			if res, err := s.Copy(ctx, execute.Options{}); err != nil || res.Done != 1 || res.Failed != 0 {
+				t.Errorf("after the advice: copy = %+v, %v; want the other photo copied", res.Report, err)
+			}
+		})
 	}
 }
 

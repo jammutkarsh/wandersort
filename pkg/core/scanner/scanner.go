@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,10 +31,12 @@ type Scanner struct {
 	log        logger.Logger
 	path       *path.Resolver
 	// volumeOf names the drive a path is on ("" when unknown); device tells
-	// one drive from another while walking. Tests fake both.
-	volumeOf func(path string) string
-	device   func(fs.FileInfo) (uint64, bool)
-	workers  int
+	// one drive from another while walking. provenVolumeOf is volumeOf where the
+	// name proves that very drive is there, else "". Tests fake all three.
+	volumeOf       func(path string) string
+	provenVolumeOf func(path string) string
+	device         func(fs.FileInfo) (uint64, bool)
+	workers        int
 
 	// Progress, when set, hears the path of each file the walk finds, with the run's count so far.
 	Progress func(found int, file string)
@@ -48,13 +51,14 @@ type Scanner struct {
 
 func New(db *db.DB, log logger.Logger, workers int) *Scanner {
 	return &Scanner{
-		db:         db,
-		classifier: classifier.NewFileClassifier(),
-		log:        log,
-		path:       path.New(),
-		volumeOf:   volume.New().ForPath,
-		device:     volume.Device,
-		workers:    workers,
+		db:             db,
+		classifier:     classifier.NewFileClassifier(),
+		log:            log,
+		path:           path.New(),
+		volumeOf:       volume.ForPath,
+		provenVolumeOf: volume.Proven,
+		device:         volume.Device,
+		workers:        workers,
 	}
 }
 
@@ -440,8 +444,13 @@ type sweptRoot struct {
 //   - on a different volume than the one now at root (another card mounted at
 //     the same path, or a drive mounted inside root that is unplugged now: its
 //     rows carry its own volume);
+//   - on no known volume while root's is known: they may be on a network share
+//     inside root that is offline now. They go with their folder's, once a file
+//     recorded there without a volume is seen on root's: it was root's folder,
+//     recorded before the volume could be read;
 //   - under a root that walked clean but empty while rows say it held files
-//     (an unmounted drive's mount point).
+//     (an unmounted drive's mount point), unless they were on the drive proven
+//     there now: then every one of them was deleted.
 func (s *Scanner) sweep(ctx context.Context, scan int64, r sweptRoot, gaps walkGaps) error {
 	root := r.root
 	if len(gaps.dirs)+len(gaps.files) > maxSweepGaps {
@@ -468,24 +477,36 @@ func (s *Scanner) sweep(ctx context.Context, scan int64, r sweptRoot, gaps walkG
 		unseenArgs = append(unseenArgs, f[0], f[1])
 	}
 
-	if r.seen == 0 {
-		var known int
-		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM file_registry WHERE `+underDir+unseen,
-			append([]any{trimmed, prefix, prefixEnd}, unseenArgs...)...).Scan(&known); err != nil {
-			return fmt.Errorf("sweep %q: %w", root, err)
-		}
-		if known > 0 {
-			s.log.Warn("Folder looks empty; kept its files in case the drive isn't mounted",
-				logger.UserKey, true, "path", root, "known", known)
-			return nil
-		}
+	// an empty root sweeps only rows its own drive is known to have held, and
+	// only while that very drive is proven there: asked after the walk, as one
+	// unplugged since it began leaves an empty mount folder
+	if r.seen == 0 && r.volume != "" && s.provenVolumeOf(root) != r.volume {
+		r.volume = ""
 	}
 
 	// a root whose volume can't be read may be another card at the same path:
-	// it sweeps only rows of no known volume
+	// it sweeps only rows of no known volume, r.volume being "" too
+	onVolume := `(volume_uuid = ? OR (volume_uuid = '' AND file_dir IN (
+		SELECT old.file_dir FROM file_registry old
+		JOIN file_registry seen ON seen.file_dir = old.file_dir AND seen.file_name = old.file_name
+		WHERE old.volume_uuid = '' AND old.file_dir >= ? AND old.file_dir < ? AND seen.volume_uuid = ? AND seen.last_seen_scan = ?)))`
+	volumeArgs := []any{r.volume, trimmed, prefixEnd, r.volume, scan}
+	if r.seen == 0 {
+		onVolume, volumeArgs = `(volume_uuid = ? AND volume_uuid != '')`, []any{r.volume}
+		var kept int
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM file_registry WHERE `+underDir+` AND NOT `+onVolume+unseen,
+			slices.Concat([]any{trimmed, prefix, prefixEnd}, volumeArgs, unseenArgs)...).Scan(&kept); err != nil {
+			return fmt.Errorf("sweep %q: %w", root, err)
+		}
+		if kept > 0 {
+			s.log.Warn("Folder looks empty; kept its files in case the drive isn't mounted",
+				logger.UserKey, true, "path", root, "known", kept)
+		}
+	}
+
 	query := `SELECT id FROM file_registry WHERE last_seen_scan < ? AND ` + underDir +
-		` AND volume_uuid IN ('', ?)` + unseen
-	args := append([]any{scan, trimmed, prefix, prefixEnd, r.volume}, unseenArgs...)
+		` AND ` + onVolume + unseen
+	args := slices.Concat([]any{scan, trimmed, prefix, prefixEnd}, volumeArgs, unseenArgs)
 
 	var gone []int64
 	if err := s.db.SQL.SelectContext(ctx, &gone, query, args...); err != nil {
