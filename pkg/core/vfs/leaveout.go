@@ -349,11 +349,12 @@ type shotPhoto struct {
 
 // workOutLeftOut is what left_out, less the contents being put back, keeps out:
 // the photos of one shot all or none, but one the library holds already. A
-// companion stays while another photo of its capture does or is in the library,
-// or while a file of the same content stands on its own outside the ignored
-// folders: a content is out everywhere or nowhere. A sidecar also stays where
-// the plan shows it to be a copied photo's (withCopied). A folder copied as is
-// is copied whole: every file in it stays.
+// video goes with its own photo, unless another photo of the capture stays that
+// has no video, or one is in the library. A sidecar stays while any other photo
+// of its capture does or is in the library, and where the plan shows it to be a
+// copied photo's (withCopied). Both stay while a file of the same content stands
+// on its own outside the ignored folders: a content is out everywhere or
+// nowhere. A folder copied as is is copied whole: every file in it stays.
 func workOutLeftOut(ctx context.Context, q sqlx.QueryerContext, rules []config.FolderRule, puttingBack []string) (left leftOut, err error) {
 	var list []listedContent
 	if err := sqlx.SelectContext(ctx, q, &list, `SELECT file_hash, COALESCE(shot, '') AS shot FROM left_out ORDER BY rowid`); err != nil {
@@ -385,7 +386,7 @@ func workOutLeftOut(ctx context.Context, q sqlx.QueryerContext, rules []config.F
 		WHERE fr.placed = 0 ORDER BY fr.file_dir, fr.file_name, fr.volume_uuid`); err != nil {
 		return left, fmt.Errorf("read the files not copied yet: %w", err)
 	}
-	groupCaptures(ctx, files, captureKey)
+	photoOf := groupCaptures(ctx, files, captureKey)
 	if ctx.Err() != nil {
 		return left, ctx.Err()
 	}
@@ -440,6 +441,26 @@ func workOutLeftOut(ctx context.Context, q sqlx.QueryerContext, rules []config.F
 			}
 		}
 	}
+	// a video goes with its own photo, unless another of the capture stays that
+	// has none; one the library holds, or will from a folder copied as is, stays
+	hasVideo := map[int]bool{}
+	for _, photo := range photoOf {
+		hasVideo[photo] = true
+	}
+	otherLive := otherLiveIn(files)
+	photosOf := map[capture][]int{}
+	for i := range files {
+		if m := &files[i]; m.pairKey != "" && isPhoto(m) && (!isListed(m) || asIsContents[m.contentID()] || copied.contents[m.contentID()]) {
+			photosOf[captureOf(m)] = append(photosOf[captureOf(m)], i)
+		}
+	}
+	keepsVideo := func(i int) bool {
+		v := &files[i]
+		return copied.hold(v) || slices.ContainsFunc(photosOf[captureOf(v)], func(photo int) bool {
+			own, ok := photoOf[i]
+			return ok && photo == own || !hasVideo[photo] && !otherLive(&files[photo], v)
+		})
+	}
 	// one the library holds, or will from a folder copied as is, stays, on the
 	// list or not
 	for c, photos := range photoOut {
@@ -451,20 +472,21 @@ func workOutLeftOut(ctx context.Context, q sqlx.QueryerContext, rules []config.F
 	if err != nil {
 		return left, err
 	}
-	follows := func(m *masterFile) bool {
+	follows := func(i int) bool {
+		m := &files[i]
 		c := captureOf(m)
-		if isPhoto(m) || len(photoOut[c]) == 0 || photoStays[c] {
+		if isPhoto(m) || len(photoOut[c]) == 0 {
 			return false
 		}
 		if m.MediaType == classifier.MediaTypeVideo {
-			return !copied.hold(m)
+			return !keepsVideo(i)
 		}
-		return !planned.withCopied(m, photoOut[c], copied)
+		return !photoStays[c] && !planned.withCopied(m, photoOut[c], copied)
 	}
 	ignored := config.Settings{FolderRules: rules}.IgnoredFolders()
 	stays := map[string]bool{} // contents of a file that stands on its own
 	for i := range files {
-		if m := &files[i]; !isListed(m) && !follows(m) && !under(m.FileDir, ignored) {
+		if m := &files[i]; !isListed(m) && !follows(i) && !under(m.FileDir, ignored) {
 			stays[m.contentID()] = true
 		}
 	}
@@ -472,9 +494,9 @@ func workOutLeftOut(ctx context.Context, q sqlx.QueryerContext, rules []config.F
 		switch m := &files[i]; {
 		case isListed(m):
 			left.files = append(left.files, m.FileID)
-		case follows(m) && stays[m.contentID()]:
+		case follows(i) && stays[m.contentID()]:
 			left.passedOver = append(left.passedOver, m.FileID)
-		case follows(m):
+		case follows(i):
 			left.files, left.companions = append(left.files, m.FileID), append(left.companions, m.FileID)
 		}
 	}
@@ -575,6 +597,7 @@ func groupCaptures(ctx context.Context, files []masterFile, key func(dir, name s
 // keeps its name, but for a _N, and its metadata.
 type copiedPhotos struct {
 	contents map[string]bool
+	liveIDs  map[string]bool
 	byStem   map[string][]*masterFile
 	places   map[string]bool // placeKey of each
 }
@@ -586,11 +609,14 @@ func loadCopiedPhotos(ctx context.Context, q sqlx.QueryerContext) (copiedPhotos,
 		return copiedPhotos{}, fmt.Errorf("read the photos in the library: %w", err)
 	}
 	deriveAll(ctx, files, Config{})
-	c := copiedPhotos{contents: map[string]bool{}, byStem: map[string][]*masterFile{}, places: map[string]bool{}}
+	c := copiedPhotos{contents: map[string]bool{}, liveIDs: map[string]bool{}, byStem: map[string][]*masterFile{}, places: map[string]bool{}}
 	for i := range files {
 		m := &files[i]
 		m.device = caseName(m.device)
 		c.contents[m.contentID()] = true
+		if id := m.liveID(); id != "" {
+			c.liveIDs[id] = true
+		}
 		c.places[placeKey(m.FileDir+"/"+m.FileName)] = true
 		// any _N may be the copy's or the camera's: take the name with and without
 		stem := copiedStem(m.FileName)
@@ -613,9 +639,14 @@ func copiedStem(name string) string {
 
 // hold reports whether the library holds m itself or a photo of m's capture, by
 // what captureDirs asks of one: name, and time and device where both are known.
+// For a video the Live Photo id decides, where both have one.
 // Taking one too many only copies a companion that could have stayed behind.
 func (c copiedPhotos) hold(m *masterFile) bool {
-	return c.contents[m.contentID()] || slices.ContainsFunc(c.byStem[copiedStem(m.FileName)], func(p *masterFile) bool {
+	video := m.MediaType == classifier.MediaTypeVideo
+	return c.contents[m.contentID()] || video && c.liveIDs[m.liveID()] || slices.ContainsFunc(c.byStem[copiedStem(m.FileName)], func(p *masterFile) bool {
+		if video && m.liveID() != "" && p.liveID() != "" && m.liveID() != p.liveID() {
+			return false
+		}
 		if m.device != "" && p.device != "" && m.device != p.device {
 			return false
 		}

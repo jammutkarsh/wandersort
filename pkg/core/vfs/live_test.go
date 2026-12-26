@@ -431,8 +431,8 @@ func (h *harness) items(t *testing.T, pairs []LivePair) (n int) {
 }
 
 // A pair with a file left out is no pair, at once and in the next plan. An
-// edited version goes with its original, and so do both their videos; another
-// photo of the name stays, and takes the video unless it has its own.
+// edited version goes with its original, and so do both their videos. A video goes
+// with its own photo, unless another of the name stays that has none.
 func TestLivePairsWithoutTheFilesLeftOut(t *testing.T) {
 	ctx := context.Background()
 	live := []source{{"a/IMG_1.HEIC", "photo", shutter, ""}, {"a/IMG_1.MOV", "video", shutter, ""}}
@@ -447,26 +447,30 @@ func TestLivePairsWithoutTheFilesLeftOut(t *testing.T) {
 		want  map[string]string
 		stay  []string // still copied
 		items int
+		ids   map[string]string
 	}{
-		{"the photo", live, "photo", nil, nil, 0},
-		{"the photo, its video found elsewhere too", with(source{"b/holiday.MOV", "video", shutter, ""}), "photo", nil, []string{"video"}, 1},
-		{"the video", live, "video", nil, []string{"photo"}, 1},
-		{"the original of an edit", with(edit), "photo", nil, nil, 0},
-		{"the edit", with(edit, editVideo), "edit", nil, nil, 0},
-		{"the edit's video", with(edit, editVideo), "edited video", map[string]string{"photo": "video"}, []string{"edit", "photo", "video"}, 2},
-		{"beside another photo", with(other), "photo", map[string]string{"other": "video"}, []string{"other", "video"}, 1},
+		{"the photo", live, "photo", nil, nil, 0, nil},
+		{"the photo, its video found elsewhere too", with(source{"b/holiday.MOV", "video", shutter, ""}), "photo", nil, []string{"video"}, 1, nil},
+		{"the video", live, "video", nil, []string{"photo"}, 1, nil},
+		{"the original of an edit", with(edit), "photo", nil, nil, 0, nil},
+		{"the edit", with(edit, editVideo), "edit", nil, nil, 0, nil},
+		{"the edit's video", with(edit, editVideo), "edited video", map[string]string{"photo": "video"}, []string{"edit", "photo", "video"}, 2, nil},
+		{"beside another photo", with(other), "photo", map[string]string{"other": "video"}, []string{"other", "video"}, 1, nil},
 		{
 			"beside another photo with its own video", with(other, otherVideo), "photo",
 			map[string]string{"other": "other video"},
-			[]string{"other", "other video", "video"},
-			2, // the first one's video on its own
+			[]string{"other", "other video"},
+			1, nil,
 		},
+		{"the photo that has the other's video by its id", with(other), "photo", nil, []string{"other"}, 1, map[string]string{"photo": "X", "video": "X", "other": "Y"}},
+		{"one named otherwise", []source{{"a/beach.HEIC", "photo", later, ""}, live[1]}, "photo", nil, nil, 0, map[string]string{"photo": "X", "video": "X"}},
 	} {
 		for layout, cfg := range map[string]Config{"in one folder": DefaultConfig(), "in two folders": bySourceMedia()} {
 			h := newHarness(t)
 			for _, s := range tc.files {
 				h.addSource(t, s)
 			}
+			h.giveIDs(t, tc.ids)
 			h.build(t, cfg, nil)
 			if _, err := LeaveOut(ctx, h.d, nil, []string{tc.leave}, "why"); err != nil {
 				t.Fatal(err)

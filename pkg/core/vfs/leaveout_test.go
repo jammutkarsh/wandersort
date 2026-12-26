@@ -493,15 +493,18 @@ func TestLeaveOutLooksForTheCaptureInTheLibrary(t *testing.T) {
 		taken         string
 		device, video string // models of the copied photo and of the video
 		want          []string
+		ids           [2]string // of the copied photo and of the video
 	}{
-		{"same capture", "IMG_1.JPG", "kept", shutter, "", "", []string{"sidecar", "video"}},
-		{"under a number of the copy's", "IMG_1_2.jpg", "kept", shutter, "", "", []string{"sidecar", "video"}},
-		{"with no time of its own", "IMG_1.JPG", "kept", "", "", "", []string{"sidecar", "video"}},
-		{"the photo left out itself, under another name", "beach.JPG", "edited", shutter, "", "", []string{"sidecar", "video"}},
-		{"a counter used again", "IMG_1.JPG", "kept", otherDay, "", "", nil},
-		{"the next shot", "IMG_2.JPG", "kept", shutter, "", "", nil},
-		{"another camera's", "IMG_1.JPG", "kept", shutter, "Pixel", "", []string{"video"}},
-		{"another camera's, the video not", "IMG_1.JPG", "kept", shutter, "Pixel", "iPhone", nil},
+		{"same capture", "IMG_1.JPG", "kept", shutter, "", "", []string{"sidecar", "video"}, [2]string{}},
+		{"under a number of the copy's", "IMG_1_2.jpg", "kept", shutter, "", "", []string{"sidecar", "video"}, [2]string{}},
+		{"with no time of its own", "IMG_1.JPG", "kept", "", "", "", []string{"sidecar", "video"}, [2]string{}},
+		{"the photo left out itself, under another name", "beach.JPG", "edited", shutter, "", "", []string{"sidecar", "video"}, [2]string{}},
+		{"a counter used again", "IMG_1.JPG", "kept", otherDay, "", "", nil, [2]string{}},
+		{"the next shot", "IMG_2.JPG", "kept", shutter, "", "", nil, [2]string{}},
+		{"another camera's", "IMG_1.JPG", "kept", shutter, "Pixel", "", []string{"video"}, [2]string{}},
+		{"another camera's, the video not", "IMG_1.JPG", "kept", shutter, "Pixel", "iPhone", nil, [2]string{}},
+		{"the video's own by its id", "beach.JPG", "kept", otherDay, "", "", []string{"video"}, [2]string{"X", "X"}},
+		{"another Live Photo by its id", "IMG_1.JPG", "kept", shutter, "Pixel", "", nil, [2]string{"Y", "X"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -520,6 +523,7 @@ func TestLeaveOutLooksForTheCaptureInTheLibrary(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			h.giveIDs(t, map[string]string{tc.content: tc.ids[0], "video": tc.ids[1]})
 			if _, err := h.d.SQL.Exec(`UPDATE file_registry SET placed = 1, file_dir = '2024' WHERE file_name = ?`, tc.copied); err != nil {
 				t.Fatal(err)
 			}
