@@ -552,7 +552,8 @@ func TestLivePairsOfAFolderCopiedAsIs(t *testing.T) {
 
 // The plan takes one copy of a photo, and what goes with the photo in another
 // folder goes with the copy taken: one number, one pair, its sidecar beside it.
-// A folder copied as is stays as it was.
+// A folder copied as is stays as it was, its names too: the other half may then
+// have another number, and their id still tells them for a pair.
 func TestAPhotoTakenFromAnotherFolderKeepsWhatGoesWithIt(t *testing.T) {
 	ctx := context.Background()
 	const autumn = "2024:09:09 10:00:00"
@@ -591,15 +592,15 @@ func TestAPhotoTakenFromAnotherFolderKeepsWhatGoesWithIt(t *testing.T) {
 		{
 			"the photo in a folder copied as is",
 			[]source{first, {"a/IMG_1.MOV", "first video", first.taken, ""}, {"asis/IMG_1.HEIC", "photo", shutter, ""}, photo, video, sidecar},
-			nil,
-			map[string]string{"photo": asIs + "IMG_1_2.HEIC", "video": june + "IMG_1_2.MOV", "sidecar": asIs + "IMG_1_2.AAE"},
+			map[string]string{"photo": "X", "video": "X"},
+			map[string]string{"photo": asIs + "IMG_1.HEIC", "video": june + "IMG_1_2.MOV", "sidecar": asIs + "IMG_1.AAE"},
 			pair,
 		},
 		{
 			"the video in a folder copied as is",
 			[]source{first, {"asis/IMG_1.MOV", "video", shutter, ""}, photo, video},
-			nil,
-			map[string]string{"photo": june + "IMG_1_2.HEIC", "video": asIs + "IMG_1_2.MOV"},
+			map[string]string{"photo": "X", "video": "X"},
+			map[string]string{"photo": june + "IMG_1_2.HEIC", "video": asIs + "IMG_1.MOV"},
 			pair,
 		},
 		{
@@ -688,6 +689,41 @@ func TestAPhotoTakenFromAnotherFolderKeepsWhatGoesWithIt(t *testing.T) {
 				t.Errorf("copied %v, want %v", got, tc.pairs)
 			}
 		})
+	}
+}
+
+// A merge that gives a video a new number leaves its photo's name in a folder
+// copied as is.
+func TestMergeKeepsTheNamesOfAFolderCopiedAsIs(t *testing.T) {
+	ctx := context.Background()
+	const june10 = "2024:06:10 10:00:00"
+	h := newHarness(t)
+	for _, s := range []source{
+		{"a/IMG_1.MOV", "first video", shutter, ""},
+		{"asis/IMG_1.HEIC", "photo", june10, ""},
+		{"DCIM/IMG_1.HEIC", "photo", june10, ""},
+		{"DCIM/IMG_1.MOV", "video", june10, ""},
+		{"DCIM/IMG_1.AAE", "sidecar", "", ""},
+	} {
+		h.addSource(t, s)
+	}
+	cfg := DefaultConfig()
+	cfg.SendTo = []config.FolderRule{{Source: "/src/asis", SendTo: "asis"}}
+	h.build(t, cfg, nil)
+	tree, err := BuildTree(ctx, h.d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := folderIDs(t, h.d)
+	if tree, _, err = applyEdit(tree, Edit{Op: OpMerge, Nodes: []int64{ids["2024/06_June/03"], ids["2024/06_June/10"]}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Confirm(ctx, h.d, tree); err != nil {
+		t.Fatal(err)
+	}
+	got := h.targets(t)
+	if path.Base(got["video"]) != "IMG_1_2.MOV" || got["photo"] != "asis/IMG_1.HEIC" || got["sidecar"] != "asis/IMG_1.AAE" {
+		t.Errorf("after the merge: %v; want the video numbered, and the names in asis as they were", got)
 	}
 }
 

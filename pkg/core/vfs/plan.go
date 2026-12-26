@@ -285,7 +285,7 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 	// 7. Build each targetPath: a directory per file, then a collision-free
 	// file name in it.
 	// Capture groups and Live Photo pairs span every file, sent ones too, so
-	// a pair keeps one suffix in a copy-as-is folder; a group mixes the two only
+	// a pair in a copy-as-is folder keeps one suffix. A group mixes the two only
 	// where a sidecar or video goes with a photo of another folder (goWithCopies).
 	masters = all
 	for i := range masters {
@@ -326,7 +326,8 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 	// Order by the capture group leader's time and hash, then the file's own
 	// name, never by source path, so any folder layout gives the same
 	// suffixes. A sidecar ranks with its photo, which Apple Photos pairs it
-	// with by name.
+	// with by name. Files copied as is come first: only their own folder can take
+	// a name from them.
 	order := make([]int, len(masters))
 	for i := range order {
 		order[i] = i
@@ -334,6 +335,7 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 	slices.SortStableFunc(order, func(a, b int) int {
 		ma, mb := &masters[a], &masters[b]
 		return cmp.Or(
+			cmp.Compare(min(len(mb.sendTo), 1), min(len(ma.sendTo), 1)),
 			ma.orderTime.Compare(mb.orderTime),
 			strings.Compare(ma.orderHash, mb.orderHash),
 			strings.Compare(ma.FileName, mb.FileName),
@@ -342,9 +344,16 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 	})
 
 	// A capture group takes one suffix: the lowest number free for all members.
+	// Its part in a folder copied as is takes its own.
+	groupOf := func(m *masterFile) string {
+		if m.pairKey != "" && len(m.sendTo) > 0 {
+			return m.pairKey + "|as is"
+		}
+		return m.pairKey
+	}
 	groups := map[string][]int{}
 	for _, i := range order {
-		if k := masters[i].pairKey; k != "" {
+		if k := groupOf(&masters[i]); k != "" {
 			groups[k] = append(groups[k], i)
 		}
 	}
@@ -354,7 +363,7 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 			continue
 		}
 		members := []int{i}
-		if k := masters[i].pairKey; k != "" {
+		if k := groupOf(&masters[i]); k != "" {
 			members = groups[k]
 		}
 		paths := make([]string, len(members))

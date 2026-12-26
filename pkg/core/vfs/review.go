@@ -329,6 +329,9 @@ func confirm(ctx context.Context, tx *sqlx.Tx, roots []Node) error {
 		nodeID = edits.survivor(nodeID)
 		newDir := folderPath(folders, dirs, nodeID)
 		key := captureKey(e.SourceDir, path.Base(e.SourcePath))
+		if folders[nodeID].Level == LevelSendTo {
+			key += "|as is" // numbered by itself, as the plan does
+		}
 		mv := move{
 			id: e.ID, fileID: e.FileID, source: path.Base(e.SourcePath), media: e.MediaType, leftOut: e.LeftOut,
 			captureFile: captureFile{newDir + "/" + path.Base(e.TargetPath), e.VolumeUUID},

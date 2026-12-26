@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jammutkarsh/wandersort/pkg/classifier"
+	"github.com/jammutkarsh/wandersort/pkg/config"
 
 	"github.com/jammutkarsh/wandersort/pkg/logger"
 	"golang.org/x/text/unicode/norm"
@@ -826,6 +827,27 @@ func TestBuildTargetsNumbersALivePhotoByItsID(t *testing.T) {
 	for src, want := range map[string]string{"/a/IMG_1.HEIC": "IMG_1.HEIC", "/b/IMG_1.HEIC": "IMG_1_2.HEIC", "/b/clip.MOV": "clip_2.MOV"} {
 		if base := baseOf(got, src); base != want {
 			t.Errorf("%s is named %s, want %s", src, base, want)
+		}
+	}
+}
+
+// A file copied as is has the first claim on a name in its folder, also where a
+// copied year folder was renamed to that name and takes new files too.
+func TestBuildTargetsNamesFoldersCopiedAsIsFirst(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Rules = nil
+	cfg.SendTo = []config.FolderRule{{Source: "/trip", SendTo: "trip"}}
+	cfg.placedTree = newPlacedTree([]folderRow{
+		{ID: 1, Name: "trip", Level: LevelYear, Bounds: Bounds{{Year: []int{2024}}}},
+		{ID: 2, Parent: 1, Name: "june", Level: LevelMonth, Bounds: Bounds{{Year: []int{2024}, Month: []int{6}}}},
+	})
+	got := runPlan(t, []masterFile{
+		{FileDir: "/a", FileName: "IMG_1.HEIC", FileHash: "a", MediaType: classifier.MediaTypeImage, DBDateTaken: new("2024:06:03 09:00:00")},
+		{FileDir: "/trip/june", FileName: "IMG_1.HEIC", FileHash: "b", MediaType: classifier.MediaTypeImage, DBDateTaken: new("2024:06:03 10:00:00")},
+	}, cfg)
+	for _, m := range got {
+		if want := map[string]string{"/a": "trip/june/IMG_1_2.HEIC", "/trip/june": "trip/june/IMG_1.HEIC"}[m.FileDir]; m.targetPath != want {
+			t.Errorf("the file of %s goes to %s, want %s", m.FileDir, m.targetPath, want)
 		}
 	}
 }
