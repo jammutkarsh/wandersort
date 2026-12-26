@@ -53,10 +53,10 @@ type Config struct {
 	// Placed is the library-relative path of every file already placed, loaded
 	// by Run. assignTargetPaths never hands one of these names to a new file.
 	Placed []string
-	// placedTimes is every placed file's capture time, loaded by Run. They
-	// widen clusters but never join them.
-	placedTimes []time.Time
-	ClusterGap  time.Duration // capture-time gap that starts a new event cluster
+	// placed is every dated file already placed, but those copied as is, loaded
+	// by Run. They widen clusters, stays and trips and are never moved.
+	placed     []masterFile
+	ClusterGap time.Duration // capture-time gap that starts a new event cluster
 	// Workers sizes the pool every per-master pass fans out over — deriveAll,
 	// resolveLocations and assignTargetPaths (see forEachMaster).
 	// 0 or 1 runs them inline.
@@ -67,7 +67,8 @@ type Config struct {
 	// Groups saved-place photos by date only, no location folder. See resolveLocations.
 	SavedPlacesDateOnly bool
 	// Collapses consecutive same-location days into one range folder
-	// (08/{02,03,04}/<city> → 08/02_04/<city>). See assignTargetPaths step 6.
+	// (08/{02,03,04}/<city> → 08/02_04/<city>, step 6 of assignTargetPaths),
+	// or, with no day level, into one folder over a month end (step 3b).
 	MergeSameLocationDays bool
 }
 

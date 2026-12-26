@@ -23,8 +23,10 @@ import (
 // Plan sets every master's targetPath. It touches no database and no files:
 // derive facts, resolve locations, then assignTargetPaths.
 func Plan(ctx context.Context, masters []masterFile, cfg Config, geo *location.Resolver, log logger.Logger) error {
-	deriveAll(ctx, masters, cfg)
-	resolveLocations(ctx, masters, cfg, geo, log)
+	for _, files := range [][]masterFile{masters, cfg.placed} {
+		deriveAll(ctx, files, cfg)
+		resolveLocations(ctx, files, cfg, geo, log)
+	}
 	assignTargetPaths(ctx, masters, cfg)
 	if ctx.Err() != nil { // don't leave a half-built proposal for persist to write
 		return ctx.Err()
@@ -51,7 +53,11 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 		gap = defaultClusterGap
 	}
 	sortByCaptureTime(masters)
-	placed := slices.SortedFunc(slices.Values(cfg.placedTimes), time.Time.Compare)
+	placed := make([]time.Time, len(cfg.placed))
+	for i := range cfg.placed {
+		placed[i] = cfg.placed[i].takenAt
+	}
+	slices.SortFunc(placed, time.Time.Compare)
 
 	// Placed files move a cluster's start and end, so a new file continuing a
 	// placed evening gets its month, but they are never members.
@@ -110,11 +116,13 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 	}
 
 	// 2. Title-case location and device names. Filenames are left alone.
-	forEachMaster(ctx, masters, cfg.Workers, func(_ int, m *masterFile) {
-		m.location = caseName(m.location)
-		m.city = caseName(m.city)
-		m.device = caseName(m.device)
-	})
+	for _, files := range [][]masterFile{masters, cfg.placed} {
+		forEachMaster(ctx, files, cfg.Workers, func(_ int, m *masterFile) {
+			m.location = caseName(m.location)
+			m.city = caseName(m.city)
+			m.device = caseName(m.device)
+		})
+	}
 
 	// 3. skip = collapsible levels naming at most one folder library-wide.
 	// Library-wide, not per branch, so the tree has one depth everywhere.
@@ -139,6 +147,14 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 				skip[level] = true
 			}
 		}
+	}
+
+	// 3b. A stay that runs over a month's end keeps its first day's month. With
+	// a day level step 6 does it, a day never leaving its date folder.
+	dateIdx, locIdx := slices.Index(cfg.Rules, RuleDate), slices.Index(cfg.Rules, RuleLocation)
+	daysMerge := dateIdx >= 0 && (locIdx < 0 || dateIdx <= locIdx)
+	if cfg.MergeSameLocationDays && hasLocationRule && !daysMerge {
+		keepStaysWhole(timeline(masters, cfg.placed))
 	}
 
 	// 4. SavedPlacesDateOnly drops the city folder for everyday shots, unless
@@ -188,8 +204,7 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 	// run may cross a month end; the whole run takes its first day's
 	// Year/Month. Writes dayOverride and folderDate. Location must sit at or
 	// above Date in Rules, or the range folder wouldn't contain the location.
-	dateIdx, locIdx := slices.Index(cfg.Rules, RuleDate), slices.Index(cfg.Rules, RuleLocation)
-	if cfg.MergeSameLocationDays && dateIdx >= 0 && (locIdx < 0 || dateIdx <= locIdx) {
+	if cfg.MergeSameLocationDays && daysMerge {
 		// location → calendar days present
 		days := map[string]map[int]bool{}
 		for i := range masters {

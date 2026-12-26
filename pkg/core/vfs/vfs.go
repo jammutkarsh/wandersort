@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/jmoiron/sqlx"
 
@@ -116,7 +115,7 @@ func (v *VFS) plan(ctx context.Context) ([]masterFile, error) {
 		return nil, fmt.Errorf("load placed folders: %w", err)
 	}
 	cfg.placedTree = newPlacedTree(tree)
-	if cfg.placedTimes, err = v.placedTimes(ctx); err != nil {
+	if cfg.placed, err = v.placedFiles(ctx); err != nil {
 		return nil, err
 	}
 
@@ -336,7 +335,7 @@ func splitLast(p string) (dir, last string) {
 	return p[:i], p[i+1:]
 }
 
-// masterColumns is what loadMasters and placedTimes read of a file.
+// masterColumns is what loadMasters and placedFiles read of a file.
 const masterColumns = `
 	SELECT fr.id, fr.volume_uuid, fr.file_dir, fr.file_name, fm.file_hash, fm.file_sha256, fr.media_type, fr.file_extension, fr.file_modified_at, fr.file_mtime_ns,
 		fm.exif_image_width, fm.exif_image_height, fm.exif_orientation,
@@ -346,22 +345,16 @@ const masterColumns = `
 	FROM file_registry fr
 	JOIN file_metadata fm ON fm.file_id = fr.id`
 
-// placedTimes is the capture time of every dated placed file, but those
-// copied as is: they were never sorted into an event.
-func (v *VFS) placedTimes(ctx context.Context) ([]time.Time, error) {
+// placedFiles is every dated placed file, but those copied as is: they were
+// never sorted into an event.
+func (v *VFS) placedFiles(ctx context.Context) ([]masterFile, error) {
 	var placed []masterFile
 	if err := v.db.SQL.SelectContext(ctx, &placed, masterColumns+` WHERE fr.placed = 1 AND fr.id NOT IN (
 		SELECT vfe.file_id FROM virtual_fs_entries vfe JOIN folder_nodes fn ON fn.id = vfe.node_id
 		WHERE fn.level = ?)`, LevelSendTo); err != nil {
 		return nil, fmt.Errorf("query placed files: %w", err)
 	}
-	times := make([]time.Time, 0, len(placed))
-	for i := range placed {
-		if t := placed[i].captureTime(); !t.IsZero() {
-			times = append(times, t)
-		}
-	}
-	return times, nil
+	return slices.DeleteFunc(placed, func(m masterFile) bool { return m.captureTime().IsZero() }), nil
 }
 
 // loadMasters reads every live, unplaced file with its metadata, but those
