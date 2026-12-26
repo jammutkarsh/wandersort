@@ -641,6 +641,20 @@ func TestAPhotoTakenFromAnotherFolderKeepsWhatGoesWithIt(t *testing.T) {
 			nil,
 		},
 		{
+			"beside another video of the name, by the id",
+			[]source{first, {"trip/IMG_1.HEIC", "photo", shutter, ""}, {"trip/IMG_1.MOV", "stranger", autumn, ""}, photo, video},
+			map[string]string{"photo": "X", "video": "X", "stranger": "Y"},
+			map[string]string{"photo": june + "IMG_1_2.HEIC", "stranger": "2024/09_September/09/IMG_1.MOV", "video": june + "IMG_1_2.MOV"},
+			pair,
+		},
+		{
+			"beside another video of the name and time, by the id",
+			[]source{first, {"trip/IMG_1.HEIC", "photo", shutter, ""}, {"trip/IMG_1.MOV", "stranger", shutter, ""}, photo, video},
+			map[string]string{"photo": "X", "video": "X"},
+			map[string]string{"photo": june + "IMG_1_2.HEIC", "stranger": june + "IMG_1.MOV", "video": june + "IMG_1_2.MOV"},
+			pair,
+		},
+		{
 			"an edit stays with its sidecar",
 			[]source{first, {"trip/IMG_1.HEIC", "photo", shutter, ""}, photo, {"DCIM/IMG_E1.HEIC", "edit", shutter, ""}, sidecar},
 			nil,
