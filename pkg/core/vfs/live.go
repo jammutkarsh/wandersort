@@ -1,9 +1,9 @@
 package vfs
 
-// Live Photos as one item: which photo and which video belong together, for a
-// front end that shows them so. Worked out when asked, by the plan's own rule
-// (pairLiveVideos), and stored nowhere: on disk, in the plan and in FileCount
-// they stay two files.
+// The files of one shot as one item, a Live Photo and its video too, for a front
+// end that shows them so. Worked out when asked, by the plan's own rules
+// (sameShot, pairLiveVideos), and stored nowhere: on disk, in the plan and in
+// FileCount they stay files of their own.
 
 import (
 	"cmp"
@@ -27,60 +27,114 @@ type LivePair struct {
 	Photo, Video     string
 	VideoContent     string // the video's file_hash
 	photoID, videoID int64  // their file_registry ids
-	// the stored folders holding them in the plan; 0 once copied
-	photoFolder, videoFolder int64
 }
 
-// PlannedLivePairs is every Live Photo with both files in the plan's tree
-// (BuildTree), in one folder of it or two, as source paths. A file left out, or
-// whose copy failed, is in no pair.
-func PlannedLivePairs(ctx context.Context, database *db.DB) ([]LivePair, error) {
+// Items is which files of a list a person sees as one item. A file in none of
+// it is an item of its own, but for a sidecar, which is no item.
+type Items struct {
+	Pairs []LivePair
+	Shots []Shot // Live Photos too
+}
+
+// Shot is the two files or more of one press of the shutter (sameShot): an
+// original, its RAW or JPG, its edit, and their Live Photo videos.
+type Shot struct {
+	Files   []string // native paths, the one on show first (byShow)
+	folders []int64  // the stored folder holding each in the plan; nil once copied
+	ids     []int64
+}
+
+// PlannedItems is the items of the plan's tree (BuildTree), their files in one
+// folder of it or more, as source paths. A file left out, or whose copy failed,
+// is in none.
+func PlannedItems(ctx context.Context, database *db.DB) (Items, error) {
 	var files []masterFile
 	if err := database.SQL.SelectContext(ctx, &files, masterColumns+`
 		WHERE fr.id IN (SELECT file_id FROM virtual_fs_entries)
 		AND `+db.PendingTransfer("fr.id")+` AND NOT `+db.LeftOut("fr.id")+`
 		ORDER BY fr.file_dir, fr.file_name, fr.volume_uuid`); err != nil {
-		return nil, fmt.Errorf("read the files planned: %w", err)
+		return Items{}, fmt.Errorf("read the files planned: %w", err)
 	}
 	var entries []struct {
 		FileID int64 `db:"file_id"`
 		Folder int64 `db:"node_id"`
 	}
 	if err := database.SQL.SelectContext(ctx, &entries, `SELECT file_id, node_id FROM virtual_fs_entries`); err != nil {
-		return nil, fmt.Errorf("read the planned files' folders: %w", err)
+		return Items{}, fmt.Errorf("read the planned files' folders: %w", err)
 	}
 	if err := readWith(ctx, database.SQL, files); err != nil {
-		return nil, err
+		return Items{}, err
 	}
 	folderOf := make(map[int64]int64, len(entries))
 	for _, e := range entries {
 		folderOf[e.FileID] = e.Folder
 	}
-	pairs, err := livePairs(ctx, files, captureKey)
+	items, err := itemsOf(ctx, files, captureKey)
 	if err != nil {
-		return nil, err
+		return Items{}, err
 	}
-	for i, p := range pairs {
-		pairs[i].photoFolder, pairs[i].videoFolder = folderOf[p.photoID], folderOf[p.videoID]
+	for i, shot := range items.Shots {
+		for _, id := range shot.ids {
+			items.Shots[i].folders = append(items.Shots[i].folders, folderOf[id])
+		}
 	}
-	return pairs, nil
+	return items, nil
 }
 
-// CopiedLivePairs is every Live Photo with both files in the library, in one
-// folder of it or two, as library-relative paths. The folder they were copied
-// from isn't recorded any more, so a video's photo is looked for in the whole
+// CopiedItems is the items of the library, their files in one folder of it or
+// more, as library-relative paths. The folder they were copied from isn't
+// recorded any more, so a file's shot is looked for in the whole
 // library, and a video with neither an id nor a capture time of its own is in no
 // pair: two file dates could join two strangers of one name.
-func CopiedLivePairs(ctx context.Context, database *db.DB) ([]LivePair, error) {
+func CopiedItems(ctx context.Context, database *db.DB) (Items, error) {
 	var files []masterFile
 	if err := database.SQL.SelectContext(ctx, &files, masterColumns+`
 		WHERE fr.placed = 1 ORDER BY fr.file_dir, fr.file_name`); err != nil {
-		return nil, fmt.Errorf("read the library's files: %w", err)
+		return Items{}, fmt.Errorf("read the library's files: %w", err)
 	}
 	files = slices.DeleteFunc(files, func(m masterFile) bool {
 		return m.MediaType == classifier.MediaTypeVideo && !m.hasExifTime() && m.liveID() == ""
 	})
-	return livePairs(ctx, files, func(_, name string) string { return captureStem(name) })
+	return itemsOf(ctx, files, func(_, name string) string { return captureStem(name) })
+}
+
+// itemsOf is the items of files, in path order; key is pairLiveVideos'.
+func itemsOf(ctx context.Context, files []masterFile, key func(dir, name string) string) (Items, error) {
+	pairs, err := livePairs(ctx, files, key)
+	if err != nil {
+		return Items{}, err
+	}
+	shot := shotOf(files, key)
+	at := make(map[int64]int, len(files))
+	members := map[int][]shown{} // by shot
+	for i := range files {
+		m := &files[i]
+		at[m.FileID] = i
+		if isPhoto(m) {
+			members[shot[i]] = append(members[shot[i]], shown{m, m})
+		}
+	}
+	for _, p := range pairs {
+		photo := at[p.photoID]
+		members[shot[photo]] = append(members[shot[photo]], shown{&files[at[p.videoID]], &files[photo]})
+	}
+	items := Items{Pairs: pairs}
+	for _, i := range slices.Sorted(maps.Keys(members)) {
+		if len(members[i]) < 2 {
+			continue
+		}
+		slices.SortStableFunc(members[i], byShow)
+		var s Shot
+		for _, f := range members[i] {
+			s.Files, s.ids = append(s.Files, nativePath(f.file)), append(s.ids, f.file.FileID)
+		}
+		items.Shots = append(items.Shots, s)
+	}
+	return items, nil
+}
+
+func nativePath(m *masterFile) string {
+	return filepath.Join(wspath.FromSourcePath(m.FileDir), m.FileName)
 }
 
 // livePairs pairs the videos of files, in path order, with their photos by the
@@ -109,7 +163,6 @@ func livePairs(ctx context.Context, files []masterFile, key func(dir, name strin
 		return cmp.Or(cmp.Compare(byName(a), byName(b)), cmp.Compare(otherFolder(a), otherFolder(b)),
 			cmp.Compare(otherName(&files[a], &files[photoOf[a]]), otherName(&files[b], &files[photoOf[b]])))
 	})
-	fullPath := func(m *masterFile) string { return filepath.Join(wspath.FromSourcePath(m.FileDir), m.FileName) }
 	var pairs []LivePair
 	paired := map[int]bool{} // photos
 	for _, v := range videos {
@@ -119,7 +172,7 @@ func livePairs(ctx context.Context, files []masterFile, key func(dir, name strin
 			continue
 		}
 		paired[photoOf[v]] = true
-		pairs = append(pairs, LivePair{Photo: fullPath(photo), Video: fullPath(video), VideoContent: video.FileHash, photoID: photo.FileID, videoID: video.FileID})
+		pairs = append(pairs, LivePair{Photo: nativePath(photo), Video: nativePath(video), VideoContent: video.FileHash, photoID: photo.FileID, videoID: video.FileID})
 	}
 	return pairs, nil
 }
@@ -211,9 +264,9 @@ func PlannedSidecars(ctx context.Context, database *db.DB) (map[int64]int, error
 }
 
 // ItemCounts is how many items each folder of tree holds, its subfolders
-// included, by Node.ID: its files, but for sidecars, with those of pairs whose
-// two files are both there counted once. tree may carry any review edits.
-func ItemCounts(tree []Node, pairs []LivePair, sidecars map[int64]int) map[int64]int {
+// included, by Node.ID: its files, but for sidecars, with those of one shot that
+// are there counted once. tree may carry any review edits.
+func ItemCounts(tree []Node, shots []Shot, sidecars map[int64]int) map[int64]int {
 	counts := map[int64]int{}
 	chains := map[int64][]int64{} // stored folder → the tree's folders from the top down to where its files are
 	var walk func(nodes []Node, above []int64)
@@ -234,9 +287,15 @@ func ItemCounts(tree []Node, pairs []LivePair, sidecars map[int64]int) map[int64
 			counts[id] -= files
 		}
 	}
-	for _, p := range pairs {
-		for _, id := range commonChain(chains[p.photoFolder], chains[p.videoFolder]) {
-			counts[id]--
+	for _, shot := range shots {
+		files := map[int64]int{} // of the shot, in each folder
+		for _, folder := range shot.folders {
+			for _, id := range chains[folder] {
+				files[id]++
+			}
+		}
+		for id, n := range files {
+			counts[id] -= n - 1
 		}
 	}
 	return counts

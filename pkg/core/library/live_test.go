@@ -6,7 +6,10 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/jammutkarsh/wandersort/pkg/core/execute"
 	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
@@ -94,6 +97,104 @@ func TestLiveVideosFromReviewToLibrary(t *testing.T) {
 			if got, err := os.ReadFile(file); err != nil || string(got) != bytes {
 				t.Errorf("%s holds %q, %v; want %q", file, got, err, bytes)
 			}
+		}
+	}
+}
+
+// The files of one shot are one item, before a copy and after: the edit on show,
+// else the JPG or HEIC, else the RAW, with the video that is the edit's if it has
+// one. A photo of another moment under the same name is an item of its own.
+func TestShotsFromReviewToLibrary(t *testing.T) {
+	ctx := context.Background()
+	base, err := path.New().RealPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, scan := scanned(t, base,
+		"trip/IMG_1.dng", "trip/IMG_1.heic", "trip/IMG_1.mov", "trip/IMG_E1.heic",
+		"trip/IMG_2.heic", "trip/IMG_2.mov", "trip/IMG_E2.heic", "trip/IMG_E2.mov",
+		"trip/IMG_3.dng", "trip/IMG_3.jpg", "trip/IMG_3.aae",
+		"trip/IMG_4.heic", "trip/IMG_E4.heic", "trip/lake.jpg")
+	if _, err := s.DB().SQL.Exec(`UPDATE file_metadata SET exif_date_time_original = (SELECT '2024:06:03 12:0' || CASE file_name
+			WHEN 'IMG_E4.heic' THEN '9' WHEN 'lake.jpg' THEN '0' ELSE replace(substr(file_name, 5, 1), 'E', substr(file_name, 6, 1)) END || ':00'
+			FROM file_registry WHERE id = file_id)
+		WHERE file_id IN (SELECT id FROM file_registry WHERE media_type != 'SIDECAR')`); err != nil {
+		t.Fatal(err)
+	}
+	scan() // plans by those times
+	shots := [][]string{
+		{"IMG_E1.heic", "IMG_1.heic", "IMG_1.dng", "IMG_1.mov"},
+		{"IMG_E2.heic", "IMG_2.heic", "IMG_E2.mov", "IMG_2.mov"},
+		{"IMG_3.jpg", "IMG_3.dng"},
+	}
+	plays := map[string]string{
+		"IMG_E1.heic": "IMG_1.mov", "IMG_1.heic": "IMG_1.mov", "IMG_1.dng": "IMG_1.mov",
+		"IMG_E2.heic": "IMG_E2.mov", "IMG_2.heic": "IMG_2.mov",
+	}
+	check := func(when string, got map[string][]string, videos map[string]LiveVideo) {
+		t.Helper()
+		found := map[string][]string{}
+		for f, files := range got {
+			var names []string
+			for _, o := range files {
+				names = append(names, filepath.Base(o))
+				if _, err := os.Stat(o); err != nil {
+					t.Errorf("%s: %v", when, err)
+				}
+			}
+			found[filepath.Base(f)] = names
+		}
+		want := map[string][]string{}
+		for _, files := range shots {
+			for _, f := range files {
+				want[f] = files
+			}
+		}
+		if !maps.EqualFunc(found, want, slices.Equal) {
+			t.Errorf("%s: shots %v, want %v", when, found, want)
+		}
+		playing := map[string]string{}
+		for photo, v := range videos {
+			playing[filepath.Base(photo)] = filepath.Base(v.Path)
+			if v.Content != contentOf(t, s, filepath.Base(v.Path)) {
+				t.Errorf("%s: %s plays the content %s", when, photo, v.Content)
+			}
+		}
+		if !maps.Equal(playing, plays) {
+			t.Errorf("%s: photos play %v, want %v", when, playing, plays)
+		}
+	}
+	r := openReview(t, s)
+	planned, err := r.Shots(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	videos, err := r.LiveVideos(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("planned", planned, videos)
+	tree := r.Tree()
+	counts, err := r.ItemCounts(ctx, tree)
+	if err != nil || tree[0].FileCount != 14 || counts[tree[0].ID] != 6 {
+		t.Errorf("%d files, %d items, %v; want 14 files, three shots and three photos", tree[0].FileCount, counts[tree[0].ID], err)
+	}
+
+	if _, err := s.Copy(ctx, execute.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	dir, copied, videos, err := s.CopiedShots(ctx)
+	if err != nil || dir != s.OutputDir() {
+		t.Fatalf("CopiedShots of %q: %v", dir, err)
+	}
+	check("copied", copied, videos)
+	_, files, err := s.PlannedAndCopied(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if minute := strings.TrimPrefix(f.Taken.Format(time.DateTime), "2024-06-03 12:0"); filepath.Base(f.Path) == "IMG_E4.heic" && minute != "9:00" || len(minute) != 4 {
+			t.Errorf("%s was taken %s", f.Path, f.Taken)
 		}
 	}
 }

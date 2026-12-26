@@ -1,6 +1,7 @@
 package vfs
 
-// The order a front end shows a list of files in.
+// What a front end shows of a list of files: the order they come in, and the
+// files of one shot as one item.
 
 import (
 	"cmp"
@@ -41,6 +42,34 @@ func shotOf(files []masterFile, key func(dir, name string) string) []int {
 		shot[i] = first(i)
 	}
 	return shot
+}
+
+// isEdit reports whether m is named as the edited version of a photo.
+func isEdit(m *masterFile) bool { return strings.HasPrefix(m.FileName, editPrefix) }
+
+// shown is a file of a shot, with the photo of it that places it: itself, or for
+// a Live Photo video its photo.
+type shown struct{ file, photo *masterFile }
+
+// byShow orders the files of a shot for the eye, the one on show first: the
+// edit, else the JPG or HEIC, else the RAW, then the Live Photo videos in the
+// order of their photos, so the one that plays is the edit's if it has one.
+func byShow(a, b shown) int {
+	rank := func(s shown) int {
+		r := 1
+		switch {
+		case isEdit(s.photo):
+			r = 0
+		case s.photo.MediaType == classifier.MediaTypeRaw:
+			r = 2
+		}
+		if s.file != s.photo {
+			r += 3
+		}
+		return r
+	}
+	return cmp.Or(cmp.Compare(rank(a), rank(b)),
+		strings.Compare(a.photo.FileName, b.photo.FileName), strings.Compare(a.photo.absPath, b.photo.absPath))
 }
 
 // byTime is files in the order a person sees them: as they were shot, by the

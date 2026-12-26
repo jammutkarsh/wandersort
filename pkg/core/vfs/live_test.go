@@ -52,6 +52,16 @@ func (h *harness) copyIn(t *testing.T, contents ...string) {
 	}
 }
 
+func plannedPairs(ctx context.Context, d *db.DB) ([]LivePair, error) {
+	items, err := PlannedItems(ctx, d)
+	return items.Pairs, err
+}
+
+func copiedPairs(ctx context.Context, d *db.DB) ([]LivePair, error) {
+	items, err := CopiedItems(ctx, d)
+	return items.Pairs, err
+}
+
 // contents is pairs as photo content → video content.
 func (h *harness) contents(t *testing.T, pairs []LivePair, err error) map[string]string {
 	t.Helper()
@@ -159,15 +169,15 @@ func TestLivePairs(t *testing.T) {
 					h.addSource(t, s)
 				}
 				h.build(t, cfg, nil)
-				pairs, err := PlannedLivePairs(ctx, h.d)
+				pairs, err := plannedPairs(ctx, h.d)
 				if got := h.contents(t, pairs, err); !maps.Equal(got, tc.want) {
 					t.Errorf("planned: %v, want %v", got, tc.want)
 				}
 				h.copyIn(t)
-				if pairs, err := PlannedLivePairs(ctx, h.d); err != nil || len(pairs) != 0 {
+				if pairs, err := plannedPairs(ctx, h.d); err != nil || len(pairs) != 0 {
 					t.Errorf("once copied, still planned: %v, %v", pairs, err)
 				}
-				pairs, err = CopiedLivePairs(ctx, h.d)
+				pairs, err = copiedPairs(ctx, h.d)
 				if got := h.contents(t, pairs, err); !maps.Equal(got, tc.want) {
 					t.Errorf("copied: %v, want %v", got, tc.want)
 				}
@@ -199,11 +209,11 @@ func TestLivePairsNeedOneCameraAndARealTime(t *testing.T) {
 			t.Fatal(err)
 		}
 		h.build(t, DefaultConfig(), nil)
-		if pairs, err := PlannedLivePairs(ctx, h.d); err != nil || len(pairs) != tc.planned {
+		if pairs, err := plannedPairs(ctx, h.d); err != nil || len(pairs) != tc.planned {
 			t.Errorf("%s: planned %v, %v; want %d", tc.name, pairs, err, tc.planned)
 		}
 		h.copyIn(t)
-		if pairs, err := CopiedLivePairs(ctx, h.d); err != nil || len(pairs) != tc.copied {
+		if pairs, err := copiedPairs(ctx, h.d); err != nil || len(pairs) != tc.copied {
 			t.Errorf("%s: copied %v, %v; want %d", tc.name, pairs, err, tc.copied)
 		}
 	}
@@ -274,12 +284,12 @@ func TestLivePairsByTheirID(t *testing.T) {
 			}
 			h.giveIDs(t, tc.ids)
 			h.build(t, cfg, nil)
-			pairs, err := PlannedLivePairs(ctx, h.d)
+			pairs, err := plannedPairs(ctx, h.d)
 			if got := h.contents(t, pairs, err); !maps.Equal(got, tc.want) {
 				t.Errorf("%s %s, planned: %v, want %v", tc.name, layout, got, tc.want)
 			}
 			h.copyIn(t)
-			pairs, err = CopiedLivePairs(ctx, h.d)
+			pairs, err = copiedPairs(ctx, h.d)
 			if got := h.contents(t, pairs, err); !maps.Equal(got, tc.want) {
 				t.Errorf("%s %s, copied: %v, want %v", tc.name, layout, got, tc.want)
 			}
@@ -298,7 +308,7 @@ func TestLivePairsByIDShareASourceFolder(t *testing.T) {
 	h.addSource(t, source{"c/IMG_9.MOV", "edited video", shutter, ""})
 	h.giveIDs(t, map[string]string{"photo": "X", "video": "X", "edit": "X", "edited video": "X"})
 	h.build(t, DefaultConfig(), nil)
-	pairs, err := PlannedLivePairs(ctx, h.d)
+	pairs, err := plannedPairs(ctx, h.d)
 	if got, want := h.contents(t, pairs, err), map[string]string{"edit": "edited video"}; !maps.Equal(got, want) {
 		t.Errorf("planned: %v, want %v", got, want)
 	}
@@ -326,12 +336,12 @@ func TestLivePairsOfTwoPhonesInOneFolder(t *testing.T) {
 			t.Fatal(err)
 		}
 		h.build(t, DefaultConfig(), nil)
-		pairs, err := PlannedLivePairs(ctx, h.d)
+		pairs, err := plannedPairs(ctx, h.d)
 		if got := h.contents(t, pairs, err); !maps.Equal(got, tc.want) {
 			t.Errorf("%s, planned: %v, want %v", tc.name, got, tc.want)
 		}
 		h.copyIn(t)
-		pairs, err = CopiedLivePairs(ctx, h.d)
+		pairs, err = copiedPairs(ctx, h.d)
 		if got := h.contents(t, pairs, err); !maps.Equal(got, tc.want) {
 			t.Errorf("%s, copied: %v, want %v", tc.name, got, tc.want)
 		}
@@ -351,7 +361,7 @@ func TestPlannedLivePairsShareASourceFolder(t *testing.T) {
 		h.addSource(t, s)
 	}
 	h.build(t, DefaultConfig(), nil)
-	if pairs, err := PlannedLivePairs(context.Background(), h.d); err != nil || len(pairs) != 0 {
+	if pairs, err := plannedPairs(context.Background(), h.d); err != nil || len(pairs) != 0 {
 		t.Errorf("pairs = %v, %v; want none", pairs, err)
 	}
 }
@@ -376,7 +386,7 @@ func TestCopiedLivePairsLookInTheirOwnFolderFirst(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	pairs, err := CopiedLivePairs(context.Background(), h.d)
+	pairs, err := copiedPairs(context.Background(), h.d)
 	if got, want := h.contents(t, pairs, err), map[string]string{"photo 2": "video 2"}; !maps.Equal(got, want) {
 		t.Errorf("pairs = %v, want %v", got, want)
 	}
@@ -391,11 +401,11 @@ func TestLivePairsWaitForBothFiles(t *testing.T) {
 	h.addSource(t, source{"a/IMG_1.MOV", "video", shutter, ""})
 	h.build(t, DefaultConfig(), nil)
 	h.copyIn(t, "photo")
-	planned, err := PlannedLivePairs(ctx, h.d)
+	planned, err := plannedPairs(ctx, h.d)
 	if err != nil || len(planned) != 0 {
 		t.Errorf("planned = %v, %v; want none", planned, err)
 	}
-	if copied, err := CopiedLivePairs(ctx, h.d); err != nil || len(copied) != 0 {
+	if copied, err := copiedPairs(ctx, h.d); err != nil || len(copied) != 0 {
 		t.Errorf("copied = %v, %v; want none", copied, err)
 	}
 	// left out now, the photo stays in the library, and its video goes there too
@@ -406,14 +416,14 @@ func TestLivePairsWaitForBothFiles(t *testing.T) {
 		t.Errorf("a copy brings in %v, want the video", got)
 	}
 	h.copyIn(t, "video")
-	pairs, err := CopiedLivePairs(ctx, h.d)
+	pairs, err := copiedPairs(ctx, h.d)
 	if got := h.contents(t, pairs, err); got["photo"] != "video" {
 		t.Errorf("once both are copied: %v", got)
 	}
 }
 
 // items is how many the whole tree counts.
-func (h *harness) items(t *testing.T, pairs []LivePair) (n int) {
+func (h *harness) items(t *testing.T) (n int) {
 	t.Helper()
 	tree, err := BuildTree(context.Background(), h.d)
 	if err != nil {
@@ -423,7 +433,11 @@ func (h *harness) items(t *testing.T, pairs []LivePair) (n int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	counts := ItemCounts(tree, pairs, sidecars)
+	items, err := PlannedItems(context.Background(), h.d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := ItemCounts(tree, items.Shots, sidecars)
 	for _, top := range Shown(tree) {
 		n += counts[top.ID]
 	}
@@ -456,7 +470,7 @@ func TestLivePairsWithoutTheFilesLeftOut(t *testing.T) {
 		{"the video", live, "video", nil, []string{"photo"}, 1, nil},
 		{"the original of an edit", with(edit), "photo", nil, nil, 0, nil},
 		{"the edit", with(edit, editVideo), "edit", nil, nil, 0, nil},
-		{"the edit's video", with(edit, editVideo), "edited video", map[string]string{"photo": "video"}, []string{"edit", "photo", "video"}, 2, nil},
+		{"the edit's video", with(edit, editVideo), "edited video", map[string]string{"photo": "video"}, []string{"edit", "photo", "video"}, 1, nil},
 		{"beside another photo", with(other), "photo", map[string]string{"other": "video"}, []string{"other", "video"}, 1, nil},
 		{
 			"beside another photo with its own video", with(other, otherVideo), "photo",
@@ -478,14 +492,14 @@ func TestLivePairsWithoutTheFilesLeftOut(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, when := range []string{"at once", "after the next plan"} {
-				pairs, err := PlannedLivePairs(ctx, h.d)
+				pairs, err := plannedPairs(ctx, h.d)
 				if got := h.contents(t, pairs, err); !maps.Equal(got, tc.want) {
 					t.Errorf("%s left out %s, %s: %v, want %v", tc.name, layout, when, got, tc.want)
 				}
 				if got := h.toCopy(t); !slices.Equal(got, tc.stay) {
 					t.Errorf("%s left out %s, %s: a copy brings in %v, want %v", tc.name, layout, when, got, tc.stay)
 				}
-				if got := h.items(t, pairs); got != tc.items {
+				if got := h.items(t); got != tc.items {
 					t.Errorf("%s left out %s, %s: %d items, want %d", tc.name, layout, when, got, tc.items)
 				}
 				h.build(t, cfg, nil)
@@ -531,7 +545,7 @@ func TestLivePairsOfAFolderCopiedAsIs(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, when := range []string{"at once", "after the next plan"} {
-			pairs, err := PlannedLivePairs(ctx, h.d)
+			pairs, err := plannedPairs(ctx, h.d)
 			want := tc.planned
 			if tc.name == "the edit is" && when == "at once" {
 				want = nil // the plan has the video with the photo now left out
@@ -539,13 +553,13 @@ func TestLivePairsOfAFolderCopiedAsIs(t *testing.T) {
 			if got := h.contents(t, pairs, err); !maps.Equal(got, want) {
 				t.Errorf("%s, %s: planned %v, want %v", tc.name, when, got, want)
 			}
-			if got := h.items(t, pairs); got != tc.items {
+			if got := h.items(t); got != tc.items {
 				t.Errorf("%s, %s: %d items, want %d", tc.name, when, got, tc.items)
 			}
 			h.build(t, cfg, nil)
 		}
 		h.copyIn(t, h.toCopy(t)...)
-		pairs, err := CopiedLivePairs(ctx, h.d)
+		pairs, err := copiedPairs(ctx, h.d)
 		if got := h.contents(t, pairs, err); !maps.Equal(got, tc.copied) {
 			t.Errorf("%s: copied %v, want %v", tc.name, got, tc.copied)
 		}
@@ -677,14 +691,14 @@ func TestAPhotoTakenFromAnotherFolderKeepsWhatGoesWithIt(t *testing.T) {
 			if !maps.Equal(got, tc.want) {
 				t.Errorf("the plan puts them at %v, want %v", got, tc.want)
 			}
-			pairs, err := PlannedLivePairs(ctx, h.d)
+			pairs, err := plannedPairs(ctx, h.d)
 			got = h.contents(t, pairs, err)
 			delete(got, "first")
 			if !maps.Equal(got, tc.pairs) {
 				t.Errorf("planned %v, want %v", got, tc.pairs)
 			}
 			h.copyIn(t)
-			pairs, err = CopiedLivePairs(ctx, h.d)
+			pairs, err = copiedPairs(ctx, h.d)
 			got = h.contents(t, pairs, err)
 			delete(got, "first")
 			if !maps.Equal(got, tc.pairs) {
@@ -729,8 +743,8 @@ func TestMergeKeepsTheNamesOfAFolderCopiedAsIs(t *testing.T) {
 	}
 }
 
-// Whatever is edited, a folder counts what a reader of its files would show: all
-// but the sidecars and the videos whose photo is there. The copy keeps every pair.
+// Whatever is edited, a folder counts what a reader of its files would show: one
+// of the files of a shot that are there, and no sidecar. The copy keeps every pair.
 func TestItemCountsFollowEdits(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
@@ -739,6 +753,8 @@ func TestItemCountsFollowEdits(t *testing.T) {
 		{"a/IMG_1.MOV", "one video", "2024:06:03 10:00:00", ""},
 		{"a/IMG_2.HEIC", "two", "2024:06:10 10:00:00", ""},
 		{"a/IMG_2.MOV", "two video", "2024:06:10 10:00:01", ""},
+		{"a/IMG_1.DNG", "one, raw", "2024:06:03 10:00:00", ""},
+		{"a/IMG_E1.HEIC", "one's edit", "2024:06:03 10:00:00", ""},
 		{"a/IMG_3.HEIC", "three", "2024:06:20 10:00:00", ""},
 		{"a/IMG_4.MOV", "four", "2024:06:20 10:00:00", ""},
 		{"a/IMG_1.AAE", "one's sidecar", "", ""},
@@ -751,7 +767,8 @@ func TestItemCountsFollowEdits(t *testing.T) {
 	cfg := bySourceMedia()
 	cfg.SendTo = []config.FolderRule{{Source: "/src/asis", SendTo: "asis"}}
 	h.build(t, cfg, nil)
-	pairs, err := PlannedLivePairs(ctx, h.d)
+	planned, err := PlannedItems(ctx, h.d)
+	pairs := planned.Pairs
 	want := h.contents(t, pairs, err)
 	if len(want) != 2 {
 		t.Fatalf("pairs = %v, want two", want)
@@ -770,10 +787,12 @@ func TestItemCountsFollowEdits(t *testing.T) {
 	// check answers the count of each of ids, once every folder's is right
 	check := func(when string, ids ...int64) (got []int) {
 		t.Helper()
-		counts := ItemCounts(tree, pairs, sidecars)
-		videoOf := map[string]string{}
-		for _, p := range pairs {
-			videoOf[p.Photo] = p.Video
+		counts := ItemCounts(tree, planned.Shots, sidecars)
+		shotOf := map[string][]string{}
+		for _, shot := range planned.Shots {
+			for _, f := range shot.Files {
+				shotOf[f] = shot.Files
+			}
 		}
 		var walk func(nodes []Node)
 		walk = func(nodes []Node) {
@@ -782,10 +801,11 @@ func TestItemCountsFollowEdits(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				items := len(files)
+				items := 0
 				for _, f := range files {
-					if path.Ext(f) == ".AAE" || slices.Contains(files, videoOf[f]) {
-						items--
+					first := slices.IndexFunc(shotOf[f], func(o string) bool { return slices.Contains(files, o) })
+					if path.Ext(f) != ".AAE" && (first < 0 || shotOf[f][first] == f) {
+						items++
 					}
 				}
 				if count, ok := counts[n.ID]; !ok || count != items {
@@ -825,7 +845,7 @@ func TestItemCountsFollowEdits(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.copyIn(t)
-	copied, err := CopiedLivePairs(ctx, h.d)
+	copied, err := copiedPairs(ctx, h.d)
 	if got := h.contents(t, copied, err); !maps.Equal(got, want) {
 		t.Errorf("copied as edited: %v, want %v", got, want)
 	}
@@ -918,7 +938,7 @@ func TestMergeRenamesOnlyWhatMovedAndItsCapture(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			planned, err := PlannedLivePairs(ctx, h.d)
+			planned, err := plannedPairs(ctx, h.d)
 			pairs := h.contents(t, planned, err)
 			if err := Confirm(ctx, h.d, tree); err != nil {
 				t.Fatal(err)
@@ -937,7 +957,7 @@ func TestMergeRenamesOnlyWhatMovedAndItsCapture(t *testing.T) {
 				}
 			}
 			h.copyIn(t)
-			copied, err := CopiedLivePairs(ctx, h.d)
+			copied, err := copiedPairs(ctx, h.d)
 			if got := h.contents(t, copied, err); !maps.Equal(got, pairs) {
 				t.Errorf("copied pairs = %v, want those planned, %v", got, pairs)
 			}
@@ -974,7 +994,7 @@ func TestLivePairsCancelledAreNoAnswer(t *testing.T) {
 	}
 	h.build(t, DefaultConfig(), nil)
 	want := map[string]string{"photo": "video"}
-	for _, read := range []func(context.Context, *db.DB) ([]LivePair, error){PlannedLivePairs, CopiedLivePairs} {
+	for _, read := range []func(context.Context, *db.DB) ([]LivePair, error){plannedPairs, copiedPairs} {
 		for n := range len(files) + 1 {
 			calls := n
 			pairs, err := read(cancelledAfter{context.Background(), &calls}, h.d)
@@ -1111,7 +1131,7 @@ func TestMergeKeepsAWaitingPairBesideACopiedPhoto(t *testing.T) {
 				}
 			}
 			h.copyIn(t)
-			pairs, err := CopiedLivePairs(ctx, h.d)
+			pairs, err := copiedPairs(ctx, h.d)
 			if got := h.contents(t, pairs, err); got[tc.photo] != tc.video {
 				t.Errorf("copied pairs = %v, want %s with its %s", got, tc.photo, tc.video)
 			}

@@ -34,7 +34,7 @@ type Review struct {
 
 	// itemMu guards what itemParts reads when first asked; sidecars nil until then.
 	itemMu   sync.Mutex
-	pairs    []vfs.LivePair
+	items    vfs.Items
 	sidecars map[int64]int
 
 	// Labels are names confirmed in earlier copies, for rename completion.

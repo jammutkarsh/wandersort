@@ -93,3 +93,15 @@ func TestFilesAreListedByTime(t *testing.T) {
 		t.Errorf("left out: %v, samples %v, %v; want %v", names(files), names(row.Samples), err, want)
 	}
 }
+
+// Two cards mounted in turn at one path, their photos of one name and moment, are
+// two photos to see, never one behind the other.
+func TestPhotosOfTwoCardsAreTwoItems(t *testing.T) {
+	h := newHarness(t)
+	h.addSource(t, source{"DCIM/IMG_1.JPG", "one", shutter, "ONE"})
+	h.addSource(t, source{"DCIM/IMG_1.JPG", "two", shutter, "TWO"})
+	h.build(t, DefaultConfig(), nil)
+	if got := h.items(t); got != 2 {
+		t.Errorf("%d items, want 2", got)
+	}
+}

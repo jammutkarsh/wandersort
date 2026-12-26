@@ -832,10 +832,13 @@ func nameKey(p string) string {
 	return strings.ToLower(norm.NFC.String(p))
 }
 
+// editPrefix starts the name an iPhone gives the edited version of a photo.
+const editPrefix = "IMG_E"
+
 // variantPrefixes fold a phone's edited/original filename markers to the
 // canonical form, so IMG_E1783 and IMG_O1783 group with IMG_1783.
 var variantPrefixes = []struct{ variant, canonical string }{
-	{"IMG_E", "IMG_"},
+	{editPrefix, "IMG_"},
 	{"IMG_O", "IMG_"},
 }
 
