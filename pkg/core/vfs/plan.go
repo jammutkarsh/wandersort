@@ -814,6 +814,7 @@ func pairLiveVideos(masters []masterFile, key func(dir, name string) string) (ph
 			best.pairKey = best.absPath // ungrouped photo: its own path names the pair
 		}
 		v.pairKey, v.orderTime, v.orderHash = best.pairKey, best.orderTime, best.orderHash
+		v.liveOf = best.FileID
 	}
 	return photoOf
 }

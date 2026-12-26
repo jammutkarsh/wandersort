@@ -76,8 +76,8 @@ func byShow(a, b shown) int {
 // plan's captureTime, never by folder or device, an undated one last. The files
 // of one shot come together, the original first, then its edit, its Live Photo
 // videos and its sidecars. files are grouped as the plan groups them
-// (groupCaptures, or planned).
-func byTime(files []masterFile) []*masterFile {
+// (groupCaptures, or planned); key is shotOf's.
+func byTime(files []masterFile, key func(dir, name string) string) []*masterFile {
 	type place struct {
 		of   *masterFile // the shot's original: its time and name place the whole shot
 		part int
@@ -93,7 +93,7 @@ func byTime(files []masterFile) []*masterFile {
 		return 0
 	}
 	original := map[int]int{} // by shot
-	shot := shotOf(files, captureKey)
+	shot := shotOf(files, key)
 	for i := range files {
 		if !isPhoto(&files[i]) {
 			continue
@@ -115,9 +115,12 @@ func byTime(files []masterFile) []*masterFile {
 		switch with := photos[m.pairKey]; {
 		case isPhoto(m):
 			of = original[shot[i]]
-		case len(with) > 0: // the photo of its own name first
-			of = with[max(slices.IndexFunc(with, func(p int) bool { return sameStem(files[p].FileName, m.FileName) }), 0)]
-			of = original[shot[of]]
+		case len(with) > 0: // the photo a video was paired with, else the one of its own name
+			own := slices.IndexFunc(with, func(p int) bool { return m.liveOf != 0 && files[p].FileID == m.liveOf })
+			if own < 0 {
+				own = max(slices.IndexFunc(with, func(p int) bool { return sameStem(files[p].FileName, m.FileName) }), 0)
+			}
+			of = original[shot[with[own]]]
 		}
 		places[i] = place{&files[of], part(m), m}
 	}

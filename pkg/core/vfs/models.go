@@ -193,6 +193,7 @@ type masterFile struct {
 	// pairKey names the capture group this file shares one _N suffix with
 	// (captureDirs, pairLiveVideos); "" = a group of one.
 	pairKey string
+	liveOf  int64 // a Live Photo video's photo, by file ID
 	// nameClash: other photos of this file's capture group wanted its names, so
 	// captureDirs parted them
 	nameClash bool
@@ -226,6 +227,7 @@ type masterFile struct {
 	// the folder_nodes rows persist linked this file to: its folder, and its
 	// location folder (0 = none)
 	nodeID, locationNodeID int64
+	entryID                int64 // the id persist gives its entry
 	placedIn               int64 // of a placed file: its folder
 	IsScreenshot           bool  `db:"is_screenshot"`
 

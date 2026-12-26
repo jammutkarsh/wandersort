@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jammutkarsh/wandersort/pkg/config"
+	"github.com/jammutkarsh/wandersort/pkg/db/dbtest"
 )
 
 // names is the file names of paths, in their order.
@@ -103,5 +104,51 @@ func TestPhotosOfTwoCardsAreTwoItems(t *testing.T) {
 	h.build(t, DefaultConfig(), nil)
 	if got := h.items(t); got != 2 {
 		t.Errorf("%d items, want 2", got)
+	}
+	tree, err := BuildTree(context.Background(), h.d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// a path opens one file, the one of the card that is in
+	if files, err := NodeFiles(context.Background(), h.d, tree[0]); err != nil || len(files) != 1 {
+		t.Errorf("Files gives %v, %v; want the path once", files, err)
+	}
+}
+
+// planned is the names of the files planned, in the order they are listed and copied.
+func (h *harness) planned(t *testing.T) []string {
+	t.Helper()
+	var paths []string
+	if err := h.d.SQL.Select(&paths, `SELECT source_path FROM virtual_fs_entries ORDER BY id`); err != nil {
+		t.Fatal(err)
+	}
+	return names(paths)
+}
+
+// A file whose copy failed takes its place in time among those found since.
+func TestAFileThatFailedToCopyIsListedByTime(t *testing.T) {
+	h := newHarness(t)
+	h.addSource(t, source{"a/evening.JPG", "evening", "2024:06:03 20:00:00", ""})
+	h.addSource(t, source{"a/morning.JPG", "morning", "2024:06:03 08:00:00", ""})
+	h.build(t, DefaultConfig(), nil)
+	dbtest.SeedTransferError(t, h.d, 1, "the drive was full")
+	h.addSource(t, source{"a/noon.JPG", "noon", "2024:06:03 12:00:00", ""})
+	h.build(t, DefaultConfig(), nil)
+	if got, want := h.planned(t), []string{"morning.JPG", "noon.JPG", "evening.JPG"}; !slices.Equal(got, want) {
+		t.Errorf("planned %v, want %v", got, want)
+	}
+}
+
+// A Live Photo's video is listed with the photo it was paired with, also when
+// another photo has its name.
+func TestALiveVideoIsListedWithItsOwnPhoto(t *testing.T) {
+	h := newHarness(t)
+	h.addSource(t, source{"a/IMG_1.DNG", "another moment", "2024:06:03 10:00:00", ""})
+	h.addSource(t, source{"a/IMG_7.JPG", "between", "2024:06:03 10:00:01", ""})
+	h.addSource(t, source{"a/IMG_E1.HEIC", "edit", "2024:06:03 10:00:04", ""})
+	h.addSource(t, source{"a/IMG_1.MOV", "edit's video", "2024:06:03 10:00:04", ""})
+	h.build(t, DefaultConfig(), nil)
+	if got, want := h.planned(t), []string{"IMG_1.DNG", "IMG_7.JPG", "IMG_E1.HEIC", "IMG_1.MOV"}; !slices.Equal(got, want) {
+		t.Errorf("planned %v, want %v", got, want)
 	}
 }

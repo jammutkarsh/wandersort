@@ -802,7 +802,7 @@ func leftOutPaths(ctx context.Context, database *db.DB) ([]string, error) {
 	}
 	var paths []string
 	listed := map[string]bool{}
-	for _, m := range byTime(files) {
+	for _, m := range byTime(files, captureKey) {
 		if !listed[m.contentID()] {
 			listed[m.contentID()] = true
 			paths = append(paths, m.absPath)

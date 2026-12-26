@@ -655,8 +655,22 @@ func (v *VFS) persist(ctx context.Context, masters []masterFile) (int, error) {
 			}
 		}
 
-		// written in the order they are listed and copied in
-		for chunk := range slices.Chunk(byTime(masters), insertChunk) {
+		// their ids are the order they are listed and copied in, a failed one's too
+		var last int64
+		if err := tx.GetContext(ctx, &last, `SELECT COALESCE(MAX(id), 0) FROM virtual_fs_entries`); err != nil {
+			return fmt.Errorf("find the last vfs entry: %w", err)
+		}
+		ordered := byTime(masters, captureKey)
+		for i, m := range ordered {
+			m.entryID = last + 1 + int64(i)
+			if !kept[m.FileID] {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE virtual_fs_entries SET id = ? WHERE file_id = ?`, m.entryID, m.FileID); err != nil {
+				return fmt.Errorf("order the vfs entry of file %d: %w", m.FileID, err)
+			}
+		}
+		for chunk := range slices.Chunk(ordered, insertChunk) {
 			stmt, args, n := insertStatement(chunk, kept)
 			if n == 0 {
 				continue
@@ -683,9 +697,9 @@ const insertChunk = 50
 func insertStatement(chunk []*masterFile, kept map[int64]bool) (stmt string, args []any, n int) {
 	var b strings.Builder
 	b.WriteString(`INSERT INTO virtual_fs_entries
-		(file_id, source_path, node_id, target_path, cluster_id, location_node_id, with_photo)
+		(id, file_id, source_path, node_id, target_path, cluster_id, location_node_id, with_photo)
 		VALUES `)
-	args = make([]any, 0, len(chunk)*7)
+	args = make([]any, 0, len(chunk)*8)
 	for _, m := range chunk {
 		if kept[m.FileID] {
 			continue
@@ -693,8 +707,8 @@ func insertStatement(chunk []*masterFile, kept map[int64]bool) (stmt string, arg
 		if n > 0 {
 			b.WriteString(",")
 		}
-		b.WriteString("(?,?,?,?,?,?,?)")
-		args = append(args, m.FileID, wspath.ToSourcePath(m.absPath), m.nodeID, wspath.ToLibrary(m.targetPath),
+		b.WriteString("(?,?,?,?,?,?,?,?)")
+		args = append(args, m.entryID, m.FileID, wspath.ToSourcePath(m.absPath), m.nodeID, wspath.ToLibrary(m.targetPath),
 			nullable(m.clusterID), nullableID(m.locationNodeID), nullableID(m.with))
 		n++
 	}
@@ -718,7 +732,8 @@ func nullableID(id int64) any {
 // NodeFiles is every file proposed under node, as native paths ready to open.
 // A merged node's files still live under the folded-away folders until
 // Confirm rewrites them, so it looks under each. The Left out row's are the
-// files left out. All in the order they were shot (byTime).
+// files left out. All in the order they were shot (byTime), a path once: of two
+// cards at one path it opens the file of the one that is in.
 func NodeFiles(ctx context.Context, database *db.DB, node Node) ([]string, error) {
 	var paths []string
 	var err error
@@ -727,8 +742,12 @@ func NodeFiles(ctx context.Context, database *db.DB, node Node) ([]string, error
 	} else {
 		paths, err = FilesUnder(ctx, node.ID, database, node.MergedIDs...)
 	}
-	for i, p := range paths {
-		paths[i] = wspath.FromSourcePath(p)
+	files, seen := make([]string, 0, len(paths)), make(map[string]bool, len(paths))
+	for _, p := range paths {
+		if !seen[p] {
+			seen[p] = true
+			files = append(files, wspath.FromSourcePath(p))
+		}
 	}
-	return paths, err
+	return files, err
 }
