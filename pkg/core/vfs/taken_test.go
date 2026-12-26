@@ -40,6 +40,7 @@ func TestCaptureTimeOfAVideoDatedInUTC(t *testing.T) {
 		"a name with PM that agrees":                    {Dates{Name: "Video 2024-06-03 at 10.00.00 PM.mp4", Modified: atOnce, ModifiedNs: atOnceNs}, "2024-06-03 22:00:00"},
 		"a name with PM, its space a narrow one":        {Dates{Name: "Video 2024-06-03 at 11.00.00\u202fPM.mp4"}, "2024-06-03 23:00:00"},
 		"a name with AM":                                {Dates{Name: "Video 2024-06-04 at 3.30.00 AM.mp4"}, "2024-06-04 03:30:00"},
+		"a number after a date is no time":              {Dates{Name: "2024-06-04 33000.mp4"}, "2024-06-03 22:00:00"},
 		"a name with 12 AM":                             {Dates{Name: "Video 2024-06-04 at 12.30.00 AM.mp4"}, "2024-06-04 00:30:00"},
 		"a name with 12 PM":                             {Dates{Name: "Video 2024-06-04 at 12.00.00 PM.mp4"}, "2024-06-04 12:00:00"},
 		"written later":                                 {Dates{Name: "MVI_0001.MOV", Modified: later, ModifiedNs: laterNs}, "2024-06-03 22:00:00"},

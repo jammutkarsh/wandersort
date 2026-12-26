@@ -71,7 +71,7 @@ func (m *masterFile) dates() Dates {
 
 // nameTime is a time of day in a file name: VID_20240604_033000.mp4, or
 // "Video 2024-06-04 at 3.30.00 AM.mp4".
-var nameTime = regexp.MustCompile(`(20\d\d)[-_.]?([01]\d)[-_.]?([0-3]\d)[-_ T]?(?:at )?([0-2]\d|\b\d)[-_.:]?([0-5]\d)[-_.:]?([0-5]\d)(?:[\s\p{Zs}]?([AaPp])[Mm]\b)?`)
+var nameTime = regexp.MustCompile(`(20\d\d)[-_.]?([01]\d)[-_.]?([0-3]\d)[-_ T]?(?:at )?(?:([0-2]\d)[-_.:]?|\b(\d)[-_.:])([0-5]\d)[-_.:]?([0-5]\d)(?:[\s\p{Zs}]?([AaPp])[Mm]\b)?`)
 
 // timeInName is the time name has; false when it has none.
 func timeInName(name string) (time.Time, bool) {
@@ -79,8 +79,8 @@ func timeInName(name string) (time.Time, bool) {
 	if m == nil {
 		return time.Time{}, false
 	}
-	at, err := time.Parse("2006 01 02 15 04 05", strings.Join(m[1:7], " "))
-	switch strings.ToUpper(m[7]) {
+	at, err := time.Parse("2006 01 02 15 04 05", strings.Join([]string{m[1], m[2], m[3], m[4] + m[5], m[6], m[7]}, " "))
+	switch strings.ToUpper(m[8]) {
 	case "A":
 		if at.Hour() == 12 {
 			at = at.Add(-12 * time.Hour)
