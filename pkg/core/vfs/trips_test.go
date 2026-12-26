@@ -175,7 +175,7 @@ func TestATripJoinsItsCopiedPart(t *testing.T) {
 		}
 		add("home.JPG", home, indore)
 		add("way.JPG", on, delhi)
-		add("one.JPG", "2023:12:29 10:00:00", panji)
+		gone := add("one.JPG", "2023:12:29 10:00:00", panji)
 		add("two.JPG", "2023:12:30 10:00:00", panji)
 		cfg := placeOnly()
 		addHomeAnchor(&cfg, "Indore", indore[0], indore[1])
@@ -196,7 +196,8 @@ func TestATripJoinsItsCopiedPart(t *testing.T) {
 			}
 			folder = renamed
 		}
-		h.copyIn(t)
+		// a photo deleted from its card isn't copied, and stays planned
+		h.copyIn(t, "hash-1", "hash-2", "hash-4")
 		// two more days on the way: the other place would be the main one now
 		late := []int64{add("late1.JPG", "2023:12:28 10:00:00", delhi), add("late2.JPG", "2024:01:01 10:00:00", delhi), add("late3.JPG", "2023:12:31 10:00:00", [2]float64{18.51957, 73.85535})}
 		back := add("back.JPG", "2024:01:02 10:00:00", indore)
@@ -206,8 +207,8 @@ func TestATripJoinsItsCopiedPart(t *testing.T) {
 				t.Errorf("planned again: %s, was %s", row.TargetPath, first[id].TargetPath)
 			}
 			dir := path.Dir(row.TargetPath)
-			if want := "2023/12_December/" + folder; slices.Contains(late, id) && dir != want {
-				t.Errorf("a late photo goes to %s, want %s", dir, want)
+			if want := "2023/12_December/" + folder; (slices.Contains(late, id) || id == gone) && dir != want {
+				t.Errorf("a photo not copied yet goes to %s, want %s", dir, want)
 			}
 			if id == back && !strings.HasPrefix(dir, "2024/01_January") {
 				t.Errorf("home again goes to %s", dir)
