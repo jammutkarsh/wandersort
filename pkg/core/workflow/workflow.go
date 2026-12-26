@@ -377,6 +377,7 @@ func (wf *Workflow) workflowPhases(res *Result, force bool) []workflowPhase {
 				if err != nil {
 					return 0, err
 				}
+				extractor.LastScan = wf.lastScan
 				if on := wf.deps.OnProgress; on != nil {
 					extractor.Progress = func(handled, total int, file, photo string) {
 						on(Progress{Phase: PhaseRead, Done: handled, Total: total, File: file, Photo: photo})

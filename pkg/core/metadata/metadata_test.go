@@ -1161,6 +1161,80 @@ func TestRunStoresTheLivePhotoID(t *testing.T) {
 	}
 }
 
+// Files an earlier version read are asked for their id once, when a scan finds
+// them again: only those an iPhone may have made, and without reading them whole.
+func TestRunAsksFilesReadBeforeForTheLivePhotoID(t *testing.T) {
+	const id = "0A1B2C3D-0000-4000-8000-00000000000F"
+	d := dbtest.New(t)
+	root := t.TempDir()
+	files := []struct {
+		name  string
+		bytes []byte // nil: not there now
+		set   string // of file_registry and file_metadata, as the scan before left them
+		want  string // NULL while not asked
+	}{
+		{"photo.jpg", appleJPEG(id), `exif_make = 'Apple'`, id},
+		{"video.mov", appleMOV(id), `exif_make = NULL`, id}, // shared, its make lost
+		{"plain.jpg", []byte("bytes"), `exif_make = 'Apple'`, ""},
+		{"camera.jpg", appleJPEG(id), `exif_make = 'Canon'`, "NULL"},
+		{"gone.jpg", nil, `exif_make = 'Apple'`, "NULL"},
+		{"copied.jpg", appleJPEG(id), `exif_make = 'Apple'`, "NULL"},
+		{"elsewhere.jpg", appleJPEG(id), `exif_make = 'Apple'`, "NULL"},
+	}
+	for i, f := range files {
+		if f.bytes != nil {
+			if err := os.WriteFile(filepath.Join(root, f.name), f.bytes, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		dbtest.SeedFile(t, d, int64(i+1), root, f.name, 1)
+		if _, err := d.SQL.Exec(`INSERT INTO file_metadata (file_id, file_hash) VALUES (?, ?)`, i+1, f.name); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.SQL.Exec(`UPDATE file_metadata SET `+f.set+` WHERE file_id = ?`, i+1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.SQL.Exec(`UPDATE file_registry SET last_seen_scan = CASE file_name WHEN 'elsewhere.jpg' THEN 4 ELSE 5 END,
+		placed = file_name = 'copied.jpg', file_extension = substr(file_name, -4)`); err != nil {
+		t.Fatal(err)
+	}
+	run := func() (asked int) {
+		t.Helper()
+		e := mustNew(t, d, installtest.Exiftool(t), 2)
+		e.LastScan = 4
+		var mu sync.Mutex
+		e.Progress = func(_, total int, _, _ string) {
+			mu.Lock()
+			defer mu.Unlock()
+			asked = total
+		}
+		if read, err := e.Run(context.Background()); err != nil || read != 0 {
+			t.Fatalf("Run = %d, %v; want no file read", read, err)
+		}
+		return asked
+	}
+	if asked := run(); asked != 4 {
+		t.Errorf("asked %d files, want the 4 this scan found that an iPhone may have made", asked)
+	}
+	for i, f := range files {
+		var got, hash string
+		if err := d.SQL.QueryRow(`SELECT COALESCE(live_photo_id, 'NULL'), file_hash FROM file_metadata WHERE file_id = ?`, i+1).Scan(&got, &hash); err != nil {
+			t.Fatal(err)
+		}
+		if got != f.want || hash != f.name {
+			t.Errorf("%s: id %q, hash %q; want id %q and the hash it had", f.name, got, hash, f.want)
+		}
+	}
+	if asked := run(); asked != 1 {
+		t.Errorf("the next scan asks %d files, want only the one it couldn't", asked)
+	}
+	var failures int
+	if err := d.SQL.Get(&failures, `SELECT count(*) FROM errors`); err != nil || failures != 0 {
+		t.Errorf("%d files count as not read (%v), want none: they were", failures, err)
+	}
+}
+
 // appleJPEG is a JPEG header holding an iPhone's maker note with id alone.
 func appleJPEG(id string) []byte {
 	be := binary.BigEndian
