@@ -550,6 +550,9 @@ func TestLeaveOutTakesTheSidecarBesideAUsedCounter(t *testing.T) {
 		{"its photo planned from another folder", []source{
 			{"DCIM/beach.HEIC", "photo", later, ""}, {"a/IMG_1.HEIC", "photo", later, ""}, {"a/IMG_1.AAE", "sidecar", "", ""},
 		}},
+		{"its photo planned from another folder under its name", []source{
+			{"trip/IMG_1.HEIC", "photo", later, ""}, {"DCIM/IMG_1.HEIC", "photo", later, ""}, {"DCIM/IMG_1.AAE", "sidecar", "", ""},
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()

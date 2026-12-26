@@ -644,6 +644,20 @@ func TestAPhotoTakenFromAnotherFolderKeepsWhatGoesWithIt(t *testing.T) {
 			map[string]string{"photo": june + "IMG_1_2.HEIC", "edit": june + "IMG_E1.HEIC", "sidecar": june + "IMG_1.AAE"},
 			nil,
 		},
+		{
+			"under another name, no id, an edit beside the video",
+			[]source{first, {"trip/IMG_9.HEIC", "photo", shutter, ""}, photo, {"DCIM/IMG_E1.HEIC", "edit", shutter, ""}, video},
+			nil,
+			map[string]string{"photo": june + "IMG_9.HEIC", "edit": june + "IMG_E1.HEIC", "video": june + "IMG_1.MOV"},
+			map[string]string{"edit": "video"},
+		},
+		{
+			"an edit's own video, both photos taken from elsewhere",
+			[]source{first, {"trip/IMG_1.HEIC", "photo", shutter, ""}, {"zoo/IMG_E1.HEIC", "edit", shutter, ""}, photo, {"DCIM/IMG_E1.HEIC", "edit", shutter, ""}, {"DCIM/IMG_E1.MOV", "video", shutter, ""}},
+			nil,
+			map[string]string{"photo": june + "IMG_1_2.HEIC", "edit": june + "IMG_E1.HEIC", "video": june + "IMG_E1.MOV"},
+			map[string]string{"edit": "video"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
