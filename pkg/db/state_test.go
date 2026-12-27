@@ -44,8 +44,7 @@ func TestForgetBeyondTheVariableLimit(t *testing.T) {
 
 // A file is changed by its size, or by its modification time moving both as an
 // instant and as wall clock. A time zone change moves only one: the wall clock
-// on APFS/NTFS, the instant on FAT/exFAT (which store wall clock). A copy on a drive
-// with coarser times is the same file.
+// on APFS/NTFS, the instant on FAT/exFAT (which store wall clock).
 func TestForgetChanged(t *testing.T) {
 	home := time.FixedZone("home", 5*3600)
 	away := time.FixedZone("away", -3*3600)
@@ -60,14 +59,8 @@ func TestForgetChanged(t *testing.T) {
 		{"unchanged", 5, stored, false, false},
 		{"zone change, instant kept (APFS)", 5, stored.In(away), false, false},
 		{"zone change, wall clock kept (FAT)", 5, time.Date(2024, 6, 1, 10, 0, 1, 123_456_789, away), false, false},
-		{"copied to exFAT (10 ms)", 5, stored.Truncate(10 * time.Millisecond), false, false},
-		{"copied to HFS+ (1 s)", 5, stored.Truncate(time.Second), false, false},
-		{"copied to FAT (2 s), then a zone change", 5, stored.Truncate(2 * time.Second).Add(8 * time.Hour).In(away), false, false},
-		{"a little later, to the nanosecond", 5, stored.Add(time.Millisecond), false, true},
-		{"another time on exFAT", 5, stored.Truncate(10 * time.Millisecond).Add(-10 * time.Millisecond), false, true},
-		{"copied to exFAT, rounded up", 5, stored.Truncate(10 * time.Millisecond).Add(10 * time.Millisecond), false, false},
-		{"later on exFAT", 5, stored.Truncate(10 * time.Millisecond).Add(20 * time.Millisecond), false, true},
-		{"a second later", 5, stored.Truncate(time.Second).Add(2 * time.Second), false, true},
+		{"same size, time cut to a whole second", 5, stored.Truncate(time.Second), false, true},
+		{"same size, time cut to 10 ms", 5, stored.Truncate(10 * time.Millisecond), false, true},
 		{"edited", 5, stored.Add(time.Hour), false, true},
 		{"resized", 6, stored, false, true},
 		{"forced", 5, stored, true, true},
@@ -96,5 +89,35 @@ func TestForgetChanged(t *testing.T) {
 				t.Errorf("forgot = %v, want %v", forgot, tt.forgets)
 			}
 		})
+	}
+}
+
+// A copy has its source's time on record, so on a drive with coarser times it is
+// the same file with what is left of that time, and no other.
+func TestSameCopy(t *testing.T) {
+	home := time.FixedZone("home", 5*3600)
+	away := time.FixedZone("away", -3*3600)
+	stored := time.Date(2024, 6, 1, 10, 0, 1, 123_456_789, home)
+	for _, tt := range []struct {
+		name string
+		size int64
+		mod  time.Time
+		want bool
+	}{
+		{"as recorded", 5, stored, true},
+		{"zone change, wall clock kept", 5, time.Date(2024, 6, 1, 10, 0, 1, 123_456_789, away), true},
+		{"on exFAT (10 ms)", 5, stored.Truncate(10 * time.Millisecond), true},
+		{"on exFAT, rounded up", 5, stored.Truncate(10 * time.Millisecond).Add(10 * time.Millisecond), true},
+		{"on HFS+ (1 s)", 5, stored.Truncate(time.Second), true},
+		{"on FAT (2 s), then a zone change", 5, stored.Truncate(2 * time.Second).Add(8 * time.Hour).In(away), true},
+		{"a little later, to the nanosecond", 5, stored.Add(time.Millisecond), false},
+		{"another time on exFAT", 5, stored.Truncate(10 * time.Millisecond).Add(-10 * time.Millisecond), false},
+		{"later on exFAT", 5, stored.Truncate(10 * time.Millisecond).Add(20 * time.Millisecond), false},
+		{"a second later", 5, stored.Truncate(time.Second).Add(2 * time.Second), false},
+		{"resized", 6, stored.Truncate(time.Second), false},
+	} {
+		if got := db.SameCopy(5, stored.UnixNano(), db.FormatTime(stored), tt.size, tt.mod); got != tt.want {
+			t.Errorf("%s: SameCopy = %v, want %v", tt.name, got, tt.want)
+		}
 	}
 }

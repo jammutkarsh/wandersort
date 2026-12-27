@@ -96,13 +96,20 @@ func ForgetIn(ctx context.Context, tx *sqlx.Tx, fileIDs []int64) error {
 // SameFile reports whether a file of size, last modified at modified, is still the
 // one recorded: of the same size, and with a modification time that is the same as
 // an instant or as wall clock (FormatTime), since a time zone change moves only one
-// of the two. A copied file has its source's time on record, which its drive may
-// keep in coarser steps (sameTime).
+// of the two. For a source, whose time was read from its own drive; a copy goes by
+// SameCopy.
 func SameFile(recordedSize, recordedNs int64, recorded string, size int64, modified time.Time) bool {
+	return size == recordedSize && (modified.UnixNano() == recordedNs || FormatTime(modified) == recorded)
+}
+
+// SameCopy is SameFile for a file copied into the library, which has its source's
+// time on record: its drive may keep that in coarser steps (sameTime). Never for a
+// source, where such a time can be an edit's that was put back in whole seconds.
+func SameCopy(recordedSize, recordedNs int64, recorded string, size int64, modified time.Time) bool {
 	if size != recordedSize {
 		return false
 	}
-	if sameTime(modified, time.Unix(0, recordedNs)) || FormatTime(modified) == recorded {
+	if SameFile(recordedSize, recordedNs, recorded, size, modified) || sameTime(modified, time.Unix(0, recordedNs)) {
 		return true
 	}
 	wall, err := time.Parse(TimeLayout, recorded)
@@ -113,11 +120,11 @@ func SameFile(recordedSize, recordedNs int64, recorded string, size int64, modif
 // timeSteps are the steps file systems keep a modification time in: exFAT, HFS+, FAT.
 var timeSteps = []time.Duration{10 * time.Millisecond, time.Second, 2 * time.Second}
 
-// sameTime reports whether a file's time is recorded, or what is left of it on a
-// drive with coarser times: a whole step, less than one from it.
+// sameTime reports whether a file's time is what is left of recorded on a drive
+// with coarser times: a whole step, less than one from it.
 func sameTime(file, recorded time.Time) bool {
 	off := file.Sub(recorded).Abs()
-	return off == 0 || slices.ContainsFunc(timeSteps, func(step time.Duration) bool {
+	return slices.ContainsFunc(timeSteps, func(step time.Duration) bool {
 		return off < step && file.Equal(file.Truncate(step))
 	})
 }
