@@ -106,7 +106,7 @@ Settings and the plan are written together, but for folder rules, which wait for
 20. `[A]` an unreadable file (`chmod 000`) → run finishes with `1 file could not be read` and exit 3, again on a second add; `admin report` ships a `READ/open/permission-denied` row; fixed and re-added → read, error row gone.
 21. `[A]` `.AAE` sidecars → no exiftool call, still a metadata row, no error row.
 22. `[H]` `esc` during Metadata, then add again → only unread files are read.
-23. `[H]` external spinning disk → `Storage detected … class=rotational concurrentReads=1`; SSD files read first in a mixed library.
+23. `[H]` external spinning disk → `Storage detected … class=rotational concurrentReads=1`, on a Mac also one that `diskutil info` gives no "Solid State" line for; SSD files read first in a mixed library.
 24. `[H]` output volume smaller than the library → "may be too small" warning at the end of the run.
 25. `[A]` add the same unchanged folder twice → identical plan, no duplicate proposals.
 25a. `[A]` a library v0.2.1-beta made, opened with this build → refused, exit 1, with a plain sentence ("Nothing in it was changed.", no `app db:`) and the `wandersort add -o … -p <its folder>,…` command naming its folder; v0.2.1-beta still opens it; that command copies its photos into a new library and `check --full` is clean.
