@@ -58,7 +58,7 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 	line := timeline(masters, cfg.placed)
 	own := ownDevices(line)
 	if hasLocationRule {
-		guessPlaces(line)
+		guessPlaces(line, own)
 	}
 
 	// 2. Cluster by capture time (one cluster ≈ one event).

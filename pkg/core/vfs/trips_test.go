@@ -251,6 +251,43 @@ func TestATripIsNotEndedByAPhoneAtHome(t *testing.T) {
 	})
 }
 
+// Near somebody else's photo, one without a place is at that place only when its own
+// phone could have been, and never ends a trip.
+func TestAGuessedPlaceIsWhereItsOwnPhoneWas(t *testing.T) {
+	const trip, home, unknown = "2023/12_December/Goa", "2023/12_December/Indore", "2023/12_December/Unknown"
+	planPhones(t, "beside a phone at home", placeOnly(), map[string][]shot{
+		"travels": {
+			{"2023-12-10 10:00", "Goa", false, trip},
+			{"2023-12-11 09:00", "Pune", false, trip},
+			{"2023-12-11 14:00", "", false, trip},
+			{"2023-12-12 10:00", "Goa", false, trip},
+			{"2023-12-13 10:00", "Goa", false, trip},
+		},
+		"stays": {
+			{"2023-12-09 10:00", "Indore", true, home},
+			{"2023-12-11 14:20", "Indore", true, home},
+			{"2023-12-12 10:10", "", false, unknown}, // beside one of the trip
+		},
+	})
+	// not when its phone leaves only later, or was away weeks before and after
+	planPhones(t, "at home beside a phone at home", placeOnly(), map[string][]shot{
+		"leaves": {{"2023-12-11 10:00", "Indore", true, home}, {"2023-12-11 14:00", "", false, home}, {"2023-12-12 10:00", "Goa", false, trip}},
+		"seldom": {
+			{"2023-11-20 10:00", "Pune", false, "2023/11_November/Pune"},
+			{"2023-12-11 14:10", "", false, home},
+			{"2024-01-20 10:00", "Pune", false, "2024/01_January/Pune"},
+		},
+		"returns": {{"2023-12-10 10:00", "Goa", false, trip}, {"2023-12-11 14:05", "", false, home}, {"2023-12-11 20:00", "Indore", true, home}},
+		"stays":   {{"2023-12-11 14:20", "Indore", true, home}},
+	})
+	// back with no photo of its own that says so: at home, and the other one's trip goes on
+	planPhones(t, "back beside a phone at home", placeOnly(), map[string][]shot{
+		"travels": {{"2023-12-10 10:00", "Pune", false, trip}, {"2023-12-12 10:00", "Goa", false, trip}, {"2023-12-13 10:00", "Goa", false, trip}},
+		"back":    {{"2023-12-10 11:00", "Pune", false, trip}, {"2023-12-11 14:00", "", false, home}},
+		"stays":   {{"2023-12-11 14:20", "Indore", true, home}},
+	})
+}
+
 // The date of a file sent or saved later says nothing of where anybody was then.
 func TestAFileDateEndsNoTripAndLendsNoPlace(t *testing.T) {
 	const trip = "2024/05_May/Goa"

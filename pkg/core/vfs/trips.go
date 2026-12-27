@@ -37,9 +37,9 @@ func timeline(masters, placed []masterFile) []*masterFile {
 	return line
 }
 
-// saysWhere reports whether m says where its phone or camera was, and when. The
-// date of a file sent or saved later does not.
-func (m *masterFile) saysWhere() bool { return m.location != "" && m.hasExifTime() }
+// saysWhere reports whether m says itself where its phone or camera was, and when.
+// The date of a file sent or saved later does not.
+func (m *masterFile) saysWhere() bool { return m.location != "" && !m.guessed && m.hasExifTime() }
 
 // around is where a file's own device was before and after it: its nearest files
 // that say it.
@@ -49,12 +49,20 @@ type around struct{ before, after *masterFile }
 // however long before.
 func (a around) wasAway() bool { return a.before != nil && !a.before.atSavedPlace }
 
+// goesAway is wasAway for where it next says it is.
+func (a around) goesAway() bool { return a.after != nil && !a.after.atSavedPlace }
+
 // home reports whether the device was at home at that time, neither coming back nor
 // leaving: what it said longer than maxTripGap before or after tells nothing.
 func (a around) home(at time.Time) bool {
 	near := func(m *masterFile) bool { return m != nil && m.takenAt.Sub(at).Abs() <= maxTripGap }
-	leaves := a.after != nil && !a.after.atSavedPlace
-	return !a.wasAway() && !leaves && (near(a.before) || near(a.after))
+	return !a.wasAway() && !a.goesAway() && (near(a.before) || near(a.after))
+}
+
+// away reports whether the device was away all along: within maxTripGap it said so
+// twice, before and after.
+func (a around) away() bool {
+	return a.wasAway() && a.goesAway() && a.after.takenAt.Sub(a.before.takenAt) <= maxTripGap
 }
 
 // ownDevices is around of each file of line, before any place is guessed. Two
@@ -81,10 +89,11 @@ func ownDevices(line []*masterFile) []around {
 // guessPlaces gives a file that doesn't say where it was shot, as one sent from
 // another phone, the place of its neighbours in time: of the nearest files that
 // say it, before and after, when they agree, or of the only one within
-// guessWithin. It is for the folder alone and written nowhere. A file dated by
-// when it was saved is not guessed and lends no place: that says when it was
-// received.
-func guessPlaces(line []*masterFile) {
+// guessWithin; own is ownDevices of line, and home is not guessed for a file whose
+// own device was away, nor a place away for one whose device was at home. It is for
+// the folder alone and written nowhere. A file dated by when it was saved is not
+// guessed and lends no place: that says when it was received.
+func guessPlaces(line []*masterFile, own []around) {
 	after := make([]*masterFile, len(line))
 	var next *masterFile
 	for i := len(line) - 1; i >= 0; i-- {
@@ -112,7 +121,10 @@ func guessPlaces(line []*masterFile) {
 		if from == nil || before != nil && after != nil && before.location != after.location {
 			continue
 		}
-		m.location, m.city, m.atSavedPlace = from.location, from.city, from.atSavedPlace
+		if from.atSavedPlace && own[i].away() || !from.atSavedPlace && own[i].home(m.takenAt) {
+			continue
+		}
+		m.location, m.city, m.atSavedPlace, m.guessed = from.location, from.city, from.atSavedPlace, true
 	}
 }
 
@@ -149,8 +161,10 @@ func keepStaysWhole(line []*masterFile) {
 		if !stays(m) {
 			continue
 		}
-		if day, ok := first[m.location][calendarDay(m.takenAt)]; ok && dayStart(day).Before(m.folderTime()) {
-			m.folderDate = dayStart(day)
+		if day, ok := first[m.location][calendarDay(m.takenAt)]; ok {
+			if dayStart(day).Before(m.folderTime()) {
+				m.folderDate = dayStart(day)
+			}
 		}
 	}
 }
@@ -171,7 +185,7 @@ type trip struct {
 // findTrips finds the trips in line; own is ownDevices of it. It takes no stretch
 // away longer than maxTripDays. A photo at home ends a trip only when its own
 // device was away before it: one that stays at home, or leaves later, is not back
-// from anywhere. Nor is a photo without a place of the trip when its device was at
+// from anywhere, and a guessed place proves nothing. Nor is a photo without a place of the trip when its device was at
 // home then.
 func findTrips(line []*masterFile, own []around) (trips []*trip) {
 	var away []*masterFile
@@ -192,7 +206,7 @@ func findTrips(line []*masterFile, own []around) (trips []*trip) {
 			continue
 		}
 		switch {
-		case atHome && own[i].wasAway():
+		case atHome && m.saysWhere() && own[i].wasAway():
 			end()
 			continue
 		case atHome, m.location == "" && own[i].home(m.takenAt):
@@ -215,7 +229,7 @@ func findTrips(line []*masterFile, own []around) (trips []*trip) {
 
 // gather gives every file of the trip its main place: where most of its days
 // were spent, by days with photos, then where most photos were taken. With
-// oneMonth they take the month the trip began in too, or the stay it is part of
+// oneMonth they take the month of its first photo too, or of the stay it is part of
 // (keepStaysWhole).
 func (t *trip) gather(placed *placedTree, oneMonth bool) {
 	days, files := map[string]map[int]bool{}, map[string]int{}
