@@ -235,10 +235,14 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 			}
 		}
 
-		// dayRun is the folder a merged day lands in: its label and first day
+		// dayRun is the folder a merged day lands in: its label, first and last day
 		type dayRun struct {
-			label string
-			first int
+			label       string
+			first, last int
+		}
+		hasFile := map[int]bool{} // days, placed files' too
+		for _, m := range line {
+			hasFile[calendarDay(m.takenAt)] = true
 		}
 
 		// A day lives in exactly one date folder, so every file of a day must
@@ -258,8 +262,13 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 				}
 				sort.Ints(ds)
 				// every day inside a run of 2 or more consecutive days, a day
-				// of a trip without a photo passed over
+				// of a trip without any file passed over
 				next := func(a, b int) bool {
+					for d := a + 1; d < b; d++ {
+						if hasFile[d] {
+							return false
+						}
+					}
 					return b == a+1 || trips[loc][a] != nil && trips[loc][a] == trips[loc][b]
 				}
 				for start := 0; start < len(ds); {
@@ -269,7 +278,7 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 					}
 					if end > start {
 						lo, hi := ds[start], ds[end]
-						r := dayRun{dayRange(dayStart(lo), dayStart(hi)), lo}
+						r := dayRun{dayRange(dayStart(lo), dayStart(hi)), lo, hi}
 						if runs[loc] == nil {
 							runs[loc] = map[int]dayRun{}
 						}
@@ -307,6 +316,7 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 			}
 		}
 
+		passedOver := map[dayRun]Bounds{}
 		for i := range masters {
 			m := &masters[i]
 			if !hasLocationLevel(m) || m.location == "" || broken[calendarDay(m.takenAt)] {
@@ -314,6 +324,15 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 			}
 			if r, ok := runs[m.location][calendarDay(m.takenAt)]; ok {
 				m.dayOverride, m.folderDate = r.label, dayStart(r.first)
+				if _, done := passedOver[r]; !done {
+					passedOver[r] = nil
+					for d := r.first; d <= r.last; d++ {
+						if !hasFile[d] {
+							passedOver[r] = passedOver[r].Union(Bounds{fullDate(&masterFile{takenAt: dayStart(d)})})
+						}
+					}
+				}
+				m.passedOver = passedOver[r]
 			}
 		}
 	}
@@ -1134,8 +1153,11 @@ func dirFor(m *masterFile, skip map[string]bool, cfg Config) {
 			continue // level not derivable for this file — skip the folder
 		}
 		bounds := Bounds{boundsFor(m, level)}
-		if level == RuleLocation {
+		switch level {
+		case RuleLocation:
 			bounds = append(bounds, m.stopBounds()...)
+		case RuleDate:
+			bounds = append(bounds, m.passedOver...)
 		}
 		dir = append(dir, segment{path.SanitizeSegment(seg), level, bounds})
 	}

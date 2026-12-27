@@ -214,6 +214,7 @@ type masterFile struct {
 	trip        *trip
 	stop        string
 	dayOverride string // date-level range label from assignTargetPaths step 6, e.g. "02_04"
+	passedOver  Bounds // the days of that range without any file
 	// sendTo is the folders a copy-as-is rule puts this file in, top first;
 	// nil = the layout's
 	sendTo     []string

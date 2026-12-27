@@ -210,6 +210,14 @@ func TestATripIsNotEndedByAPhoneAtHome(t *testing.T) {
 	planPhones(t, "back first", placeOnly(), map[string][]shot{
 		"first": first, "back": {{"2023-12-27 12:00", "Goa", false, goa}, {"2023-12-28 10:00", "Indore", true, home}},
 	})
+	planPhones(t, "with a day level", dateLocation(), map[string][]shot{
+		"travels": {
+			{"2024-08-01 09:00", "Indore", true, "2024/08_August/01"},
+			{"2024-08-02 10:00", "Goa", false, "2024/08_August/02/Goa"},
+			{"2024-08-04 10:00", "Goa", false, "2024/08_August/04_06/Goa"}, {"2024-08-06 10:00", "Goa", false, "2024/08_August/04_06/Goa"},
+		},
+		"stays": {{"2024-08-03 10:00", "Indore", true, "2024/08_August/03"}}, // a day is in one date folder
+	})
 	const dec = "2023/12_December/Goa"
 	planShots(t, "home for a night within a stay", placeOnly(), []shot{
 		{"2023-12-30 10:00", "Goa", false, dec}, {"2023-12-31 10:00", "Goa", false, dec},
@@ -369,6 +377,18 @@ func TestWhatIsFoundLaterOfATrip(t *testing.T) {
 			rename: dec + "10/Panjim-India",
 			late:   []photo{{"late.JPG", "2023:12:10 12:00:00", panji}},
 			want:   map[string]string{"late.JPG": dec + "10/Holiday"},
+		},
+		"a day inside the range": {
+			rules:  []string{RuleDate, RuleLocation},
+			copied: []photo{{"one.JPG", "2023:12:03 09:00:00", panji}, {"two.JPG", "2023:12:05 09:00:00", panji}},
+			late:   []photo{{"late.JPG", "2023:12:04 12:00:00", panji}, {"stop.JPG", "2023:12:04 15:00:00", delhi}, {"after.JPG", "2023:12:07 15:00:00", panji}},
+			want:   map[string]string{"one.JPG": dec + "03_05/Panjim-India", "late.JPG": dec + "03_05/Panjim-India", "stop.JPG": dec + "03_05/Panjim-India", "after.JPG": dec + "07/Panjim-India"},
+		},
+		"a day inside the range, after the year's end": {
+			rules:  []string{RuleDate, RuleLocation},
+			copied: []photo{{"one.JPG", "2023:12:31 09:00:00", panji}, {"two.JPG", "2024:01:02 09:00:00", panji}},
+			late:   []photo{{"late.JPG", "2024:01:01 12:00:00", panji}},
+			want:   map[string]string{"late.JPG": dec + "Dec_31-Jan_02/Panjim-India"},
 		},
 		"of another camera": {
 			rules:  []string{RuleDevice, RuleLocation},
