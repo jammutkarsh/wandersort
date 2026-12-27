@@ -3,6 +3,7 @@ package vfs
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"path"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"github.com/jammutkarsh/wandersort/pkg/classifier"
 	"github.com/jammutkarsh/wandersort/pkg/config"
 	"github.com/jammutkarsh/wandersort/pkg/install/installtest"
+	wspath "github.com/jammutkarsh/wandersort/pkg/path"
 )
 
 // tripLibraries is how many made-up libraries TestRandomTrips plans.
@@ -20,7 +22,8 @@ const tripLibraries = 30
 
 // Whatever two phones shot at home and away, whatever is copied, renamed and found
 // in between: a plan made again is the same, a copied file stays, the files of a
-// shot are in one folder, one that says so, a photo from home is in no trip, and a
+// shot are in one folder, one that says so, a photo from home is in no trip, one
+// without a place is where its own phone was, a trip is in the month it began, and a
 // folder copied as is keeps its files.
 func TestRandomTrips(t *testing.T) {
 	ctx := context.Background()
@@ -30,10 +33,16 @@ func TestRandomTrips(t *testing.T) {
 		name string
 		gps  [2]float64
 	}{{"Panjim, India", panji}, {"New Delhi", delhi}, {"Pune", [2]float64{18.51957, 73.85535}}}
+	var tripNames []string // the folders of a trip
+	for _, p := range away {
+		tripNames = append(tripNames, wspath.SanitizeSegment(p.name))
+	}
 	type file struct {
 		shot  int
 		at    time.Time
 		place string // "" unknown, "home"
+		phone int
+		away  bool // where it was really taken, whatever it says
 		asIs  bool
 		media string
 	}
@@ -45,17 +54,29 @@ func TestRandomTrips(t *testing.T) {
 		shots := 0
 		start := time.Date(2023, 12, 18, 0, 0, 0, 0, time.UTC)
 		// away on these days, by phone
-		trips := [][2]int{{2 + rng.IntN(4), 8 + rng.IntN(5)}, {15 + rng.IntN(3), 18 + rng.IntN(4)}}
+		trips := [][2]int{{2 + rng.IntN(4), 8 + rng.IntN(5)}, {13 + rng.IntN(4), 18 + rng.IntN(4)}}
+		var last time.Time
 		shoot := func(n int) {
 			for range n {
 				shots++
-				day, phone := rng.IntN(24), rng.IntN(4) // 0 and 1 travel, 1 without GPS, 2 stays, 3 copied as is
-				at := start.AddDate(0, 0, day).Add(time.Duration(7*60+rng.IntN(15*60)) * time.Minute)
-				f := file{shot: shots, at: at, place: "home", asIs: phone == 3, media: classifier.MediaTypeImage}
+				phone := rng.IntN(4) // 0 and 1 travel, 1 without GPS, 2 stays, 3 copied as is
+				at := start.AddDate(0, 0, rng.IntN(24)).Add(time.Duration(7*60+rng.IntN(15*60)) * time.Minute)
+				if !last.IsZero() && rng.IntN(2) == 0 { // near the one before, often another phone's
+					at = last.Add(time.Duration(rng.IntN(100)-50) * time.Minute)
+				}
+				switch leaves := start.AddDate(0, 0, trips[1][0]); shots { // an evening at home, and off in the morning
+				case 1:
+					phone, at = 2, leaves.Add(-2*time.Hour)
+				case 2:
+					phone, at = 0, leaves.Add(8*time.Hour)
+				}
+				last = at
+				day := int(at.Sub(start) / (24 * time.Hour))
+				f := file{shot: shots, at: at, place: "home", phone: phone, asIs: phone == 3, media: classifier.MediaTypeImage}
 				gps := home
 				if phone < 2 && slices.ContainsFunc(trips, func(d [2]int) bool { return day >= d[0] && day <= d[1] }) {
 					p := away[rng.IntN(len(away))]
-					f.place, gps = p.name, p.gps
+					f.place, gps, f.away = p.name, p.gps, true
 				}
 				if phone == 1 || rng.IntN(6) == 0 {
 					f.place, gps = "", [2]float64{}
@@ -121,6 +142,13 @@ func TestRandomTrips(t *testing.T) {
 					chains[n.File] = tree.chain(n.Node)
 				}
 			}
+			var says []file // the photos that say where they are, by time
+			for _, f := range files {
+				if f.place != "" && f.media == classifier.MediaTypeImage {
+					says = append(says, f)
+				}
+			}
+			slices.SortFunc(says, func(a, b file) int { return a.at.Compare(b.at) })
 			dirs := map[int]string{}
 			for id, row := range rows {
 				f := files[id]
@@ -141,8 +169,35 @@ func TestRandomTrips(t *testing.T) {
 					fail("a shot's files go to %s and %s", dir, other)
 				}
 				dirs[f.shot] = dir
-				if f.asIs || f.media != classifier.MediaTypeImage || f.place == "" {
+				if f.asIs || f.media != classifier.MediaTypeImage {
 					continue
+				}
+				inTrip := slices.ContainsFunc(chains[id], func(folder segment) bool {
+					return folder.level == RuleLocation && slices.Contains(tripNames, folder.name)
+				})
+				// what its own phone says up to it, and from it on
+				own := slices.DeleteFunc(slices.Clone(says), func(o file) bool { return o.phone != f.phone })
+				after := slices.IndexFunc(own, func(o file) bool { return !o.at.Before(f.at) })
+				before := after - 1
+				if f.place == "" {
+					if !renamed && before >= 0 && own[after].at.Sub(own[before].at) <= maxTripGap && own[before].away == own[after].away && inTrip != own[after].away {
+						fail("a photo of %s without a place, between two of its phone (away: %v), goes to %s", f.at, own[after].away, dir)
+					}
+					continue
+				}
+				if round == 0 && f.away && cfg.Rules[0] != RuleDate {
+					began, sure := f.at, true // of its trip
+					for ; before >= 0 && own[before].away; before-- {
+						sure = sure && began.Sub(own[before].at) <= maxTripGap
+						began = own[before].at
+					}
+					// a night at home doesn't end a stay
+					stay := began.Month() == time.January && slices.ContainsFunc(slices.Collect(maps.Values(files)), func(o file) bool {
+						return o.away && o.at.Month() == time.December && o.at.Day() == 31
+					})
+					if sure && !stay && !strings.HasPrefix(dir, began.Format("2006/01_January")) {
+						fail("a photo of %s, of a trip that began on %s, goes to %s", f.at, began, dir)
+					}
 				}
 				said := Constraint{Year: []int{f.at.Year()}, Month: []int{int(f.at.Month())}, Date: []int{f.at.Day()}, Location: []string{f.place}}
 				for _, folder := range chains[id] {
