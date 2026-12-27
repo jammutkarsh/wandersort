@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jmoiron/sqlx"
+
 	"github.com/jammutkarsh/wandersort/pkg/core/execute"
 	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
 	"github.com/jammutkarsh/wandersort/pkg/path"
@@ -305,5 +307,91 @@ func TestALivePhotoWithADeletedFile(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// What a review lists is known by the paths it lists, as the scan recorded it:
+// photos, RAW and videos, planned or left out, but no sidecar and nothing the library
+// holds. A path two cards share with other files is not.
+func TestContentsOfAReviewsFiles(t *testing.T) {
+	ctx := context.Background()
+	base, err := path.New().RealPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, scan := scanned(t, base, "trip/copied.jpg")
+	if _, err := s.Copy(ctx, execute.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	rels := []string{"trip/a.jpg", "trip/a.mov", "trip/a.aae", "trip/b.dng", "trip/out.jpg", "trip/shared.jpg"}
+	writeSources(t, base, time.Date(2024, 6, 3, 12, 0, 0, 0, time.UTC), rels...)
+	scan()
+	if _, err := s.LeaveOut(ctx, s.OutputDir(), []string{contentOf(t, s, "out.jpg")}, "Blurry"); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{}
+	for _, name := range []string{"a.jpg", "a.mov", "b.dng", "out.jpg"} {
+		want[filepath.Join(base, "trip", name)] = contentOf(t, s, name)
+	}
+	if err := s.DB().Writer.WriteSync(ctx, func(ctx context.Context, tx *sqlx.Tx) error {
+		for _, q := range []string{
+			`INSERT INTO file_registry (id, volume_uuid, file_dir, file_name, file_size, file_modified_at, file_extension, media_type, discovered_at, last_seen_at)
+				SELECT 900, 'other card', file_dir, file_name, file_size, file_modified_at, file_extension, media_type, discovered_at, last_seen_at
+				FROM file_registry WHERE file_name = 'shared.jpg'`,
+			`INSERT INTO file_metadata (file_id, file_hash) VALUES (900, 'another photo')`,
+			`INSERT INTO virtual_fs_entries (file_id, node_id, source_path, target_path)
+				SELECT 900, node_id, source_path, target_path || '_2' FROM virtual_fs_entries
+				WHERE file_id = (SELECT id FROM file_registry WHERE file_name = 'shared.jpg' AND id != 900)`,
+		} {
+			if _, err := tx.ExecContext(ctx, q); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r := openReview(t, s)
+	files, err := r.Contents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for p, f := range files {
+		got[p] = f.Content
+		info, err := os.Stat(p)
+		if err != nil || f.Path != p || !f.IsAt(info) {
+			t.Errorf("%s is recorded as %+v, %v; want the file that is there", p, f, err)
+		}
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("Contents = %v, want %v", got, want)
+	}
+	listed, err := r.Files(ctx, r.LeftOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, top := range r.Tree() {
+		under, err := r.Files(ctx, top)
+		if err != nil {
+			t.Fatal(err)
+		}
+		listed = append(listed, under...)
+	}
+	changed := filepath.Join(base, "trip", "a.jpg")
+	for p := range got {
+		if !slices.Contains(listed, p) {
+			t.Errorf("%s has a content but is in no list", p)
+		}
+	}
+	if err := os.WriteFile(changed, []byte("edited"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(changed); err != nil || files[changed].IsAt(info) {
+		t.Errorf("a file written again is still the one recorded, %v", err)
+	}
+	scan()
+	if _, err := r.Contents(ctx); !errors.Is(err, ErrStaleReview) {
+		t.Errorf("Contents of the plan before = %v, want ErrStaleReview", err)
 	}
 }

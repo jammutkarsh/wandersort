@@ -3,6 +3,7 @@ package library
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 	"time"
 
@@ -24,6 +25,12 @@ type LibraryFile struct {
 	// files by. Zero when it has no date at all. For photos only: a video's time may
 	// need the files around it (Session.CopiedInOrder).
 	Taken time.Time `db:"-"`
+}
+
+// IsAt reports whether info, of the file at Path now, is still of the file
+// recorded, by the rule a scan has for a changed file.
+func (f LibraryFile) IsAt(info fs.FileInfo) bool {
+	return db.SameFile(f.Size, f.ModifiedNs, f.Modified, info.Size(), info.ModTime())
 }
 
 // KnownFiles is where the library's files are now, opening it first: a full
@@ -74,18 +81,35 @@ func (s *Session) contents(ctx context.Context, rest func(config.Settings) (tail
 		return "", nil, err
 	}
 	tail, args := rest(s.Settings()) // held: no save lands before the read ends
-	rows, err := s.DB().SQL.QueryxContext(ctx, `
+	dir = s.OutputDir()
+	all, err := readFiles(ctx, s.DB(), dir, tail, args...)
+	if err != nil {
+		return "", nil, err
+	}
+	seen := map[string]bool{}
+	for _, f := range all {
+		if !seen[f.Content] {
+			seen[f.Content] = true
+			files = append(files, f)
+		}
+	}
+	return dir, files, nil
+}
+
+// readFiles reads the files with a content that tail, the end of an SQL query over
+// file_registry fr, file_metadata fm and virtual_fs_entries vfe, picks; dir is the
+// library folder.
+func readFiles(ctx context.Context, d *db.DB, dir, tail string, args ...any) (files []LibraryFile, err error) {
+	rows, err := d.SQL.QueryxContext(ctx, `
 		SELECT fm.file_hash, fr.file_dir, fr.file_name, fr.placed, fr.file_size, fr.file_mtime_ns, fr.file_modified_at, fr.media_type,
 			fm.exif_date_time_original, fm.exif_creation_date, fm.exif_create_date, fm.exif_media_create_date
 		FROM file_registry fr
 		JOIN file_metadata fm ON fm.file_id = fr.id
 		LEFT JOIN virtual_fs_entries vfe ON vfe.file_id = fr.id `+tail, args...)
 	if err != nil {
-		return "", nil, fmt.Errorf("list the library's files: %w", err)
+		return nil, fmt.Errorf("list the library's files: %w", err)
 	}
 	defer rows.Close()
-	dir = s.OutputDir()
-	seen := map[string]bool{}
 	for rows.Next() {
 		var row struct {
 			LibraryFile
@@ -96,12 +120,8 @@ func (s *Session) contents(ctx context.Context, rest func(config.Settings) (tail
 			Placed bool   `db:"placed"`
 		}
 		if err := rows.StructScan(&row); err != nil {
-			return "", nil, fmt.Errorf("list the library's files: %w", err)
+			return nil, fmt.Errorf("list the library's files: %w", err)
 		}
-		if seen[row.Content] {
-			continue
-		}
-		seen[row.Content] = true
 		row.Path = filepath.Join(path.FromSourcePath(row.Dir), row.Name)
 		if row.Placed { // recorded relative to the library, which may have moved
 			row.Path = filepath.Join(dir, row.Path)
@@ -112,9 +132,9 @@ func (s *Session) contents(ctx context.Context, rest func(config.Settings) (tail
 		files = append(files, row.LibraryFile)
 	}
 	if err := rows.Err(); err != nil {
-		return "", nil, fmt.Errorf("list the library's files: %w", err)
+		return nil, fmt.Errorf("list the library's files: %w", err)
 	}
-	return dir, files, nil
+	return files, nil
 }
 
 // LibrarySize is the bytes of every file copied into the open library. Like

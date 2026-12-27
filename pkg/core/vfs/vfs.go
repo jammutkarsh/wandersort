@@ -751,3 +751,8 @@ func NodeFiles(ctx context.Context, database *db.DB, node Node) ([]string, error
 	}
 	return files, err
 }
+
+// Listed is the SQL condition for a file fr, its metadata fm, that NodeFiles lists
+// under a folder of the plan or the Left out row.
+var Listed = waitingLeftOut + ` OR fr.id IN (SELECT file_id FROM virtual_fs_entries)
+	AND ` + db.PendingTransfer("fr.id") + ` AND NOT ` + db.LeftOut("fr.id")

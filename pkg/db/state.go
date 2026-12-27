@@ -92,16 +92,35 @@ func ForgetIn(ctx context.Context, tx *sqlx.Tx, fileIDs []int64) error {
 	return ExecIn(ctx, tx, `DELETE FROM file_registry WHERE id IN (?)`, fileIDs)
 }
 
+// SameFile reports whether a file of size, last modified at modified, is still the
+// one recorded: of the same size, and with a modification time that is the same as
+// an instant or as wall clock (FormatTime), since a time zone change moves only one
+// of the two.
+func SameFile(recordedSize, recordedNs int64, recorded string, size int64, modified time.Time) bool {
+	return size == recordedSize && (modified.UnixNano() == recordedNs || FormatTime(modified) == recorded)
+}
+
 // ForgetChanged forgets the registry row at dir/name on volume when the file
-// there is no longer the one recorded, or always when force is set; dependants
-// cascade. Changed means another size, or a modification time that differs both
-// as an instant and as wall clock: a time zone change moves only one of the two.
+// there is no longer the one recorded (SameFile), or always when force is set;
+// dependants cascade.
 func ForgetChanged(ctx context.Context, tx *sqlx.Tx, volume, dir, name string, size int64, modified time.Time, force bool) error {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM file_registry
-		WHERE volume_uuid = ? AND file_dir = ? AND file_name = ?
-		AND (file_size != ? OR (file_mtime_ns != ? AND file_modified_at != ?) OR ?)`,
-		volume, dir, name, size, modified.UnixNano(), FormatTime(modified), force); err != nil {
-		return fmt.Errorf("forget changed file: %w", err)
+	var rows []struct {
+		ID         int64  `db:"id"`
+		Size       int64  `db:"file_size"`
+		ModifiedNs int64  `db:"file_mtime_ns"`
+		Modified   string `db:"file_modified_at"`
+	}
+	if err := tx.SelectContext(ctx, &rows, `SELECT id, file_size, file_mtime_ns, file_modified_at FROM file_registry
+		WHERE volume_uuid = ? AND file_dir = ? AND file_name = ?`, volume, dir, name); err != nil {
+		return fmt.Errorf("find the file recorded: %w", err)
+	}
+	for _, r := range rows { // one at most
+		if !force && SameFile(r.Size, r.ModifiedNs, r.Modified, size, modified) {
+			continue
+		}
+		if err := ForgetIn(ctx, tx, []int64{r.ID}); err != nil {
+			return fmt.Errorf("forget changed file: %w", err)
+		}
 	}
 	return nil
 }

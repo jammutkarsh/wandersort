@@ -339,6 +339,7 @@ func TestFileReadsHoldTheLibrary(t *testing.T) {
 	ctx := context.Background()
 	for name, read := range map[string]func(*Session, *Review, vfs.Node) error{
 		"Review.Files":     func(_ *Session, r *Review, n vfs.Node) error { _, err := r.Files(ctx, n); return err },
+		"Review.Contents":  func(_ *Session, r *Review, _ vfs.Node) error { _, err := r.Contents(ctx); return err },
 		"KnownFiles":       func(s *Session, _ *Review, _ vfs.Node) error { _, _, err := s.KnownFiles(ctx); return err },
 		"PlannedAndCopied": func(s *Session, _ *Review, _ vfs.Node) error { _, _, err := s.PlannedAndCopied(ctx); return err },
 		"CopiedLiveVideos": func(s *Session, _ *Review, _ vfs.Node) error { _, _, err := s.CopiedLiveVideos(ctx); return err },

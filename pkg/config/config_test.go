@@ -257,6 +257,7 @@ func TestCheckLibrary(t *testing.T) {
 		{"empty folder", []string{}, false},
 		{"existing library", []string{defaultDBFileName, "2024"}, false},
 		{"only OS clutter and a leftover lock", []string{".DS_Store", "Thumbs.db", "desktop.ini", ".wandersort.lock"}, false},
+		{"only a front end's own files", []string{".wandersort-ai.db", ".wandersort-ai.db-wal"}, false},
 		{"leftover files of an older library", []string{".wandersort.log"}, true},
 		{"foreign content", []string{".DS_Store", "Goa Trip"}, true},
 		{"backup without its database", []string{".wandersort.db.zst", "2024"}, true},

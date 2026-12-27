@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -280,8 +281,10 @@ func TestExtractor(t *testing.T) {
 			e := mustNew(t, d, installtest.Exiftool(t), 1)
 			var last, total int
 			var photos []string
-			e.Progress = func(handled, of int, _, photo string) {
+			contents := map[string]string{}
+			e.Progress = func(handled, of int, file, photo, content string) {
 				last, total = handled, of
+				contents[filepath.Base(file)] = content
 				if photo != "" {
 					photos = append(photos, photo)
 				}
@@ -294,6 +297,13 @@ func TestExtractor(t *testing.T) {
 			}
 			if want := []string{filepath.Join(root, "a.jpg")}; !slices.Equal(photos, want) {
 				t.Errorf("photos heard = %v, want %v", photos, want)
+			}
+			var stored string
+			if err := d.SQL.Get(&stored, `SELECT DISTINCT file_hash FROM file_metadata`); err != nil { // both hold "bytes"
+				t.Fatal(err)
+			}
+			if want := map[string]string{"a.jpg": stored, "b.mov": "", "c.jpg": "", "d.mov": stored}; !maps.Equal(contents, want) {
+				t.Errorf("contents heard = %v, want %v", contents, want)
 			}
 		}},
 		// without exiftool every file would be stored with empty metadata and
@@ -1204,10 +1214,13 @@ func TestRunAsksFilesReadBeforeForTheLivePhotoID(t *testing.T) {
 		e := mustNew(t, d, installtest.Exiftool(t), 2)
 		e.LastScan = 4
 		var mu sync.Mutex
-		e.Progress = func(_, total int, _, _ string) {
+		e.Progress = func(_, total int, file, _, content string) {
 			mu.Lock()
 			defer mu.Unlock()
 			asked = total
+			if content != "" {
+				t.Errorf("%s, not read again, has the content %q", file, content)
+			}
 		}
 		if read, err := e.Run(context.Background()); err != nil || read != 0 {
 			t.Fatalf("Run = %d, %v; want no file read", read, err)

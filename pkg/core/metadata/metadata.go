@@ -118,8 +118,10 @@ type fileRecord struct {
 // Extractor hashes discovered files and reads their EXIF in one pass
 type Extractor struct {
 	// Progress, when set, hears each file handled, failed ones included.
-	// photo is file when it is a photo that was read, else "".
-	Progress func(handled, total int, file, photo string)
+	// photo is file when it is a photo that was read, else ""; content is its
+	// file_hash, "" when it was not read (failed, or only asked for its Live Photo
+	// id). The worker that read the file calls it before it takes its next one.
+	Progress func(handled, total int, file, photo, content string)
 	// LastScan is the number of the scan before this one: files found since are
 	// asked for a Live Photo id they were never asked for (unaskedFiles).
 	LastScan int64
@@ -463,21 +465,21 @@ func (e *Extractor) worker(ctx context.Context, toRead <-chan fileRecord, extrac
 		if ctx.Err() != nil {
 			return
 		}
-		stored, keepGoing := e.readOne(ctx, file)
+		content, keepGoing := e.readOne(ctx, file)
 		if !keepGoing {
 			return
 		}
-		if stored {
+		if content != "" {
 			extracted.Add(1)
 		}
 		// a failed file counts too, or a run with one ends short of its total
 		n := int(handled.Add(1))
 		if e.Progress != nil {
 			photo := ""
-			if stored && file.mediaType == classifier.MediaTypeImage {
+			if content != "" && file.mediaType == classifier.MediaTypeImage {
 				photo = file.absPath
 			}
-			e.Progress(n, total, file.absPath, photo)
+			e.Progress(n, total, file.absPath, photo, content)
 		}
 	}
 }
@@ -490,28 +492,28 @@ const (
 	opStore    = "store"
 )
 
-// readOne hashes a file, reads its EXIF and queues one write. stored is false
-// for a failed file; keepGoing is false when the worker should stop.
-func (e *Extractor) readOne(ctx context.Context, file fileRecord) (stored, keepGoing bool) {
+// readOne hashes a file, reads its EXIF and queues one write. content is its
+// file_hash, "" for a failed file or one only asked for its Live Photo id; keepGoing is false when the worker should stop.
+func (e *Extractor) readOne(ctx context.Context, file fileRecord) (content string, keepGoing bool) {
 	op := opHash
 	defer func() {
 		if r := recover(); r != nil {
 			err := db.PanicError(r)
 			e.log.Error("Panic while reading file", "fileId", file.id, "path", file.absPath, "op", op, "error", err)
 			e.db.Writer.Write(storeFailure(file.id, op, err))
-			stored, keepGoing = false, true
+			content, keepGoing = "", true
 		}
 	}()
 
 	if file.askID {
-		return false, e.askLivePhotoID(ctx, file)
+		return "", e.askLivePhotoID(ctx, file)
 	}
 	read, err := e.readFile(ctx, file)
 	if err != nil {
 		// A cancelled pipeline aborts the budget wait rather than the
 		// read; that is shutdown, not a bad file, so don't record it.
 		if ctx.Err() != nil {
-			return false, false
+			return "", false
 		}
 		var pathErr *fs.PathError
 		if errors.As(err, &pathErr) && pathErr.Op == opOpen {
@@ -519,7 +521,7 @@ func (e *Extractor) readOne(ctx context.Context, file fileRecord) (stored, keepG
 		}
 		e.log.Error("Failed to hash file", "fileId", file.id, "path", file.absPath, "error", err)
 		e.db.Writer.Write(storeFailure(file.id, op, db.WithStack(err)))
-		return false, true
+		return "", true
 	}
 
 	// an unparseable tag isn't a failed file: hash and folder still place it,
@@ -533,7 +535,7 @@ func (e *Extractor) readOne(ctx context.Context, file fileRecord) (stored, keepG
 		if err != nil {
 			// cancelled pipeline killed exiftool: shutdown, not a bad file
 			if ctx.Err() != nil {
-				return false, false
+				return "", false
 			}
 			// exiftool died, hung, could not open the file or cannot be given
 			// its path: tags unknown, not empty. An empty row would plan the
@@ -542,7 +544,7 @@ func (e *Extractor) readOne(ctx context.Context, file fileRecord) (stored, keepG
 			if errors.Is(err, exiftool.ErrProcess) || errors.Is(err, exiftool.ErrUnreadable) || errors.Is(err, exiftool.ErrUnsafePath) {
 				e.log.Error("exiftool failed on file", "fileId", file.id, "path", file.absPath, "error", err)
 				e.db.Writer.Write(storeFailure(file.id, opExiftool, db.WithStack(err)))
-				return false, true
+				return "", true
 			}
 			e.log.Warn("Failed to extract exif data", "fileId", file.id, "path", file.absPath, "error", err)
 		}
@@ -551,9 +553,9 @@ func (e *Extractor) readOne(ctx context.Context, file fileRecord) (stored, keepG
 
 	if !e.db.Writer.Write(e.store(file.id, read, meta)) {
 		e.log.Warn("Bulk writer closed; dropping metadata write", "fileId", file.id)
-		return false, false
+		return "", false
 	}
-	return true, true
+	return read.md5, true
 }
 
 // askLivePhotoID stores the Live Photo id of a file read before. One exiftool
