@@ -96,7 +96,12 @@ func (h *harness) build(t *testing.T, cfg Config, geo *location.Resolver) map[in
 		t.Fatal(err)
 	}
 	h.d.Writer.Flush()
+	return h.entries(t)
+}
 
+// entries is the plan's rows, copied files' too, by file.
+func (h *harness) entries(t *testing.T) map[int64]entryRow {
+	t.Helper()
 	var rows []entryRow
 	if err := h.d.SQL.Select(&rows, `
 		SELECT file_id, target_path, cluster_id,
@@ -351,6 +356,21 @@ func TestCaptureDirsForcesRawJpgTogetherAndKeepsRicherLocation(t *testing.T) {
 	}
 	if !strings.Contains(dir0, "Calangute") {
 		t.Errorf("group dir %q dropped the JPG's resolved location — RAW (no GPS) must not win leader over it", dir0)
+	}
+}
+
+// A RAW without GPS, Unknown beside photos that say their place, takes its JPG's
+// also when photos around it are from two places.
+func TestARawGoesWithItsJPGsPlace(t *testing.T) {
+	at := func(s string) *string { return new("2024:06:03 " + s) }
+	for _, m := range runPlan(t, []masterFile{
+		{FileDir: "/b", FileName: "x.JPG", FileHash: "x", MediaType: classifier.MediaTypeImage, DBDateTaken: at("10:00:00"), location: "Pune"},
+		{FileDir: "/a", FileName: "IMG_1.CR2", FileHash: "raw", MediaType: classifier.MediaTypeRaw, DBDateTaken: at("10:00:00")},
+		{FileDir: "/a", FileName: "IMG_1.JPG", FileHash: "jpg", MediaType: classifier.MediaTypeImage, DBDateTaken: at("10:00:00"), location: "Goa"},
+	}, placeOnly()) {
+		if m.FileDir == "/a" && dirPath(m.dir) != "2024/06_June/Goa" {
+			t.Errorf("%s goes to %s", m.FileName, dirPath(m.dir))
+		}
 	}
 }
 

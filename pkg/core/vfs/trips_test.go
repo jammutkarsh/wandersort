@@ -9,12 +9,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jammutkarsh/wandersort/pkg/classifier"
 	"github.com/jammutkarsh/wandersort/pkg/install/installtest"
 )
 
 // shot is a made-up file: when, and where if it says.
 type shot struct {
-	at, place string // "2024-01-01 10:00"; the place "" = no GPS
+	at, place string // "2024-01-01 10:00", after "saved " for a file with only a file date; the place "" = no GPS
 	home      bool
 	want      string // its folder
 }
@@ -22,22 +23,35 @@ type shot struct {
 // planShots plans shots, all of one phone, and checks each one's folder.
 func planShots(t *testing.T, name string, cfg Config, shots []shot) {
 	t.Helper()
-	files := make([]masterFile, len(shots))
+	planPhones(t, name, cfg, map[string][]shot{"": shots})
+}
+
+// planPhones is planShots for several phones.
+func planPhones(t *testing.T, name string, cfg Config, phones map[string][]shot) {
+	t.Helper()
+	var files []masterFile
 	want := map[string]string{}
-	for i, s := range shots {
-		at, err := time.Parse("2006-01-02 15:04", s.at)
-		if err != nil {
-			t.Fatal(err)
+	for phone, shots := range phones {
+		for i, s := range shots {
+			day, saved := strings.CutPrefix(s.at, "saved ")
+			at, err := time.Parse("2006-01-02 15:04", day)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := masterFile{
+				FileDir: "/src", FileName: fmt.Sprintf("%s%03d.jpg", phone, i), FileHash: fmt.Sprint(phone, i), MediaType: "IMAGE",
+				DBDateTaken: new(at.Format("2006:01:02 15:04:05")), DBModel: new(phone), location: s.place, atSavedPlace: s.home,
+			}
+			if saved {
+				f.DBDateTaken, f.ModifiedAt = nil, at.Format("2006-01-02T15:04:05.000000000")
+			}
+			files = append(files, f)
+			want[f.FileName] = s.want
 		}
-		files[i] = masterFile{
-			FileDir: "/src", FileName: fmt.Sprintf("%03d.jpg", i), FileHash: fmt.Sprint(i), MediaType: "IMAGE",
-			DBDateTaken: new(at.Format("2006:01:02 15:04:05")), location: s.place, atSavedPlace: s.home,
-		}
-		want[files[i].FileName] = s.want
 	}
 	for _, m := range runPlan(t, files, cfg) {
 		if got := m.targetPath; got != want[m.FileName]+"/"+m.FileName {
-			t.Errorf("%s: the photo of %s (%s) goes to %s, want %s", name, m.takenAt.Format("2006-01-02 15:04"), m.location, got, want[m.FileName])
+			t.Errorf("%s: the photo %s of %s (%s) goes to %s, want %s", name, m.FileName, m.takenAt.Format("2006-01-02 15:04"), m.location, got, want[m.FileName])
 		}
 	}
 }
@@ -259,6 +273,74 @@ func TestATripCopiedInPartsKeepsItsFolders(t *testing.T) {
 	}
 }
 
+// What is copied already decides where the rest of a trip goes: into the folder of
+// its place, but never one that says no place, of another camera, or of another trip.
+func TestWhatIsFoundLaterOfATrip(t *testing.T) {
+	type photo struct {
+		name, at string
+		gps      [2]float64
+	}
+	var none [2]float64
+	indore := [2]float64{22.7196, 75.8577}
+	const dec = "2023/12_December/"
+	for name, tc := range map[string]struct {
+		rules        []string
+		copied, late []photo
+		rename       string // the folder renamed Holiday before the copy
+		want         map[string]string
+	}{
+		"an edit file saved later": {
+			rules:  []string{RuleDate, RuleLocation},
+			copied: []photo{{"one.JPG", "2023:12:10 09:00:00", panji}},
+			rename: dec + "10/Panjim-India",
+			late:   []photo{{"IMG_7.JPG", "2023:12:10 12:00:00", delhi}, {"IMG_7.AAE", "", none}},
+			want:   map[string]string{"IMG_7.JPG": dec + "10/Holiday", "IMG_7.AAE": dec + "10/Holiday"},
+		},
+	} {
+		h := newHarness(t)
+		ids := map[string]int64{}
+		add := func(photos []photo) {
+			for _, p := range photos {
+				media, meta := "IMAGE", metaWith(p.at, p.gps[0], p.gps[1], 3024, 4032)
+				if strings.HasPrefix(p.name, "CANON") {
+					meta.Make, meta.Model = "", "Canon"
+				}
+				if strings.HasSuffix(p.name, ".AAE") {
+					media, meta = "SIDECAR", classifier.CommonMetadata{}
+				}
+				ids[p.name] = h.addFile(t, "phone/"+p.name, media, meta)
+			}
+		}
+		cfg := DefaultConfig()
+		cfg.Rules = tc.rules
+		addHomeAnchor(&cfg, "Indore", indore[0], indore[1])
+		geo := installtest.Resolver(t)
+		add(tc.copied)
+		h.build(t, cfg, geo)
+		if tc.rename != "" {
+			tree, err := BuildTree(context.Background(), h.d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tree, _, err = applyEdit(tree, Edit{Op: OpRename, Node: folderIDs(t, h.d)[tc.rename], To: "Holiday"}); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if err := Confirm(context.Background(), h.d, tree); err != nil {
+				t.Fatal(err)
+			}
+		}
+		h.copyIn(t)
+		add(tc.late)
+		h.build(t, cfg, geo)
+		got := h.build(t, cfg, geo)
+		for file, want := range tc.want {
+			if dir := path.Dir(got[ids[file]].TargetPath); dir != want {
+				t.Errorf("%s: %s goes to %s, want %s", name, file, dir, want)
+			}
+		}
+	}
+}
+
 // The main place of a trip stays the one its copied part is named after, for the
 // folders of its other days too.
 func TestATripKeepsTheNameItWasCopiedUnder(t *testing.T) {
@@ -288,9 +370,11 @@ func TestATripsFolderHoldsItsStopsOnTheirDays(t *testing.T) {
 		at  string
 		gps [2]float64
 	}{
-		"home.JPG": {"2024:03:01 09:00:00", indore}, "way.JPG": {"2024:03:01 14:00:00", delhi},
+		"home.JPG": {"2024:03:01 09:00:00", indore}, "way.JPG": {"2024:03:01 14:00:00", delhi}, "early.JPG": {"2024:03:01 13:40:00", panji},
 		"one.JPG": {"2024:03:02 10:00:00", panji}, "two.JPG": {"2024:03:03 10:00:00", panji}, "back.JPG": {"2024:03:04 10:00:00", indore},
 	} {
+		// its RAW doesn't say where
+		h.addFile(t, "phone/"+strings.Replace(name, "JPG", "DNG", 1), "RAW", metaWith(at.at, 0, 0, 3024, 4032))
 		h.addFile(t, "phone/"+name, "IMAGE", metaWith(at.at, at.gps[0], at.gps[1], 3024, 4032))
 	}
 	cfg := placeOnly()
@@ -302,7 +386,7 @@ func TestATripsFolderHoldsItsStopsOnTheirDays(t *testing.T) {
 		t.Fatal(err)
 	}
 	trip := FindNode(tree, folderIDs(t, h.d)["2024/03_March/Panjim-India"])
-	if trip == nil || trip.FileCount != 3 {
+	if trip == nil || trip.FileCount != 8 {
 		t.Fatalf("no folder with the trip: %+v", tree)
 	}
 	if trip.Lat == nil || *trip.Lat != panji[0] {

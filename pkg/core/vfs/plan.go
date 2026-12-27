@@ -326,11 +326,12 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 	for i := range masters {
 		masters[i].orderTime, masters[i].orderHash = masters[i].takenAt, masters[i].contentID()
 	}
-	grouped := captureDirs(masters, skip, cfg)
+	leaderOf := captureDirs(masters, skip, cfg)
 	pairLiveVideos(masters, captureKey)
 
 	// dirFor writes only its own master's dir, so directories fan out.
 	forEachMaster(ctx, masters, cfg.Workers, func(i int, m *masterFile) {
+		leader, grouped := leaderOf[i]
 		switch {
 		case len(m.sendTo) > 0:
 			// never routed: every placed copy-as-is folder would match it
@@ -339,7 +340,9 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 				m.dir[d] = segment{name, LevelSendTo, Bounds{{}}}
 			}
 			return
-		case grouped[i]: // a capture group shares its leader's directory
+		case grouped && leader != i: // it gets its leader's folder below
+			return
+		case grouped: // captureDirs gave it its folder
 		case m.MediaType == classifier.MediaTypeSidecar:
 			// an unpaired sidecar has nothing to derive a folder from
 			m.dir = []segment{{OrphanDir, LevelOrphan, Bounds{{}}}}
@@ -352,6 +355,12 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 			cfg.placedTree.route(m)
 		}
 	})
+	// whatever day or place a member says itself, as a sidecar's file date
+	for i, leader := range leaderOf {
+		if len(masters[i].sendTo) == 0 {
+			masters[i].dir = masters[leader].dir
+		}
+	}
 
 	// Names are assigned sequentially: who gets the bare name and who gets _2
 	// depends on the order files are reached. Seeded with placed files' names,
@@ -947,8 +956,8 @@ func (m *masterFile) hasExifTime() bool {
 
 // captureDirs finds files that are one capture split across extensions
 // (edit/sidecar bundle, RAW+JPG), gives each its leader's directory, and
-// returns the grouped indices.
-func captureDirs(masters []masterFile, skip map[string]bool, cfg Config) map[int]bool {
+// returns each grouped index with its leader's.
+func captureDirs(masters []masterFile, skip map[string]bool, cfg Config) (leaderOf map[int]int) {
 	type group struct{ members []int }
 	groups := map[string]*group{}
 	for i := range masters {
@@ -968,7 +977,7 @@ func captureDirs(masters []masterFile, skip map[string]bool, cfg Config) map[int
 		g.members = append(g.members, i)
 	}
 
-	grouped := map[int]bool{}
+	leaderOf = map[int]int{}
 	captures := map[string]*group{}
 	for key, g := range groups {
 		if len(g.members) < 2 {
@@ -1039,7 +1048,11 @@ func captureDirs(masters []masterFile, skip map[string]bool, cfg Config) map[int
 			if masters[i].MediaType != classifier.MediaTypeSidecar {
 				score += 4
 			}
-			if masters[i].location != "" {
+			at := masters[i].location
+			if masters[i].trip != nil { // location is its main place by now
+				at = masters[i].stop
+			}
+			if at != "" && at != UnknownLocation {
 				score += 2
 			}
 			name := masters[i].FileName
@@ -1052,11 +1065,10 @@ func captureDirs(masters []masterFile, skip map[string]bool, cfg Config) map[int
 		}
 		dirFor(&masters[leader], skip, cfg)
 		for _, i := range g.members {
-			grouped[i] = true
+			leaderOf[i] = leader
 			// levels and bounds come with the directory, or the member has no
 			// location folder (and no GPS for review renames)
 			masters[i].dir = masters[leader].dir
-			masters[i].trip, masters[i].stop = masters[leader].trip, masters[leader].stop
 			// a sidecar found elsewhere goes beside its photo in a folder copied as is
 			if masters[i].with != 0 {
 				masters[i].sendTo = masters[leader].sendTo
@@ -1075,7 +1087,7 @@ func captureDirs(masters []masterFile, skip map[string]bool, cfg Config) map[int
 			masters[i].folderDate = masters[leader].folderTime()
 		}
 	}
-	return grouped
+	return leaderOf
 }
 
 // monthParts is the Year and Month folder pair from folderTime, shared by
