@@ -235,8 +235,11 @@ func (t *trip) gather(placed *placedTree, oneMonth bool) {
 			days[m.location][calendarDay(m.takenAt)] = true
 			files[m.location]++
 		}
-		if folder := placed.locationFolder(m.placedIn); folder != 0 {
+		if folder := placed.placeFolder(m.placedIn); folder != 0 {
 			t.folders[m.location][folder]++
+			if !slices.Contains(placed.trips[folder], t) {
+				placed.trips[folder] = append(placed.trips[folder], t)
+			}
 		}
 	}
 	main := slices.MaxFunc(slices.Sorted(maps.Keys(files)), func(a, b string) int {

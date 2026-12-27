@@ -344,12 +344,44 @@ func TestWhatIsFoundLaterOfATrip(t *testing.T) {
 		rename       string // the folder renamed Holiday before the copy
 		want         map[string]string
 	}{
+		"beside Unknown": {
+			rules:  []string{RuleLocation},
+			copied: []photo{{"one.JPG", "2023:12:10 09:00:00", panji}, {"CANON1.JPG", "2023:12:10 12:00:00", none}, {"CANON2.JPG", "2023:12:10 12:10:00", none}},
+			late:   []photo{{"two.JPG", "2023:12:10 12:05:00", panji}, {"three.JPG", "2023:12:11 10:00:00", panji}},
+			want:   map[string]string{"CANON1.JPG": dec + "Unknown", "two.JPG": dec + "Panjim-India", "three.JPG": dec + "Panjim-India"},
+		},
+		"after the card of a camera without GPS": {
+			rules:  []string{RuleLocation},
+			copied: []photo{{"CANON1.JPG", "2023:12:10 12:00:00", none}, {"CANON2.JPG", "2023:12:11 12:00:00", none}},
+			late:   []photo{{"one.JPG", "2023:12:10 12:05:00", panji}, {"two.JPG", "2023:12:11 11:30:00", panji}, {"three.JPG", "2023:12:12 10:00:00", panji}},
+			want:   map[string]string{"one.JPG": dec + "Panjim-India", "two.JPG": dec + "Panjim-India", "three.JPG": dec + "Panjim-India"},
+		},
 		"an edit file saved later": {
 			rules:  []string{RuleDate, RuleLocation},
 			copied: []photo{{"one.JPG", "2023:12:10 09:00:00", panji}},
 			rename: dec + "10/Panjim-India",
 			late:   []photo{{"IMG_7.JPG", "2023:12:10 12:00:00", delhi}, {"IMG_7.AAE", "", none}},
 			want:   map[string]string{"IMG_7.JPG": dec + "10/Holiday", "IMG_7.AAE": dec + "10/Holiday"},
+		},
+		"the day of leaving, with a folder of its own": {
+			rules:  []string{RuleDate, RuleLocation},
+			copied: []photo{{"home.JPG", "2023:12:10 07:00:00", indore}, {"one.JPG", "2023:12:10 09:00:00", panji}, {"two.JPG", "2023:12:11 09:00:00", panji}, {"three.JPG", "2023:12:12 09:00:00", panji}},
+			rename: dec + "10/Panjim-India",
+			late:   []photo{{"late.JPG", "2023:12:10 12:00:00", panji}},
+			want:   map[string]string{"late.JPG": dec + "10/Holiday"},
+		},
+		"of another camera": {
+			rules:  []string{RuleDevice, RuleLocation},
+			copied: []photo{{"one.JPG", "2023:12:10 09:00:00", panji}, {"CANON0.JPG", "2023:12:01 09:00:00", indore}},
+			late:   []photo{{"two.JPG", "2023:12:10 12:00:00", delhi}, {"CANON1.JPG", "2023:12:10 13:00:00", delhi}},
+			want:   map[string]string{"two.JPG": dec + "Apple-iPhone-15-Pro/Panjim-India", "CANON1.JPG": dec + "Canon/Panjim-India"},
+		},
+		"another trip there": {
+			rules:  []string{RuleLocation},
+			copied: []photo{{"one.JPG", "2023:12:03 09:00:00", panji}, {"home.JPG", "2023:12:05 09:00:00", indore}},
+			rename: dec + "Panjim-India",
+			late:   []photo{{"two.JPG", "2023:12:04 09:00:00", panji}, {"again.JPG", "2023:12:20 09:00:00", panji}, {"again2.JPG", "2023:12:21 09:00:00", panji}, {"stop.JPG", "2023:12:21 12:00:00", delhi}},
+			want:   map[string]string{"two.JPG": dec + "Holiday", "again.JPG": dec + "Panjim-India", "stop.JPG": dec + "Panjim-India"},
 		},
 	} {
 		h := newHarness(t)
@@ -457,5 +489,32 @@ func TestATripsFolderHoldsItsStopsOnTheirDays(t *testing.T) {
 	again := h.addFile(t, "phone/again.JPG", "IMAGE", metaWith("2024:03:20 10:00:00", delhi[0], delhi[1], 3024, 4032))
 	if got := h.build(t, cfg, geo)[again].TargetPath; path.Dir(got) != "2024/03_March/New-Delhi" {
 		t.Errorf("the stop visited again goes to %s", got)
+	}
+}
+
+// A folder routed to by its day says which stop it holds too.
+func TestARoutedPhotoOfAStopIsInItsFoldersBounds(t *testing.T) {
+	h := newHarness(t)
+	add := func(name, at string, gps [2]float64) {
+		h.addFile(t, "phone/"+name, "IMAGE", metaWith(at, gps[0], gps[1], 3024, 4032))
+	}
+	cfg := dateLocation()
+	addHomeAnchor(&cfg, "Indore", 22.7196, 75.8577)
+	geo := installtest.Resolver(t)
+	add("home.JPG", "2023:12:10 08:00:00", [2]float64{22.7196, 75.8577}) // so the 10th is a folder of its own
+	add("one.JPG", "2023:12:10 10:00:00", panji)
+	add("two.JPG", "2023:12:10 11:00:00", panji)
+	add("three.JPG", "2023:12:11 10:00:00", panji)
+	h.build(t, cfg, geo)
+	h.copyIn(t)
+	add("stop.JPG", "2023:12:11 12:00:00", delhi)
+	h.build(t, cfg, geo)
+	tree, err := BuildTree(context.Background(), h.d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := Constraint{Year: []int{2023}, Month: []int{12}, Date: []int{11}, Location: []string{"New Delhi"}}
+	if node := FindNode(tree, folderIDs(t, h.d)["2023/12_December/11/Panjim-India"]); node == nil || !node.Bounds.Matches(file) {
+		t.Errorf("the folder doesn't say it holds the photo of the stop: %+v", node)
 	}
 }

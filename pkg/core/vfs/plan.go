@@ -1134,14 +1134,23 @@ func dirFor(m *masterFile, skip map[string]bool, cfg Config) {
 			continue // level not derivable for this file — skip the folder
 		}
 		bounds := Bounds{boundsFor(m, level)}
-		if level == RuleLocation && m.trip != nil && m.stop != "" && m.stop != m.location {
-			stop := fullDate(m)
-			stop.Location = []string{m.stop}
-			bounds = append(bounds, stop)
+		if level == RuleLocation {
+			bounds = append(bounds, m.stopBounds()...)
 		}
 		dir = append(dir, segment{path.SanitizeSegment(seg), level, bounds})
 	}
 	m.dir = dir
+}
+
+// stopBounds is what a stop on the way adds to its trip's folder: the place, on
+// that day.
+func (m *masterFile) stopBounds() Bounds {
+	if m.trip == nil || m.stop == "" || m.stop == m.location {
+		return nil
+	}
+	stop := fullDate(m)
+	stop.Location = []string{m.stop}
+	return Bounds{stop}
 }
 
 // boundsFor is the constraint one dirFor folder puts on m: the value the

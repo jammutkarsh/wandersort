@@ -40,10 +40,13 @@ var specialLevels = map[string]levelBit{
 type placedTree struct {
 	rows map[int64]folderRow
 	kids map[int64][]int64 // parent (0 = top) → children, in id order
+	// trips is the trips with placed files in each place folder, set by gather
+	// before any route.
+	trips map[int64][]*trip
 }
 
 func newPlacedTree(rows []folderRow) *placedTree {
-	t := &placedTree{rows: map[int64]folderRow{}, kids: map[int64][]int64{}}
+	t := &placedTree{rows: map[int64]folderRow{}, kids: map[int64][]int64{}, trips: map[int64][]*trip{}}
 	for _, r := range rows {
 		t.rows[r.ID] = r
 	}
@@ -56,7 +59,8 @@ func newPlacedTree(rows []folderRow) *placedTree {
 }
 
 // route points m.dir at the placed folder m matches completely, if any
-// placed folder holds everything m's own path says.
+// placed folder holds everything m's own path says. Another trip's folder is not
+// m's trip's, though to the same place, once it has a name of its own.
 func (t *placedTree) route(m *masterFile) {
 	if t == nil || len(t.rows) == 0 {
 		return
@@ -66,7 +70,16 @@ func (t *placedTree) route(m *masterFile) {
 	if id == 0 {
 		return
 	}
-	m.dir = t.chain(id)
+	dir := t.chain(id)
+	if of := t.trips[t.placeFolder(id)]; m.trip != nil && len(of) > 0 && !slices.Contains(of, m.trip) {
+		return
+	}
+	for i := range dir {
+		if dir[i].level == RuleLocation {
+			dir[i].bounds = dir[i].bounds.Union(m.stopBounds())
+		}
+	}
+	m.dir = dir
 }
 
 // chain is the segments from the top down to folder id.
@@ -168,14 +181,17 @@ func constrained(c Constraint) levelBit {
 	return b
 }
 
-// locationFolder is the folder a location level made that folder id is, or is
-// in; 0 for none.
-func (t *placedTree) locationFolder(id int64) int64 {
+// placeFolder is the folder named after a place that folder id is, or is in; 0
+// for none. The location level also makes Unknown and folders of days, which are
+// no trip's.
+func (t *placedTree) placeFolder(id int64) int64 {
 	if t == nil {
 		return 0
 	}
 	for ; id != 0; id = t.rows[id].Parent {
-		if t.rows[id].Level == RuleLocation {
+		if r := t.rows[id]; r.Level == RuleLocation && slices.ContainsFunc(r.Bounds, func(c Constraint) bool {
+			return slices.ContainsFunc(c.Location, func(place string) bool { return place != UnknownLocation })
+		}) {
 			return id
 		}
 	}
@@ -184,7 +200,8 @@ func (t *placedTree) locationFolder(id int64) int64 {
 
 // joinTrip points m.dir at the folder that holds placed files of m's trip,
 // whatever it is named by now. The folders below the place stay m's own. False
-// when none is placed, or they are in a date folder of other days.
+// when none is placed, or they are in a folder of other days, or of another
+// camera or kind.
 func (t *placedTree) joinTrip(m *masterFile) bool {
 	at := m.locationDepth()
 	if m.trip == nil || at < 0 {
@@ -200,13 +217,18 @@ func (t *placedTree) joinTrip(m *masterFile) bool {
 		if m.stop != "" {
 			file.Location = []string{m.stop}
 		}
-		isPlace := dir[i].level == RuleLocation
+		level := dir[i].level
 		switch {
-		case dir[i].bounds.Matches(file), isPlace && m.stop == "":
+		case level == RuleDevice, level == RuleOrientation, level == RuleMedia:
+			if !dir[i].bounds.Matches(boundsFor(m, level)) {
+				return false
+			}
 			continue
-		case dir[i].level == RuleDate:
+		case dir[i].bounds.Matches(file), level == RuleLocation && m.stop == "":
+			continue
+		case level == RuleDate:
 			return false
-		case !isPlace:
+		case level != RuleLocation:
 			file.Location = nil
 		}
 		dir[i].bounds = dir[i].bounds.Union(Bounds{file})
