@@ -2,7 +2,7 @@ package vfs
 
 import (
 	"context"
-	"path"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -14,7 +14,7 @@ import (
 func names(paths []string) []string {
 	out := make([]string, len(paths))
 	for i, p := range paths {
-		out[i] = path.Base(p)
+		out[i] = filepath.Base(p) // native from Files, with slashes as stored
 	}
 	return out
 }
