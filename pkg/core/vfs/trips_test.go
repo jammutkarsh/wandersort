@@ -288,6 +288,18 @@ func TestAGuessedPlaceIsWhereItsOwnPhoneWas(t *testing.T) {
 	})
 }
 
+// A trip is in the month of its first photo: an evening at home just before it is one
+// event with it, but not of the trip.
+func TestATripBeginsWithItsOwnFirstPhoto(t *testing.T) {
+	const trip = "2024/01_January/Goa"
+	planShots(t, "after an evening at home", placeOnly(), []shot{
+		{"2023-12-31 22:00", "Indore", true, "2023/12_December"},
+		{"2024-01-01 08:00", "Goa", false, trip},
+		{"2024-01-02 10:00", "Goa", false, trip},
+		{"2024-01-03 10:00", "Goa", false, trip},
+	})
+}
+
 // The date of a file sent or saved later says nothing of where anybody was then.
 func TestAFileDateEndsNoTripAndLendsNoPlace(t *testing.T) {
 	const trip = "2024/05_May/Goa"

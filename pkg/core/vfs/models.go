@@ -213,9 +213,10 @@ type masterFile struct {
 	// stop is where it was shot itself, "" when not known.
 	trip        *trip
 	stop        string
-	guessed     bool   // location is its neighbours' (guessPlaces)
-	dayOverride string // date-level range label from assignTargetPaths step 6, e.g. "02_04"
-	passedOver  Bounds // the days of that range without any file
+	guessed     bool      // location is its neighbours' (guessPlaces)
+	stayBegan   time.Time // the first day of the stay it is of (keepStaysWhole); zero = none
+	dayOverride string    // date-level range label from assignTargetPaths step 6, e.g. "02_04"
+	passedOver  Bounds    // the days of that range without any file
 	// sendTo is the folders a copy-as-is rule puts this file in, top first;
 	// nil = the layout's
 	sendTo     []string

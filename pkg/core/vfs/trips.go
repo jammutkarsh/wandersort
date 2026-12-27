@@ -162,8 +162,9 @@ func keepStaysWhole(line []*masterFile) {
 			continue
 		}
 		if day, ok := first[m.location][calendarDay(m.takenAt)]; ok {
-			if dayStart(day).Before(m.folderTime()) {
-				m.folderDate = dayStart(day)
+			m.stayBegan = dayStart(day)
+			if m.stayBegan.Before(m.folderTime()) {
+				m.folderDate = m.stayBegan
 			}
 		}
 	}
@@ -234,11 +235,11 @@ func findTrips(line []*masterFile, own []around) (trips []*trip) {
 func (t *trip) gather(placed *placedTree, oneMonth bool) {
 	days, files := map[string]map[int]bool{}, map[string]int{}
 	t.folders = map[string]map[int64]int{}
-	began := t.files[0].folderTime()
+	began := t.files[0].takenAt // not folderTime: an evening at home may be one event with it
 	for _, m := range t.files {
 		m.trip, m.stop = t, m.location
-		if at := m.folderTime(); at.Before(began) {
-			began = at
+		if !m.stayBegan.IsZero() && m.stayBegan.Before(began) {
+			began = m.stayBegan
 		}
 		if m.location == "" {
 			continue
