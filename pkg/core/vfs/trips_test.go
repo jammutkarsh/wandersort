@@ -179,6 +179,61 @@ func TestATripIsOneFolder(t *testing.T) {
 	})
 }
 
+// Being home is what a phone that was away says: one that stays at home neither
+// ends somebody else's trip nor gives it its photos.
+func TestATripIsNotEndedByAPhoneAtHome(t *testing.T) {
+	const trip, home = "2023/12_December/Goa", "2023/12_December/Indore"
+	travels := []shot{
+		{"2023-12-27 09:00", "Indore", true, home},
+		{"2023-12-28 10:00", "Dhule", false, trip},
+		{"2023-12-30 10:00", "Goa", false, trip}, {"2023-12-31 10:00", "Goa", false, trip},
+		{"2024-01-01 10:00", "Goa", false, trip}, {"2024-01-02 10:00", "Goa", false, trip},
+		{"2024-01-02 20:00", "Indore", true, "2024/01_January/Indore"},
+		{"2024-01-03 10:00", "Dhule", false, "2024/01_January/Dhule"}, // the next one
+	}
+	planPhones(t, "two phones", placeOnly(), map[string][]shot{
+		"travels": travels,
+		"stays": {
+			{"2023-12-26 10:00", "Indore", true, home}, {"2023-12-29 20:00", "Indore", true, home},
+			{"2023-12-30 20:00", "", false, "2023/12_December/Unknown"},
+			{"2023-12-31 20:00", "Indore", true, home}, {"2024-01-05 20:00", "Indore", true, "2024/01_January/Indore"},
+		},
+		"camera": {{"2023-12-30 20:00", "", false, trip}},                                             // never says where it is
+		"rarely": {{"2023-12-01 20:00", "Indore", true, home}, {"2023-12-30 21:00", "", false, trip}}, // nor lately
+	})
+	// one that leaves later, or is back first, does end it
+	const goa, pune = "2023/12_December/Goa", "2023/12_December/Pune"
+	first := []shot{{"2023-12-27 10:00", "Goa", false, goa}, {"2023-12-29 10:00", "Pune", false, pune}, {"2023-12-30 10:00", "Pune", false, pune}}
+	planPhones(t, "leaves later", placeOnly(), map[string][]shot{
+		"first": first, "later": {{"2023-12-28 10:00", "Indore", true, home}, {"2023-12-29 12:00", "Pune", false, pune}},
+	})
+	planPhones(t, "back first", placeOnly(), map[string][]shot{
+		"first": first, "back": {{"2023-12-27 12:00", "Goa", false, goa}, {"2023-12-28 10:00", "Indore", true, home}},
+	})
+	const dec = "2023/12_December/Goa"
+	planShots(t, "home for a night within a stay", placeOnly(), []shot{
+		{"2023-12-30 10:00", "Goa", false, dec}, {"2023-12-31 10:00", "Goa", false, dec},
+		{"2023-12-31 20:00", "Indore", true, home},
+		{"2024-01-01 09:00", "Dhule", false, dec},
+		{"2024-01-01 10:00", "Goa", false, dec}, {"2024-01-02 10:00", "Goa", false, dec},
+	})
+}
+
+// The date of a file sent or saved later says nothing of where anybody was then.
+func TestAFileDateEndsNoTripAndLendsNoPlace(t *testing.T) {
+	const trip = "2024/05_May/Goa"
+	planPhones(t, "a file from home", placeOnly(), map[string][]shot{
+		"phone": {
+			{"2024-05-31 10:00", "Dhule", false, trip},
+			{"saved 2024-06-01 12:00", "Indore", true, "2024/06_June/Indore"},
+			{"2024-06-01 18:00", "Goa", false, trip}, {"2024-06-02 10:00", "Goa", false, trip},
+			{"saved 2024-06-01 09:00", "Dhule", false, trip}, {"saved 2024-06-02 08:00", "Dhule", false, trip}, // days of Dhule only by these
+			{"saved 2024-06-02 09:00", "Pune", false, trip}, {"saved 2024-06-04 09:00", "Pune", false, "2024/06_June/Pune"},
+		},
+		"camera": {{"2024-06-01 12:20", "", false, trip}},
+	})
+}
+
 // Photos of a trip added after a part of it was copied go to the folder that is
 // there, renamed or not, and the copied ones stay; a plan made again is the same.
 func TestATripJoinsItsCopiedPart(t *testing.T) {

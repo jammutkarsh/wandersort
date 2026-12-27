@@ -56,6 +56,7 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 	// 1b. A photo with no place goes with its neighbours in time.
 	sortByCaptureTime(masters)
 	line := timeline(masters, cfg.placed)
+	own := ownDevices(line)
 	if hasLocationRule {
 		guessPlaces(line)
 	}
@@ -164,7 +165,7 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 	}
 	// 3c. A trip is one folder, named after its main place.
 	if cfg.MergeSameLocationDays && hasLocationRule && (len(cfg.Anchors) > 0 || slices.ContainsFunc(line, func(m *masterFile) bool { return m.atSavedPlace })) {
-		for _, t := range findTrips(line) {
+		for _, t := range findTrips(line, own) {
 			t.gather(cfg.placedTree, !daysMerge)
 		}
 	}
