@@ -186,17 +186,21 @@ func TestATripIsNotEndedByAPhoneAtHome(t *testing.T) {
 	travels := []shot{
 		{"2023-12-27 09:00", "Indore", true, home},
 		{"2023-12-28 10:00", "Dhule", false, trip},
-		{"2023-12-30 10:00", "Goa", false, trip}, {"2023-12-31 10:00", "Goa", false, trip},
-		{"2024-01-01 10:00", "Goa", false, trip}, {"2024-01-02 10:00", "Goa", false, trip},
+		{"2023-12-30 10:00", "Goa", false, trip},
+		{"2023-12-31 10:00", "Goa", false, trip},
+		{"2024-01-01 10:00", "Goa", false, trip},
+		{"2024-01-02 10:00", "Goa", false, trip},
 		{"2024-01-02 20:00", "Indore", true, "2024/01_January/Indore"},
 		{"2024-01-03 10:00", "Dhule", false, "2024/01_January/Dhule"}, // the next one
 	}
 	planPhones(t, "two phones", placeOnly(), map[string][]shot{
 		"travels": travels,
 		"stays": {
-			{"2023-12-26 10:00", "Indore", true, home}, {"2023-12-29 20:00", "Indore", true, home},
+			{"2023-12-26 10:00", "Indore", true, home},
+			{"2023-12-29 20:00", "Indore", true, home},
 			{"2023-12-30 20:00", "", false, "2023/12_December/Unknown"},
-			{"2023-12-31 20:00", "Indore", true, home}, {"2024-01-05 20:00", "Indore", true, "2024/01_January/Indore"},
+			{"2023-12-31 20:00", "Indore", true, home},
+			{"2024-01-05 20:00", "Indore", true, "2024/01_January/Indore"},
 		},
 		"camera": {{"2023-12-30 20:00", "", false, trip}},                                             // never says where it is
 		"rarely": {{"2023-12-01 20:00", "Indore", true, home}, {"2023-12-30 21:00", "", false, trip}}, // nor lately
@@ -214,16 +218,19 @@ func TestATripIsNotEndedByAPhoneAtHome(t *testing.T) {
 		"travels": {
 			{"2024-08-01 09:00", "Indore", true, "2024/08_August/01"},
 			{"2024-08-02 10:00", "Goa", false, "2024/08_August/02/Goa"},
-			{"2024-08-04 10:00", "Goa", false, "2024/08_August/04_06/Goa"}, {"2024-08-06 10:00", "Goa", false, "2024/08_August/04_06/Goa"},
+			{"2024-08-04 10:00", "Goa", false, "2024/08_August/04_06/Goa"},
+			{"2024-08-06 10:00", "Goa", false, "2024/08_August/04_06/Goa"},
 		},
 		"stays": {{"2024-08-03 10:00", "Indore", true, "2024/08_August/03"}}, // a day is in one date folder
 	})
 	const dec = "2023/12_December/Goa"
 	planShots(t, "home for a night within a stay", placeOnly(), []shot{
-		{"2023-12-30 10:00", "Goa", false, dec}, {"2023-12-31 10:00", "Goa", false, dec},
+		{"2023-12-30 10:00", "Goa", false, dec},
+		{"2023-12-31 10:00", "Goa", false, dec},
 		{"2023-12-31 20:00", "Indore", true, home},
 		{"2024-01-01 09:00", "Dhule", false, dec},
-		{"2024-01-01 10:00", "Goa", false, dec}, {"2024-01-02 10:00", "Goa", false, dec},
+		{"2024-01-01 10:00", "Goa", false, dec},
+		{"2024-01-02 10:00", "Goa", false, dec},
 	})
 }
 
@@ -234,9 +241,12 @@ func TestAFileDateEndsNoTripAndLendsNoPlace(t *testing.T) {
 		"phone": {
 			{"2024-05-31 10:00", "Dhule", false, trip},
 			{"saved 2024-06-01 12:00", "Indore", true, "2024/06_June/Indore"},
-			{"2024-06-01 18:00", "Goa", false, trip}, {"2024-06-02 10:00", "Goa", false, trip},
-			{"saved 2024-06-01 09:00", "Dhule", false, trip}, {"saved 2024-06-02 08:00", "Dhule", false, trip}, // days of Dhule only by these
-			{"saved 2024-06-02 09:00", "Pune", false, trip}, {"saved 2024-06-04 09:00", "Pune", false, "2024/06_June/Pune"},
+			{"2024-06-01 18:00", "Goa", false, trip},
+			{"2024-06-02 10:00", "Goa", false, trip},
+			{"saved 2024-06-01 09:00", "Dhule", false, trip},
+			{"saved 2024-06-02 08:00", "Dhule", false, trip}, // days of Dhule only by these
+			{"saved 2024-06-02 09:00", "Pune", false, trip},
+			{"saved 2024-06-04 09:00", "Pune", false, "2024/06_June/Pune"},
 		},
 		"camera": {{"2024-06-01 12:20", "", false, trip}},
 	})
