@@ -45,16 +45,16 @@ func (m *masterFile) saysWhere() bool { return m.location != "" && m.hasExifTime
 // that say it.
 type around struct{ before, after *masterFile }
 
-// home reports whether the device was at home at that time: what it said longer
-// than maxTripGap before or after tells nothing. away reports whether it left or
-// came back, however long ago.
+// wasAway reports whether the device was away when it last said where it was,
+// however long before.
+func (a around) wasAway() bool { return a.before != nil && !a.before.atSavedPlace }
+
+// home reports whether the device was at home at that time, neither coming back nor
+// leaving: what it said longer than maxTripGap before or after tells nothing.
 func (a around) home(at time.Time) bool {
 	near := func(m *masterFile) bool { return m != nil && m.takenAt.Sub(at).Abs() <= maxTripGap }
-	return !a.away() && (near(a.before) || near(a.after))
-}
-
-func (a around) away() bool {
-	return a.before != nil && !a.before.atSavedPlace || a.after != nil && !a.after.atSavedPlace
+	leaves := a.after != nil && !a.after.atSavedPlace
+	return !a.wasAway() && !leaves && (near(a.before) || near(a.after))
 }
 
 // ownDevices is around of each file of line, before any place is guessed. Two
@@ -170,8 +170,9 @@ type trip struct {
 
 // findTrips finds the trips in line; own is ownDevices of it. It takes no stretch
 // away longer than maxTripDays. A photo at home ends a trip only when its own
-// device was away before or after it: one that stays at home is somebody else's,
-// and neither is its photo without a place of the trip.
+// device was away before it: one that stays at home, or leaves later, is not back
+// from anywhere. Nor is a photo without a place of the trip when its device was at
+// home then.
 func findTrips(line []*masterFile, own []around) (trips []*trip) {
 	var away []*masterFile
 	known := 0 // away up to the last file at a known place
@@ -191,7 +192,7 @@ func findTrips(line []*masterFile, own []around) (trips []*trip) {
 			continue
 		}
 		switch {
-		case atHome && own[i].away():
+		case atHome && own[i].wasAway():
 			end()
 			continue
 		case atHome, m.location == "" && own[i].home(m.takenAt):

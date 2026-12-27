@@ -202,17 +202,34 @@ func TestATripIsNotEndedByAPhoneAtHome(t *testing.T) {
 			{"2023-12-31 20:00", "Indore", true, home},
 			{"2024-01-05 20:00", "Indore", true, "2024/01_January/Indore"},
 		},
+		"before": {{"2023-12-28 20:00", "Indore", true, home}, {"2023-12-30 22:30", "", false, "2023/12_December/Unknown"}},
+		"after":  {{"2023-12-30 22:30", "", false, "2023/12_December/Unknown"}, {"2024-01-01 20:00", "Indore", true, "2024/01_January/Indore"}},
 		"camera": {{"2023-12-30 20:00", "", false, trip}},                                             // never says where it is
 		"rarely": {{"2023-12-01 20:00", "Indore", true, home}, {"2023-12-30 21:00", "", false, trip}}, // nor lately
 	})
-	// one that leaves later, or is back first, does end it
+	// one that leaves a day later doesn't end it, one that is back first does
 	const goa, pune = "2023/12_December/Goa", "2023/12_December/Pune"
-	first := []shot{{"2023-12-27 10:00", "Goa", false, goa}, {"2023-12-29 10:00", "Pune", false, pune}, {"2023-12-30 10:00", "Pune", false, pune}}
-	planPhones(t, "leaves later", placeOnly(), map[string][]shot{
-		"first": first, "later": {{"2023-12-28 10:00", "Indore", true, home}, {"2023-12-29 12:00", "Pune", false, pune}},
+	first := func(goa string) []shot {
+		return []shot{
+			{"2023-12-27 10:00", "Goa", false, goa},
+			{"2023-12-27 23:00", "Goa", false, goa},
+			{"2023-12-29 10:00", "Pune", false, pune},
+			{"2023-12-30 10:00", "Pune", false, pune},
+		}
+	}
+	planPhones(t, "leaves a day later", placeOnly(), map[string][]shot{
+		"first": first(pune), "later": {
+			{"2023-12-28 10:00", "Indore", true, home},
+			{"2023-12-28 22:00", "", false, pune}, // on the way
+			{"2023-12-29 12:00", "Pune", false, pune},
+		},
 	})
 	planPhones(t, "back first", placeOnly(), map[string][]shot{
-		"first": first, "back": {{"2023-12-27 12:00", "Goa", false, goa}, {"2023-12-28 10:00", "Indore", true, home}},
+		"first": first(goa), "back": {
+			{"2023-12-27 12:00", "Goa", false, goa},
+			{"2023-12-27 20:00", "", false, goa},
+			{"2023-12-28 10:00", "Indore", true, home},
+		},
 	})
 	planPhones(t, "with a day level", dateLocation(), map[string][]shot{
 		"travels": {
