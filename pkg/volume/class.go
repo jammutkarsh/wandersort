@@ -15,7 +15,8 @@ const (
 	// platform, an unmountable path, or a device that reports nothing.
 	ClassUnknown Class = iota
 	// ClassRotational is seek-penalised: an HDD, and anything mixed enough
-	// that the slow read is the safe read (RAID, Fusion).
+	// that the slow read is the safe read (RAID, Fusion, on macOS a USB disk
+	// that doesn't say what it is).
 	ClassRotational
 	// ClassSolidState is an internal SSD/NVMe — no seek penalty.
 	ClassSolidState

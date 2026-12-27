@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -161,6 +164,109 @@ func TestKnownFilesTakesTheBestCopyLeft(t *testing.T) {
 	}
 }
 
+// A source whose time was put back in whole seconds is another file; a copy with
+// such a time is the one recorded, on a drive that keeps no finer ones.
+func TestIsAtAllowsCoarserTimesForACopyOnly(t *testing.T) {
+	ctx := context.Background()
+	base, err := path.New().RealPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, scan := scanned(t, base, "trip/beach.jpg")
+	fine := time.Date(2024, 6, 3, 12, 0, 1, 123_456_700, time.UTC)
+	if err := os.Chtimes(filepath.Join(base, "trip", "beach.jpg"), fine, fine); err != nil {
+		t.Fatal(err)
+	}
+	scan()
+	isAt := func(modified time.Time) bool {
+		t.Helper()
+		_, files, err := s.PlannedAndCopied(ctx)
+		if err != nil || len(files) != 1 {
+			t.Fatalf("PlannedAndCopied = %+v, %v; want one file", files, err)
+		}
+		if err := os.Chtimes(files[0].Path, modified, modified); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(files[0].Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return files[0].IsAt(info)
+	}
+	if isAt(fine.Truncate(time.Second)) {
+		t.Error("a planned file with its time cut to the second is the one recorded")
+	}
+	if !isAt(fine) {
+		t.Error("a planned file as it was scanned isn't the one recorded")
+	}
+	if _, err := s.Copy(ctx, execute.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if !isAt(fine) || !isAt(fine.Truncate(time.Second)) {
+		t.Error("a copied file, its time as it was or cut to the second, isn't the one recorded")
+	}
+	if isAt(fine.Add(time.Minute)) {
+		t.Error("a copied file edited a minute later is the one recorded")
+	}
+}
+
+// A photo edited after a scan that kept its size, its time put back in whole seconds
+// (exiftool -P does), is read again by the next one: its new date is on record and
+// it is copied.
+func TestScanSeesAnEditWithItsTimePutBack(t *testing.T) {
+	ctx := context.Background()
+	exiftool := installtest.Exiftool(t)
+	base, err := path.New().RealPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, scan := scanned(t, base)
+	fine := time.Date(2024, 6, 3, 12, 0, 1, 123_456_700, time.UTC)
+	date := func(name, taken string, modified time.Time) (size int64) {
+		t.Helper()
+		p := filepath.Join(base, name)
+		if out, err := exec.Command(exiftool, "-overwrite_original", "-Artist="+name, "-DateTimeOriginal="+taken, p).CombinedOutput(); err != nil {
+			t.Fatalf("date the test photo: %v: %s", err, out)
+		}
+		if err := os.Chtimes(p, modified, modified); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.Size()
+	}
+	var before int64
+	for _, name := range []string{"beach.jpg", "hut.jpg"} {
+		f, err := os.Create(filepath.Join(base, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(jpeg.Encode(f, image.NewGray(image.Rect(0, 0, 8, 8)), nil), f.Close()); err != nil {
+			t.Fatal(err)
+		}
+		before = date(name, "2024:06:03 12:00:00", fine)
+	}
+	scan()
+	if after := date("hut.jpg", "2023:02:01 09:00:00", fine.Truncate(time.Second)); after != before {
+		t.Fatalf("the edit made the photo %d bytes, %d before; want one that keeps its size", after, before)
+	}
+	scan()
+
+	var taken string
+	if err := s.DB().SQL.Get(&taken, `SELECT fm.exif_date_time_original FROM file_metadata fm JOIN file_registry fr ON fr.id = fm.file_id
+		WHERE fr.file_name = 'hut.jpg'`); err != nil || taken != "2023:02:01 09:00:00" {
+		t.Errorf("the edited photo's date on record = %q, %v; want the new one", taken, err)
+	}
+	if _, err := s.Copy(ctx, execute.Options{}); err != nil {
+		t.Errorf("copy: %v", err)
+	}
+	if got := libraryFiles(t, s); len(got) != 2 {
+		t.Errorf("the library holds %v, want both photos", got)
+	}
+}
+
 // PlannedAndCopied is one image for each content: planned ones in the order
 // they are copied, one whose copy failed too, then copied ones, the last added
 // first; nothing else the library knows.
@@ -210,14 +316,54 @@ func TestPlannedAndCopiedOrder(t *testing.T) {
 	file := func(id int64, folder, name string) LibraryFile {
 		return LibraryFile{Content: fmt.Sprint("md5-of-", id), Path: filepath.Join(filepath.FromSlash(folder), name), Size: id, ModifiedNs: id * 100, Modified: fmt.Sprint("day ", id)}
 	}
-	inLibrary := filepath.Join(s.OutputDir(), "2023")
+	inPlace := func(id int64, name string) LibraryFile {
+		f := file(id, filepath.Join(s.OutputDir(), "2023"), name)
+		f.Copied = true
+		return f
+	}
 	want := []LibraryFile{
 		file(9, "/card", "copied-first.jpg"), file(3, "/card", "failed.jpg"), file(4, "/card", "twin.jpg"),
-		file(2, inLibrary, "last.jpg"), file(1, inLibrary, "first.jpg"),
+		inPlace(2, "last.jpg"), inPlace(1, "first.jpg"),
 	}
 	dir, got, err := s.PlannedAndCopied(ctx)
 	if err != nil || dir != s.OutputDir() || !slices.Equal(got, want) {
 		t.Errorf("PlannedAndCopied = %q, %v\n%+v\nwant\n%+v", dir, err, got, want)
+	}
+}
+
+// CopiedInOrder has every copied file, by the time it was shot: a shot's files
+// together, from two folders too, a sidecar with its photo, and a video with only a
+// file date.
+func TestCopiedInOrderHasEveryFile(t *testing.T) {
+	ctx := context.Background()
+	s := testSession(t)
+	if err := s.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	d := s.DB()
+	var want []string
+	for i, f := range []struct{ folder, name, media, shot, written string }{
+		{"2023/raw", "a.dng", classifier.MediaTypeRaw, "2023:06:03 10:00:00", ""},
+		{"2023", "a.jpg", classifier.MediaTypeImage, "2023:06:03 10:00:01", ""},
+		{"2023", "a.aae", classifier.MediaTypeSidecar, "", "2023-06-09T10:00:00.000000000"},
+		{"2023", "b.jpg", classifier.MediaTypeImage, "2023:06:03 10:00:00", ""},
+		{"2023", "clip.mov", classifier.MediaTypeVideo, "", "2023-06-03T11:00:00.000000000"},
+		{"2023", "c.jpg", classifier.MediaTypeImage, "2023:06:03 12:00:00", ""},
+	} {
+		id := int64(9 - i)
+		dbtest.SeedFile(t, d, id, f.folder, f.name, id)
+		dbtest.SeedPlaced(t, d, id)
+		dbtest.SeedHash(t, d, id, f.name)
+		if _, err := d.SQL.ExecContext(ctx, `UPDATE file_registry SET media_type = ?, file_modified_at = ? WHERE id = ?`, f.media, f.written, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.SQL.ExecContext(ctx, `UPDATE file_metadata SET exif_date_time_original = NULLIF(?, '') WHERE file_id = ?`, f.shot, id); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, filepath.Join(s.OutputDir(), filepath.FromSlash(f.folder), f.name))
+	}
+	if dir, got, err := s.CopiedInOrder(ctx); err != nil || dir != s.OutputDir() || !slices.Equal(got, want) {
+		t.Errorf("CopiedInOrder = %q, %v, %v; want %v", dir, got, err, want)
 	}
 }
 
@@ -303,8 +449,11 @@ func TestFileReadsHoldTheLibrary(t *testing.T) {
 	ctx := context.Background()
 	for name, read := range map[string]func(*Session, *Review, vfs.Node) error{
 		"Review.Files":     func(_ *Session, r *Review, n vfs.Node) error { _, err := r.Files(ctx, n); return err },
+		"Review.Contents":  func(_ *Session, r *Review, _ vfs.Node) error { _, err := r.Contents(ctx); return err },
 		"KnownFiles":       func(s *Session, _ *Review, _ vfs.Node) error { _, _, err := s.KnownFiles(ctx); return err },
 		"PlannedAndCopied": func(s *Session, _ *Review, _ vfs.Node) error { _, _, err := s.PlannedAndCopied(ctx); return err },
+		"CopiedLiveVideos": func(s *Session, _ *Review, _ vfs.Node) error { _, _, err := s.CopiedLiveVideos(ctx); return err },
+		"CopiedInOrder":    func(s *Session, _ *Review, _ vfs.Node) error { _, _, err := s.CopiedInOrder(ctx); return err },
 		"LibrarySize":      func(s *Session, _ *Review, _ vfs.Node) error { _, err := s.LibrarySize(ctx); return err },
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -48,7 +48,7 @@ func TestForgetBeyondTheVariableLimit(t *testing.T) {
 func TestForgetChanged(t *testing.T) {
 	home := time.FixedZone("home", 5*3600)
 	away := time.FixedZone("away", -3*3600)
-	stored := time.Date(2024, 6, 1, 10, 0, 0, 0, home)
+	stored := time.Date(2024, 6, 1, 10, 0, 1, 123_456_789, home)
 	tests := []struct {
 		name    string
 		size    int64
@@ -58,7 +58,9 @@ func TestForgetChanged(t *testing.T) {
 	}{
 		{"unchanged", 5, stored, false, false},
 		{"zone change, instant kept (APFS)", 5, stored.In(away), false, false},
-		{"zone change, wall clock kept (FAT)", 5, time.Date(2024, 6, 1, 10, 0, 0, 0, away), false, false},
+		{"zone change, wall clock kept (FAT)", 5, time.Date(2024, 6, 1, 10, 0, 1, 123_456_789, away), false, false},
+		{"same size, time cut to a whole second", 5, stored.Truncate(time.Second), false, true},
+		{"same size, time cut to 10 ms", 5, stored.Truncate(10 * time.Millisecond), false, true},
 		{"edited", 5, stored.Add(time.Hour), false, true},
 		{"resized", 6, stored, false, true},
 		{"forced", 5, stored, true, true},
@@ -87,5 +89,35 @@ func TestForgetChanged(t *testing.T) {
 				t.Errorf("forgot = %v, want %v", forgot, tt.forgets)
 			}
 		})
+	}
+}
+
+// A copy has its source's time on record, so on a drive with coarser times it is
+// the same file with what is left of that time, and no other.
+func TestSameCopy(t *testing.T) {
+	home := time.FixedZone("home", 5*3600)
+	away := time.FixedZone("away", -3*3600)
+	stored := time.Date(2024, 6, 1, 10, 0, 1, 123_456_789, home)
+	for _, tt := range []struct {
+		name string
+		size int64
+		mod  time.Time
+		want bool
+	}{
+		{"as recorded", 5, stored, true},
+		{"zone change, wall clock kept", 5, time.Date(2024, 6, 1, 10, 0, 1, 123_456_789, away), true},
+		{"on exFAT (10 ms)", 5, stored.Truncate(10 * time.Millisecond), true},
+		{"on exFAT, rounded up", 5, stored.Truncate(10 * time.Millisecond).Add(10 * time.Millisecond), true},
+		{"on HFS+ (1 s)", 5, stored.Truncate(time.Second), true},
+		{"on FAT (2 s), then a zone change", 5, stored.Truncate(2 * time.Second).Add(8 * time.Hour).In(away), true},
+		{"a little later, to the nanosecond", 5, stored.Add(time.Millisecond), false},
+		{"another time on exFAT", 5, stored.Truncate(10 * time.Millisecond).Add(-10 * time.Millisecond), false},
+		{"later on exFAT", 5, stored.Truncate(10 * time.Millisecond).Add(20 * time.Millisecond), false},
+		{"a second later", 5, stored.Truncate(time.Second).Add(2 * time.Second), false},
+		{"resized", 6, stored.Truncate(time.Second), false},
+	} {
+		if got := db.SameCopy(5, stored.UnixNano(), db.FormatTime(stored), tt.size, tt.mod); got != tt.want {
+			t.Errorf("%s: SameCopy = %v, want %v", tt.name, got, tt.want)
+		}
 	}
 }

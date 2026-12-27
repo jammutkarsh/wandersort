@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jammutkarsh/wandersort/pkg/config"
@@ -387,6 +388,7 @@ func TestScanReportsItsSteps(t *testing.T) {
 	wf, _ := newTestWorkflow(t)
 	var phases []Phase
 	var texts []string
+	var read atomic.Int64
 	wf.deps = Deps{
 		Exiftool: func(context.Context) (string, error) { return exiftool, nil },
 		Location: func(context.Context) (*location.Resolver, error) { return nil, nil },
@@ -396,9 +398,26 @@ func TestScanReportsItsSteps(t *testing.T) {
 			}
 			phases, texts = append(phases, s.Phase), append(texts, s.Text)
 		},
+		OnProgress: func(p Progress) {
+			if (p.Content != "") != (p.Phase == PhaseRead) {
+				t.Errorf("progress %+v; want the content of a file read, and only then", p)
+			}
+			if p.Phase == PhaseRead {
+				read.Add(1)
+			}
+		},
 	}
-	if _, err := wf.RunScan(context.Background(), []string{t.TempDir()}, false); err != nil {
+	dir := t.TempDir()
+	for _, name := range []string{"a.jpg", "a.aae", "b.dng", "c.mov"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := wf.RunScan(context.Background(), []string{dir}, false); err != nil {
 		t.Fatal(err)
+	}
+	if n := read.Load(); n != 4 {
+		t.Errorf("heard of %d files read, want 4", n)
 	}
 	if want := []Phase{PhaseWalk, PhaseWalk, PhaseRead, PhaseRead, PhasePlan, PhasePlan}; !slices.Equal(phases, want) {
 		t.Errorf("steps = %v, want %v", phases, want)

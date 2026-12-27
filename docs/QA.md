@@ -106,7 +106,7 @@ Settings and the plan are written together, but for folder rules, which wait for
 20. `[A]` an unreadable file (`chmod 000`) → run finishes with `1 file could not be read` and exit 3, again on a second add; `admin report` ships a `READ/open/permission-denied` row; fixed and re-added → read, error row gone.
 21. `[A]` `.AAE` sidecars → no exiftool call, still a metadata row, no error row.
 22. `[H]` `esc` during Metadata, then add again → only unread files are read.
-23. `[H]` external spinning disk → `Storage detected … class=rotational concurrentReads=1`; SSD files read first in a mixed library.
+23. `[H]` external spinning disk → `Storage detected … class=rotational concurrentReads=1`, on a Mac also one that `diskutil info` gives no "Solid State" line for; SSD files read first in a mixed library.
 24. `[H]` output volume smaller than the library → "may be too small" warning at the end of the run.
 25. `[A]` add the same unchanged folder twice → identical plan, no duplicate proposals.
 25a. `[A]` a library v0.2.1-beta made, opened with this build → refused, exit 1, with a plain sentence ("Nothing in it was changed.", no `app db:`) and the `wandersort add -o … -p <its folder>,…` command naming its folder; v0.2.1-beta still opens it; that command copies its photos into a new library and `check --full` is clean.
@@ -126,8 +126,19 @@ Settings and the plan are written together, but for folder rules, which wait for
 33. `[H]` every file one device and orientation → those levels collapse; adding a video brings `Photos/Videos` back on the next plan.
 34. `[A]` consecutive same-place days with merge on → one `02_04` range folder; a day split between places stays unmerged.
 35. `[A]` a trip crossing a month end → one run under its first month (`Aug_28-Sep_04`); a Jan 01 file pulled into December gets `Jan_01`, never a bare `01`.
-36. `[A]` Live Photo pair (same stem, same moment) → same suffix; two unrelated shoots reusing one filename counter → separate folders.
+35a. `[A]` layout Year › Month › Place, one place on Dec 30, 31, Jan 1 and 2 → all in `12_December/<place>`; with Dec 31 or Jan 1 left without a photo → a folder in each year; the home town → each photo in its own month.
+35b. `[A]` a photo with its GPS removed, shot within an hour of others that have it → in their folder, not `Unknown`; its record and the file still have no GPS; between two places, or two hours from any → `Unknown`.
+35c. `[A]` home town set, photos from home, then from two towns on the way and four days at a third, then home → one folder with the third town's name, the towns on the way in it; more photos of that trip after a copy → the same folder, also once renamed; a later visit to a town on the way → its own folder. No home town, or "One folder per trip" no → a folder for each place.
+35d. `[A]` 35c while another phone takes photos at home → still one folder, and that phone's photos not in it; with days in the layout → one range of days (`29_31`, or `Aug_29-Sep_02` over a month's end), a day that also has photos from home in a folder of its own.
+36. `[A]` Live Photo pair (same stem, same moment) → same suffix, in two folders too (a layout with Media), also after an Organise merge that gives only the photos a new number; two unrelated shoots reusing one filename counter → separate folders.
+36a. `[A]` an iPhone's Live Photo with its photo renamed, or its video's dates removed → still one: leaving the photo out takes the video, and once copied the two are still found as a pair.
+36b. `[A]` a photo in `trip/` and the same photo with its `.MOV` and `.AAE` in `DCIM/` → the video has the photo's number and the `.AAE` is beside the photo, not in `orphan/`; with `trip/` copied as is its files keep their names, and the video may have another number.
+36b.1. `[A]` a photo with its `.MOV` in `DCIM/` and the same `.MOV` alone in `trip/`, the photo left out → neither copy of the video is copied; put back, both files are.
+36c. `[A]` a library made before Live Photo ids were read, its folder added again → the scan reads the ids once (the log says how many); added once more → none.
+36d. `[A]` photos of one day from two phones and a camera, added from a folder each → Peek and the folder's files run by the time they were shot, a RAW, its JPG and its `IMG_E…` edit side by side.
+36e. `[A]` an Android phone's video shot in the evening (`VID_20240604_233000.mp4`, no camera named in it) → in the folder of the day in its name, among the photos of that hour.
 37. `[A]` photo + same-moment iOS video (UTC `CreateDate`, offset `CreationDate`) → same day.
+37a. `[A]` a video of a trip abroad with only a UTC `CreateDate`, written as it was shot, an iPhone video or a photo with GPS from the same half day beside it → on the day it was there, not here; with nothing near → by the computer's time zone; with files of two zones near, as on the day of a flight → its UTC time; "… at 10.30.00 PM" in a name is 22:30.
 38. `[A]` unpaired `.AAE` → `orphan/`, not shown in review; the Organise header counts them (`· N more to orphan`), so its total matches Copy's.
 39. `[A]` two files planned to one name → earlier capture keeps it, later gets `_2`; a capture group shares one suffix.
 

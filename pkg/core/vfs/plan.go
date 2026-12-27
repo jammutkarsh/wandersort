@@ -23,8 +23,10 @@ import (
 // Plan sets every master's targetPath. It touches no database and no files:
 // derive facts, resolve locations, then assignTargetPaths.
 func Plan(ctx context.Context, masters []masterFile, cfg Config, geo *location.Resolver, log logger.Logger) error {
-	deriveAll(ctx, masters, cfg)
-	resolveLocations(ctx, masters, cfg, geo, log)
+	for _, files := range [][]masterFile{masters, cfg.placed} {
+		deriveAll(ctx, files, cfg)
+		resolveLocations(ctx, files, cfg, geo, log)
+	}
 	assignTargetPaths(ctx, masters, cfg)
 	if ctx.Err() != nil { // don't leave a half-built proposal for persist to write
 		return ctx.Err()
@@ -42,16 +44,36 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 	// see only the rest, and step 7 puts it in the rule's folders.
 	masters := all[:setAsideSent(all, cfg.SendTo)]
 
-	// 1. Cluster by capture time (one cluster ≈ one event). Sorts masters.
+	// 1. Title-case location and device names. Filenames are left alone.
+	for _, files := range [][]masterFile{masters, cfg.placed} {
+		forEachMaster(ctx, files, cfg.Workers, func(_ int, m *masterFile) {
+			m.location = caseName(m.location)
+			m.city = caseName(m.city)
+			m.device = caseName(m.device)
+		})
+	}
+
+	// 1b. A photo with no place goes with its neighbours in time.
+	sortByCaptureTime(masters)
+	line := timeline(masters, cfg.placed)
+	own := ownDevices(line)
+	if hasLocationRule {
+		guessPlaces(line, own)
+	}
+
+	// 2. Cluster by capture time (one cluster ≈ one event).
 	// Writes folderDate for short clusters, and clusterID + eventSegment for
-	// clusters with nothing located. A GPS-less file never borrows a located
-	// sibling's city: step 5 gives it an Unknown folder instead.
+	// clusters with nothing located. A file still without a place gets an
+	// Unknown folder from step 5.
 	gap := cfg.ClusterGap
 	if gap <= 0 {
 		gap = defaultClusterGap
 	}
-	sortByCaptureTime(masters)
-	placed := slices.SortedFunc(slices.Values(cfg.placedTimes), time.Time.Compare)
+	placed := make([]time.Time, len(cfg.placed))
+	for i := range cfg.placed {
+		placed[i] = cfg.placed[i].takenAt
+	}
+	slices.SortFunc(placed, time.Time.Compare)
 
 	// Placed files move a cluster's start and end, so a new file continuing a
 	// placed evening gets its month, but they are never members.
@@ -109,13 +131,6 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 		}
 	}
 
-	// 2. Title-case location and device names. Filenames are left alone.
-	forEachMaster(ctx, masters, cfg.Workers, func(_ int, m *masterFile) {
-		m.location = caseName(m.location)
-		m.city = caseName(m.city)
-		m.device = caseName(m.device)
-	})
-
 	// 3. skip = collapsible levels naming at most one folder library-wide.
 	// Library-wide, not per branch, so the tree has one depth everywhere.
 	var skip map[string]bool
@@ -138,6 +153,20 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 			if len(values) <= 1 {
 				skip[level] = true
 			}
+		}
+	}
+
+	// 3b. A stay that runs over a month's end keeps its first day's month. With
+	// a day level step 6 does it, a day never leaving its date folder.
+	dateIdx, locIdx := slices.Index(cfg.Rules, RuleDate), slices.Index(cfg.Rules, RuleLocation)
+	daysMerge := dateIdx >= 0 && (locIdx < 0 || dateIdx <= locIdx)
+	if cfg.MergeSameLocationDays && hasLocationRule && !daysMerge {
+		keepStaysWhole(line)
+	}
+	// 3c. A trip is one folder, named after its main place.
+	if cfg.MergeSameLocationDays && hasLocationRule && (len(cfg.Anchors) > 0 || slices.ContainsFunc(line, func(m *masterFile) bool { return m.atSavedPlace })) {
+		for _, t := range findTrips(line, own) {
+			t.gather(cfg.placedTree, !daysMerge)
 		}
 	}
 
@@ -188,25 +217,32 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 	// run may cross a month end; the whole run takes its first day's
 	// Year/Month. Writes dayOverride and folderDate. Location must sit at or
 	// above Date in Rules, or the range folder wouldn't contain the location.
-	dateIdx, locIdx := slices.Index(cfg.Rules, RuleDate), slices.Index(cfg.Rules, RuleLocation)
-	if cfg.MergeSameLocationDays && dateIdx >= 0 && (locIdx < 0 || dateIdx <= locIdx) {
-		// location → calendar days present
+	if cfg.MergeSameLocationDays && daysMerge {
+		// location → calendar days present, and the trip each is of
 		days := map[string]map[int]bool{}
+		trips := map[string]map[int]*trip{}
 		for i := range masters {
 			m := &masters[i]
 			if !hasLocationLevel(m) || m.location == "" {
 				continue
 			}
 			if days[m.location] == nil {
-				days[m.location] = map[int]bool{}
+				days[m.location], trips[m.location] = map[int]bool{}, map[int]*trip{}
 			}
 			days[m.location][calendarDay(m.takenAt)] = true
+			if m.trip != nil {
+				trips[m.location][calendarDay(m.takenAt)] = m.trip
+			}
 		}
 
-		// dayRun is the folder a merged day lands in: its label and first day
+		// dayRun is the folder a merged day lands in: its label, first and last day
 		type dayRun struct {
-			label string
-			first int
+			label       string
+			first, last int
+		}
+		hasFile := map[int]bool{} // days, placed files' too
+		for _, m := range line {
+			hasFile[calendarDay(m.takenAt)] = true
 		}
 
 		// A day lives in exactly one date folder, so every file of a day must
@@ -225,15 +261,24 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 					}
 				}
 				sort.Ints(ds)
-				// every day inside a run of 2 or more consecutive days
+				// every day inside a run of 2 or more consecutive days, a day
+				// of a trip without any file passed over
+				next := func(a, b int) bool {
+					for d := a + 1; d < b; d++ {
+						if hasFile[d] {
+							return false
+						}
+					}
+					return b == a+1 || trips[loc][a] != nil && trips[loc][a] == trips[loc][b]
+				}
 				for start := 0; start < len(ds); {
 					end := start
-					for end+1 < len(ds) && ds[end+1] == ds[end]+1 {
+					for end+1 < len(ds) && next(ds[end], ds[end+1]) {
 						end++
 					}
 					if end > start {
 						lo, hi := ds[start], ds[end]
-						r := dayRun{dayRange(dayStart(lo), dayStart(hi)), lo}
+						r := dayRun{dayRange(dayStart(lo), dayStart(hi)), lo, hi}
 						if runs[loc] == nil {
 							runs[loc] = map[int]dayRun{}
 						}
@@ -271,6 +316,7 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 			}
 		}
 
+		passedOver := map[dayRun]Bounds{}
 		for i := range masters {
 			m := &masters[i]
 			if !hasLocationLevel(m) || m.location == "" || broken[calendarDay(m.takenAt)] {
@@ -278,6 +324,15 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 			}
 			if r, ok := runs[m.location][calendarDay(m.takenAt)]; ok {
 				m.dayOverride, m.folderDate = r.label, dayStart(r.first)
+				if _, done := passedOver[r]; !done {
+					passedOver[r] = nil
+					for d := r.first; d <= r.last; d++ {
+						if !hasFile[d] {
+							passedOver[r] = passedOver[r].Union(Bounds{fullDate(&masterFile{takenAt: dayStart(d)})})
+						}
+					}
+				}
+				m.passedOver = passedOver[r]
 			}
 		}
 	}
@@ -285,17 +340,18 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 	// 7. Build each targetPath: a directory per file, then a collision-free
 	// file name in it.
 	// Capture groups and Live Photo pairs span every file, sent ones too, so
-	// a pair keeps one suffix in a copy-as-is folder; a group never mixes the
-	// two (one source folder).
+	// a pair in a copy-as-is folder keeps one suffix. A group mixes the two only
+	// where a sidecar or video goes with a photo of another folder (goWithCopies).
 	masters = all
 	for i := range masters {
 		masters[i].orderTime, masters[i].orderHash = masters[i].takenAt, masters[i].contentID()
 	}
-	grouped := captureDirs(masters, skip, cfg)
-	pairLiveVideos(masters)
+	leaderOf := captureDirs(masters, skip, cfg)
+	pairLiveVideos(masters, captureKey)
 
 	// dirFor writes only its own master's dir, so directories fan out.
 	forEachMaster(ctx, masters, cfg.Workers, func(i int, m *masterFile) {
+		leader, grouped := leaderOf[i]
 		switch {
 		case len(m.sendTo) > 0:
 			// never routed: every placed copy-as-is folder would match it
@@ -304,16 +360,27 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 				m.dir[d] = segment{name, LevelSendTo, Bounds{{}}}
 			}
 			return
-		case grouped[i]: // a capture group shares its leader's directory
+		case grouped && leader != i: // it gets its leader's folder below
+			return
+		case grouped: // captureDirs gave it its folder
 		case m.MediaType == classifier.MediaTypeSidecar:
 			// an unpaired sidecar has nothing to derive a folder from
 			m.dir = []segment{{OrphanDir, LevelOrphan, Bounds{{}}}}
 		default:
 			dirFor(m, skip, cfg)
 		}
-		// a placed folder the file matches completely wins over the rules
-		cfg.placedTree.route(m)
+		// a placed folder of its trip, or one the file matches completely, wins
+		// over the rules
+		if !cfg.placedTree.joinTrip(m) {
+			cfg.placedTree.route(m)
+		}
 	})
+	// whatever day or place a member says itself, as a sidecar's file date
+	for i, leader := range leaderOf {
+		if len(masters[i].sendTo) == 0 {
+			masters[i].dir = masters[leader].dir
+		}
+	}
 
 	// Names are assigned sequentially: who gets the bare name and who gets _2
 	// depends on the order files are reached. Seeded with placed files' names,
@@ -326,7 +393,20 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 	// Order by the capture group leader's time and hash, then the file's own
 	// name, never by source path, so any folder layout gives the same
 	// suffixes. A sidecar ranks with its photo, which Apple Photos pairs it
-	// with by name.
+	// with by name. Files copied as is come first, then the sidecars put beside
+	// them: only their own folder can take a name from them.
+	broughtIn := func(m *masterFile) bool {
+		return m.MediaType == classifier.MediaTypeSidecar && len(m.sendTo) > 0 && m.with != 0
+	}
+	rank := func(m *masterFile) int {
+		switch {
+		case broughtIn(m):
+			return 1
+		case len(m.sendTo) > 0:
+			return 0
+		}
+		return 2
+	}
 	order := make([]int, len(masters))
 	for i := range order {
 		order[i] = i
@@ -334,6 +414,7 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 	slices.SortStableFunc(order, func(a, b int) int {
 		ma, mb := &masters[a], &masters[b]
 		return cmp.Or(
+			cmp.Compare(rank(ma), rank(mb)),
 			ma.orderTime.Compare(mb.orderTime),
 			strings.Compare(ma.orderHash, mb.orderHash),
 			strings.Compare(ma.FileName, mb.FileName),
@@ -342,19 +423,31 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 	})
 
 	// A capture group takes one suffix: the lowest number free for all members.
+	// Its part in a folder copied as is takes its own; a sidecar put beside that
+	// takes the photo's, or the next one free.
+	groupOf := func(m *masterFile) string {
+		switch {
+		case broughtIn(m):
+			return ""
+		case m.pairKey != "" && len(m.sendTo) > 0:
+			return m.pairKey + "|as is"
+		}
+		return m.pairKey
+	}
 	groups := map[string][]int{}
 	for _, i := range order {
-		if k := masters[i].pairKey; k != "" {
+		if k := groupOf(&masters[i]); k != "" {
 			groups[k] = append(groups[k], i)
 		}
 	}
+	numberOf := map[int64]string{} // "_2", of the files copied as is
 	done := make([]bool, len(masters))
 	for _, i := range order {
 		if done[i] {
 			continue
 		}
 		members := []int{i}
-		if k := masters[i].pairKey; k != "" {
+		if k := groupOf(&masters[i]); k != "" {
 			members = groups[k]
 		}
 		paths := make([]string, len(members))
@@ -363,10 +456,22 @@ func assignTargetPaths(ctx context.Context, all []masterFile, cfg Config) {
 		}
 		assignSuffix(taken, paths, func(k int) captureFile {
 			m := &masters[members[k]]
-			return captureFile{dirPath(m.dir) + "/" + path.SanitizeFileName(m.FileName), m.VolumeUUID}
+			_, volume := m.source()
+			name := path.SanitizeFileName(m.FileName)
+			if broughtIn(m) {
+				ext := filepath.Ext(name)
+				name = strings.TrimSuffix(name, ext) + numberOf[m.with] + ext
+			}
+			return captureFile{dirPath(m.dir) + "/" + name, volume}
 		})
 		for k, j := range members {
-			masters[j].targetPath = paths[k]
+			m := &masters[j]
+			m.targetPath = paths[k]
+			if len(m.sendTo) > 0 {
+				name := path.SanitizeFileName(m.FileName)
+				ext := filepath.Ext(name)
+				numberOf[m.FileID] = strings.TrimSuffix(strings.TrimPrefix(m.targetPath, dirPath(m.dir)+"/"+strings.TrimSuffix(name, ext)), ext)
+			}
 		}
 	}
 }
@@ -480,13 +585,6 @@ func deriveAll(ctx context.Context, masters []masterFile, cfg Config) {
 
 		m.device = deviceName(deref(m.DBMake), deref(m.DBModel))
 	})
-}
-
-// captureTime is when m was shot, as wall-clock time: the EXIF dates, else the
-// stored file date. CreationDate (iOS video) carries an offset, which
-// stripOffset drops so every time is read the same way.
-func (m *masterFile) captureTime() time.Time {
-	return firstTime(deref(m.DBDateTaken), stripOffset(deref(m.DBCreationDate)), deref(m.DBCreateDate), deref(m.DBMediaCreateDate), m.ModifiedAt)
 }
 
 // resolveLocations reverse-geocodes every GPS-tagged master, then folds a
@@ -702,17 +800,31 @@ func splitCaptures(members []int, file func(i int) captureFile, by splitBy) [][]
 
 // pairLiveVideos puts a Live Photo's video in its photo's capture group for
 // the suffix and ordering key only, never the folder (videos stay out of
-// captureDirs). Pairs within liveVideoWindow; closest in time wins, but where
-// photos wanted one name a photo of the video's own volume comes first.
-func pairLiveVideos(masters []masterFile) {
-	photos := map[string][]int{}
+// captureDirs). Files with one Live Photo id (liveID) are a pair whatever their
+// names and times, and files with two never are (otherLiveIn). Without an id on
+// both, a video goes to a photo of its name within liveVideoLead and
+// liveVideoLag. Of several photos the closest in time wins, but where photos
+// wanted one name a photo of the video's own volume comes first; of those
+// equally close, the one with the video's own name, then the first by name. key
+// says where a video's photo is looked for: captureKey, in its source folder, or
+// captureStem alone for copied files, whose source folder is gone; the video's
+// own folder then comes first. photoOf is each paired video's photo, by index.
+func pairLiveVideos(masters []masterFile, key func(dir, name string) string) (photoOf map[int]int) {
+	photoOf = map[int]int{}
+	photos := map[string][]int{} // by name, and by id: no name is one
 	for i := range masters {
-		if masters[i].MediaType == classifier.MediaTypeVideo || masters[i].MediaType == classifier.MediaTypeSidecar {
+		m := &masters[i]
+		if !isPhoto(m) {
 			continue
 		}
-		key := captureKey(masters[i].FileDir, masters[i].FileName)
-		photos[key] = append(photos[key], i)
+		k := key(m.FileDir, m.FileName) // a photo's own folder is its source
+		photos[k] = append(photos[k], i)
+		if id := m.liveID(); id != "" {
+			k := key(m.FileDir, id)
+			photos[k] = append(photos[k], i)
+		}
 	}
+	otherLive := otherLiveIn(masters)
 	for i := range masters {
 		v := &masters[i]
 		if v.MediaType != classifier.MediaTypeVideo {
@@ -720,22 +832,36 @@ func pairLiveVideos(masters []masterFile) {
 		}
 		var best *masterFile
 		var bestRank []int
-		for _, j := range photos[captureKey(v.FileDir, v.FileName)] {
+		dir, volume := v.source()
+		candidates := photos[key(dir, v.FileName)]
+		if id := v.liveID(); id != "" {
+			candidates = slices.Concat(photos[key(dir, id)], candidates)
+		}
+		for _, j := range candidates {
 			p := &masters[j]
-			gap := v.takenAt.Sub(p.takenAt).Abs()
-			if gap > liveVideoWindow || (v.device != "" && p.device != "" && v.device != p.device) {
-				continue
+			lead := p.takenAt.Sub(v.takenAt) // how long before the photo the video began
+			byName, otherFolder, otherVolume, otherCase := 0, 0, 0, 0
+			if !sameLive(p, v) {
+				byName = 1
+				if otherLive(p, v) || lead > liveVideoLead || lead < -liveVideoLag || (v.device != "" && p.device != "" && v.device != p.device) {
+					continue
+				}
 			}
-			otherVolume, otherCase := 0, 0
-			if p.nameClash && p.VolumeUUID != v.VolumeUUID {
+			if p.FileDir != dir {
+				otherFolder = 1
+			}
+			if p.nameClash && p.VolumeUUID != volume {
 				otherVolume = 1
 			}
 			if p.nameClash && upperExt(p.FileName) != upperExt(v.FileName) {
 				otherCase = 1
 			}
-			rank := []int{otherVolume, int(gap), otherCase}
-			if best == nil || cmp.Or(slices.Compare(rank, bestRank), strings.Compare(p.orderHash, best.orderHash)) < 0 {
-				best, bestRank = p, rank
+			rank := []int{byName, otherFolder, otherVolume, int(lead.Abs()), otherCase}
+			// by name before hash: an edit saves a photo and a video of its own,
+			// taken at the very time of the first two
+			if best == nil || cmp.Or(slices.Compare(rank, bestRank), cmp.Compare(otherName(p, v), otherName(best, v)),
+				strings.Compare(p.FileName, best.FileName), strings.Compare(p.orderHash, best.orderHash)) < 0 {
+				best, bestRank, photoOf[i] = p, rank, j
 			}
 		}
 		if best == nil {
@@ -745,7 +871,55 @@ func pairLiveVideos(masters []masterFile) {
 			best.pairKey = best.absPath // ungrouped photo: its own path names the pair
 		}
 		v.pairKey, v.orderTime, v.orderHash = best.pairKey, best.orderTime, best.orderHash
+		v.liveOf = best.FileID
 	}
+	return photoOf
+}
+
+// liveID is the id Apple writes into both files of a Live Photo; "" when m has
+// none, or was read before the scan asked for it.
+func (m *masterFile) liveID() string { return deref(m.DBLiveID) }
+
+// sameLive reports whether a and b have one Live Photo id.
+func sameLive(a, b *masterFile) bool { return a.liveID() != "" && a.liveID() == b.liveID() }
+
+// namedTogether reports whether a and b, once copied, still show to belong
+// together: by one Live Photo id or by their names.
+func namedTogether(a, b *masterFile) bool {
+	return sameLive(a, b) || captureStem(a.FileName) == captureStem(b.FileName)
+}
+
+// otherLiveIn tells whether a photo and a video of files are two Live Photos by
+// their ids. A photo without one, a RAW, goes by those of its capture group.
+func otherLiveIn(files []masterFile) func(photo, video *masterFile) bool {
+	ids := map[string][]string{} // by pairKey
+	for i := range files {
+		if m := &files[i]; isPhoto(m) && m.pairKey != "" && m.liveID() != "" {
+			ids[m.pairKey] = append(ids[m.pairKey], m.liveID())
+		}
+	}
+	return func(photo, video *masterFile) bool {
+		if video.liveID() == "" {
+			return false
+		}
+		if photo.liveID() != "" {
+			return photo.liveID() != video.liveID()
+		}
+		return photo.pairKey != "" && len(ids[photo.pairKey]) > 0 && !slices.Contains(ids[photo.pairKey], video.liveID())
+	}
+}
+
+// otherName is 0 when a and b have one name but for the extension, else 1.
+func otherName(a, b *masterFile) int {
+	if sameStem(a.FileName, b.FileName) {
+		return 0
+	}
+	return 1
+}
+
+// sameStem reports whether two file names differ in their extension at most.
+func sameStem(a, b string) bool {
+	return strings.TrimSuffix(a, filepath.Ext(a)) == strings.TrimSuffix(b, filepath.Ext(b))
 }
 
 // nameKey is what two paths are compared by: NFC and case-folded, because
@@ -754,10 +928,13 @@ func nameKey(p string) string {
 	return strings.ToLower(norm.NFC.String(p))
 }
 
+// editPrefix starts the name an iPhone gives the edited version of a photo.
+const editPrefix = "IMG_E"
+
 // variantPrefixes fold a phone's edited/original filename markers to the
 // canonical form, so IMG_E1783 and IMG_O1783 group with IMG_1783.
 var variantPrefixes = []struct{ variant, canonical string }{
-	{"IMG_E", "IMG_"},
+	{editPrefix, "IMG_"},
 	{"IMG_O", "IMG_"},
 }
 
@@ -766,9 +943,13 @@ var variantPrefixes = []struct{ variant, canonical string }{
 // reused filename counter is hours or days apart.
 const captureAgreementWindow = 5 * time.Minute
 
-// liveVideoWindow is how far a Live Photo's video may sit from its photo: one
-// shutter press.
-const liveVideoWindow = time.Second
+// A Live Photo's video is dated when its recording began, before the shutter:
+// up to three seconds of recording, and one because times are whole seconds.
+// The lag is only for clocks that round.
+const (
+	liveVideoLead = 4 * time.Second
+	liveVideoLag  = time.Second
+)
 
 // captureKey groups files that are one capture: same source folder, same
 // captureStem. Shared by the planner and Confirm so both group alike.
@@ -795,8 +976,8 @@ func (m *masterFile) hasExifTime() bool {
 
 // captureDirs finds files that are one capture split across extensions
 // (edit/sidecar bundle, RAW+JPG), gives each its leader's directory, and
-// returns the grouped indices.
-func captureDirs(masters []masterFile, skip map[string]bool, cfg Config) map[int]bool {
+// returns each grouped index with its leader's.
+func captureDirs(masters []masterFile, skip map[string]bool, cfg Config) (leaderOf map[int]int) {
 	type group struct{ members []int }
 	groups := map[string]*group{}
 	for i := range masters {
@@ -806,7 +987,8 @@ func captureDirs(masters []masterFile, skip map[string]bool, cfg Config) map[int
 			continue
 		}
 		// candidate key: same source directory + same captureStem
-		key := captureKey(masters[i].FileDir, masters[i].FileName)
+		dir, _ := masters[i].source()
+		key := captureKey(dir, masters[i].FileName)
 		g := groups[key]
 		if g == nil {
 			g = &group{}
@@ -815,7 +997,7 @@ func captureDirs(masters []masterFile, skip map[string]bool, cfg Config) map[int
 		g.members = append(g.members, i)
 	}
 
-	grouped := map[int]bool{}
+	leaderOf = map[int]int{}
 	captures := map[string]*group{}
 	for key, g := range groups {
 		if len(g.members) < 2 {
@@ -854,7 +1036,8 @@ func captureDirs(masters []masterFile, skip map[string]bool, cfg Config) map[int
 		}
 
 		parts := splitCaptures(g.members, func(i int) captureFile {
-			return captureFile{path.SanitizeFileName(masters[i].FileName), masters[i].VolumeUUID}
+			_, volume := masters[i].source()
+			return captureFile{path.SanitizeFileName(masters[i].FileName), volume}
 		}, byVolume)
 		if len(parts) == 1 {
 			captures[key] = g
@@ -885,7 +1068,11 @@ func captureDirs(masters []masterFile, skip map[string]bool, cfg Config) map[int
 			if masters[i].MediaType != classifier.MediaTypeSidecar {
 				score += 4
 			}
-			if masters[i].location != "" {
+			at := masters[i].location
+			if masters[i].trip != nil { // location is its main place by now
+				at = masters[i].stop
+			}
+			if at != "" && at != UnknownLocation {
 				score += 2
 			}
 			name := masters[i].FileName
@@ -898,10 +1085,14 @@ func captureDirs(masters []masterFile, skip map[string]bool, cfg Config) map[int
 		}
 		dirFor(&masters[leader], skip, cfg)
 		for _, i := range g.members {
-			grouped[i] = true
+			leaderOf[i] = leader
 			// levels and bounds come with the directory, or the member has no
 			// location folder (and no GPS for review renames)
 			masters[i].dir = masters[leader].dir
+			// a sidecar found elsewhere goes beside its photo in a folder copied as is
+			if masters[i].with != 0 {
+				masters[i].sendTo = masters[leader].sendTo
+			}
 			// the leader's time and hash also rank the member when names
 			// collide, so a sidecar keeps its photo's suffix
 			masters[i].orderTime = masters[leader].takenAt
@@ -916,7 +1107,7 @@ func captureDirs(masters []masterFile, skip map[string]bool, cfg Config) map[int
 			masters[i].folderDate = masters[leader].folderTime()
 		}
 	}
-	return grouped
+	return leaderOf
 }
 
 // monthParts is the Year and Month folder pair from folderTime, shared by
@@ -961,9 +1152,27 @@ func dirFor(m *masterFile, skip map[string]bool, cfg Config) {
 		if seg == "" {
 			continue // level not derivable for this file — skip the folder
 		}
-		dir = append(dir, segment{path.SanitizeSegment(seg), level, Bounds{boundsFor(m, level)}})
+		bounds := Bounds{boundsFor(m, level)}
+		switch level {
+		case RuleLocation:
+			bounds = append(bounds, m.stopBounds()...)
+		case RuleDate:
+			bounds = append(bounds, m.passedOver...)
+		}
+		dir = append(dir, segment{path.SanitizeSegment(seg), level, bounds})
 	}
 	m.dir = dir
+}
+
+// stopBounds is what a stop on the way adds to its trip's folder: the place, on
+// that day.
+func (m *masterFile) stopBounds() Bounds {
+	if m.trip == nil || m.stop == "" || m.stop == m.location {
+		return nil
+	}
+	stop := fullDate(m)
+	stop.Location = []string{m.stop}
+	return Bounds{stop}
 }
 
 // boundsFor is the constraint one dirFor folder puts on m: the value the

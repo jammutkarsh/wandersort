@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 
 	"github.com/jammutkarsh/wandersort/pkg/db"
 	"github.com/jammutkarsh/wandersort/pkg/lock"
@@ -112,6 +113,11 @@ var (
 // only these is still empty as far as the user is concerned.
 var osClutter = map[string]bool{".DS_Store": true, "Thumbs.db": true, "desktop.ini": true}
 
+// frontEndPrefix starts the name of a file a front end keeps in the library folder
+// for itself, an index or a cache. The core never reads, counts or removes one, and
+// a folder holding only such files is still empty.
+const frontEndPrefix = ".wandersort-"
+
 // ErrNetworkLibrary refuses a library on a network drive: file and SQLite locks
 // there don't keep two computers out, so the database could be corrupted.
 var ErrNetworkLibrary = errors.New("network drives aren't supported; pick a local or USB drive")
@@ -131,7 +137,8 @@ func InsideLibrary(dir string) (root string, inside bool) {
 
 // CheckLibrary reports whether dir may be an output folder: local, and missing,
 // empty, or already a library. Anything else would receive files on top of content the
-// database doesn't know. OS clutter and a lone lock file don't count.
+// database doesn't know. OS clutter, a lone lock file and a front end's own files
+// don't count.
 func CheckLibrary(dir string) error {
 	shown := path.New().Friendly // messages name folders the way the screens do, never by absolute path
 	if volume.IsNetwork(dir) {
@@ -163,7 +170,7 @@ func CheckLibrary(dir string) error {
 		return fmt.Errorf("%s: %w", shown(dir), ErrBackupOnly)
 	}
 	for _, e := range entries {
-		if n := e.Name(); !osClutter[n] && n != lock.OutputFileName {
+		if n := e.Name(); !osClutter[n] && n != lock.OutputFileName && !strings.HasPrefix(n, frontEndPrefix) {
 			return fmt.Errorf("%s: %w", shown(dir), ErrNotEmpty)
 		}
 	}

@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/jmoiron/sqlx"
 
@@ -116,7 +115,7 @@ func (v *VFS) plan(ctx context.Context) ([]masterFile, error) {
 		return nil, fmt.Errorf("load placed folders: %w", err)
 	}
 	cfg.placedTree = newPlacedTree(tree)
-	if cfg.placedTimes, err = v.placedTimes(ctx); err != nil {
+	if cfg.placed, err = v.placedFiles(ctx); err != nil {
 		return nil, err
 	}
 
@@ -336,32 +335,60 @@ func splitLast(p string) (dir, last string) {
 	return p[:i], p[i+1:]
 }
 
-// masterColumns is what loadMasters and placedTimes read of a file.
+// masterColumns is what readFiles reads of a file.
 const masterColumns = `
-	SELECT fr.id, fr.volume_uuid, fr.file_dir, fr.file_name, fm.file_hash, fm.file_sha256, fr.media_type, fr.file_extension, fr.file_modified_at,
+	SELECT fr.id, fr.volume_uuid, fr.file_dir, fr.file_name, fm.file_hash, fm.file_sha256, fr.media_type, fr.file_extension, fr.file_modified_at, fr.file_mtime_ns,
 		fm.exif_image_width, fm.exif_image_height, fm.exif_orientation,
 		fm.exif_gps_latitude, fm.exif_gps_longitude,
 		fm.exif_make, fm.exif_model, fm.exif_date_time_original, fm.exif_create_date,
-		fm.exif_creation_date, fm.exif_media_create_date, fm.is_screenshot
+		fm.exif_creation_date, fm.exif_media_create_date, fm.is_screenshot, fm.live_photo_id
 	FROM file_registry fr
 	JOIN file_metadata fm ON fm.file_id = fr.id`
 
-// placedTimes is the capture time of every dated placed file, but those
-// copied as is: they were never sorted into an event.
-func (v *VFS) placedTimes(ctx context.Context) ([]time.Time, error) {
-	var placed []masterFile
-	if err := v.db.SQL.SelectContext(ctx, &placed, masterColumns+` WHERE fr.placed = 1 AND fr.id NOT IN (
+// readFiles is the files that where, an SQL tail, picks, with all captureTime needs.
+func readFiles(ctx context.Context, q sqlx.QueryerContext, where string, args ...any) ([]masterFile, error) {
+	var files []masterFile
+	if err := sqlx.SelectContext(ctx, q, &files, masterColumns+where, args...); err != nil {
+		return nil, err
+	}
+	dates := make([]Dates, len(files))
+	for i := range files {
+		dates[i] = files[i].dates()
+	}
+	if err := readZones(ctx, q, dates); err != nil {
+		return nil, err
+	}
+	for i := range files {
+		files[i].zone = dates[i].zone
+	}
+	return files, nil
+}
+
+// placedFiles is every dated placed file, but those copied as is: they were
+// never sorted into an event.
+func (v *VFS) placedFiles(ctx context.Context) ([]masterFile, error) {
+	placed, err := readFiles(ctx, v.db.SQL, ` WHERE fr.placed = 1 AND fr.id NOT IN (
 		SELECT vfe.file_id FROM virtual_fs_entries vfe JOIN folder_nodes fn ON fn.id = vfe.node_id
-		WHERE fn.level = ?)`, LevelSendTo); err != nil {
+		WHERE fn.level = ?)`, LevelSendTo)
+	if err != nil {
 		return nil, fmt.Errorf("query placed files: %w", err)
 	}
-	times := make([]time.Time, 0, len(placed))
-	for i := range placed {
-		if t := placed[i].captureTime(); !t.IsZero() {
-			times = append(times, t)
-		}
+	var folders []struct {
+		FileID int64 `db:"file_id"`
+		Folder int64 `db:"node_id"`
 	}
-	return times, nil
+	if err := v.db.SQL.SelectContext(ctx, &folders, `SELECT file_id, node_id FROM virtual_fs_entries
+		WHERE file_id IN (SELECT id FROM file_registry WHERE placed = 1)`); err != nil {
+		return nil, fmt.Errorf("query placed files' folders: %w", err)
+	}
+	folderOf := make(map[int64]int64, len(folders))
+	for _, f := range folders {
+		folderOf[f.FileID] = f.Folder
+	}
+	for i := range placed {
+		placed[i].placedIn = folderOf[placed[i].FileID]
+	}
+	return slices.DeleteFunc(placed, func(m masterFile) bool { return m.captureTime().IsZero() }), nil
 }
 
 // loadMasters reads every live, unplaced file with its metadata, but those
@@ -381,15 +408,16 @@ func (v *VFS) loadMasters(ctx context.Context) ([]masterFile, error) {
 		skip[id] = true
 	}
 	ignored, args := db.UnderAny("fr.file_dir", v.cfg.Ignored)
-	var rows []masterFile
-	if err := v.db.SQL.SelectContext(ctx, &rows, masterColumns+`
+	rows, err := readFiles(ctx, v.db.SQL, `
 		WHERE fr.placed = 0 AND NOT `+ignored+` AND (fm.file_hash, fm.file_sha256) NOT IN (
 			SELECT fm2.file_hash, fm2.file_sha256 FROM file_metadata fm2
 			JOIN file_registry fr2 ON fr2.id = fm2.file_id
 			WHERE fr2.placed = 1)
-		ORDER BY fr.file_dir, fr.file_name, fr.volume_uuid`, args...); err != nil {
+		ORDER BY fr.file_dir, fr.file_name, fr.volume_uuid`, args...)
+	if err != nil {
 		return nil, fmt.Errorf("query master files: %w", err)
 	}
+	all := slices.Clone(rows) // the photos left out too: a folder copied as is may have one
 	rows = slices.DeleteFunc(rows, func(m masterFile) bool { return skip[m.FileID] })
 	for i := range rows {
 		rows[i].absPath = filepath.Join(rows[i].FileDir, rows[i].FileName)
@@ -399,7 +427,94 @@ func (v *VFS) loadMasters(ctx context.Context) ([]masterFile, error) {
 	if groups > 0 {
 		v.log.Info("Kept the best copy of "+human.Plural(groups, "file found more than once", "files found more than once"), logger.UserKey, true)
 	}
+	if len(masters) < len(all) {
+		goWithCopies(ctx, all, masters)
+	}
 	return masters, nil
+}
+
+// goWithCopies points each video and sidecar of masters at the photo it goes
+// with, when the plan takes that photo from another folder than the one the two
+// are together in: files, every file the plan could take, says which are. One
+// that would take a name there, but for a video with the photo's id, or that the
+// two names wouldn't show to belong together once copied, stays as it is; so does
+// a sidecar beside another photo of its capture, or in a folder copied as is.
+func goWithCopies(ctx context.Context, files, masters []masterFile) {
+	photoOf := groupCaptures(ctx, files, captureKey)
+	photosOf := map[capture][]int{}
+	for i := range files {
+		if m := &files[i]; m.pairKey != "" && isPhoto(m) {
+			c := capture{m.pairKey, m.VolumeUUID}
+			photosOf[c] = append(photosOf[c], i)
+		}
+	}
+	type place struct{ dir, volume, name string }
+	planned := make(map[string]*masterFile, len(masters)) // by content
+	names := make(map[place]bool, len(masters))
+	for i := range masters {
+		m := &masters[i]
+		planned[m.contentID()] = m
+		names[place{m.FileDir, m.VolumeUUID, nameKey(m.FileName)}] = true
+	}
+	// photo is the planned copy of the photo files[i] goes with
+	photo := func(i int) *masterFile {
+		m := &files[i]
+		photos := slices.Clone(photosOf[capture{m.pairKey, m.VolumeUUID}])
+		own := func(j int) bool { return sameStem(files[j].FileName, m.FileName) }
+		if of, ok := photoOf[i]; ok {
+			own = func(j int) bool { return j == of }
+		}
+		slices.SortStableFunc(photos, func(a, b int) int {
+			switch {
+			case own(a) && !own(b):
+				return -1
+			case own(b) && !own(a):
+				return 1
+			}
+			return 0
+		})
+		for _, j := range photos {
+			if p := planned[files[j].contentID()]; p != nil {
+				return p
+			}
+		}
+		return nil
+	}
+	beside := func(a, b *masterFile) bool { return a.FileDir == b.FileDir && a.VolumeUUID == b.VolumeUUID }
+	settled := map[int64]bool{}
+	for _, here := range []bool{true, false} { // a photo of its own folder first
+		for i := range files {
+			if files[i].pairKey == "" || isPhoto(&files[i]) {
+				continue
+			}
+			m := planned[files[i].contentID()]
+			if m == nil || settled[m.FileID] {
+				continue
+			}
+			sidecar := m.MediaType == classifier.MediaTypeSidecar
+			if here && sidecar {
+				settled[m.FileID] = len(m.sendTo) > 0 || slices.ContainsFunc(photosOf[capture{files[i].pairKey, files[i].VolumeUUID}], func(j int) bool {
+					p := planned[files[j].contentID()]
+					return p != nil && beside(p, m)
+				})
+				continue
+			}
+			p := photo(i)
+			if p == nil {
+				continue
+			}
+			if here {
+				settled[m.FileID] = beside(p, m)
+				continue
+			}
+			at := place{p.FileDir, p.VolumeUUID, nameKey(m.FileName)}
+			if names[at] && !sameLive(p, m) || !namedTogether(p, m) {
+				continue
+			}
+			names[at], settled[m.FileID] = true, true
+			m.with, m.photoDir, m.photoVolume = p.FileID, p.FileDir, p.VolumeUUID
+		}
+	}
 }
 
 // forgetIgnored forgets the unplaced files recorded under the folders the
@@ -520,7 +635,8 @@ func (v *VFS) persist(ctx context.Context, masters []masterFile) (int, error) {
 				return err
 			}
 			m.nodeID, m.locationNodeID = chain[len(chain)-1], 0
-			if d := m.locationDepth(); d >= 0 {
+			// a stop of a trip says nothing of the folder's own place
+			if d := m.locationDepth(); d >= 0 && (m.trip == nil || m.stop == m.location) {
 				m.locationNodeID = chain[d]
 			}
 			for d, id := range chain {
@@ -539,7 +655,22 @@ func (v *VFS) persist(ctx context.Context, masters []masterFile) (int, error) {
 			}
 		}
 
-		for chunk := range slices.Chunk(masters, insertChunk) {
+		// their ids are the order they are listed and copied in, a failed one's too
+		var last int64
+		if err := tx.GetContext(ctx, &last, `SELECT COALESCE(MAX(id), 0) FROM virtual_fs_entries`); err != nil {
+			return fmt.Errorf("find the last vfs entry: %w", err)
+		}
+		ordered := byTime(masters, captureKey)
+		for i, m := range ordered {
+			m.entryID = last + 1 + int64(i)
+			if !kept[m.FileID] {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE virtual_fs_entries SET id = ? WHERE file_id = ?`, m.entryID, m.FileID); err != nil {
+				return fmt.Errorf("order the vfs entry of file %d: %w", m.FileID, err)
+			}
+		}
+		for chunk := range slices.Chunk(ordered, insertChunk) {
 			stmt, args, n := insertStatement(chunk, kept)
 			if n == 0 {
 				continue
@@ -563,23 +694,22 @@ const insertChunk = 50
 
 // insertStatement builds one multi-row INSERT for a chunk, skipping masters
 // in kept. n is the rows it inserts (0 = nothing to run).
-func insertStatement(chunk []masterFile, kept map[int64]bool) (stmt string, args []any, n int) {
+func insertStatement(chunk []*masterFile, kept map[int64]bool) (stmt string, args []any, n int) {
 	var b strings.Builder
 	b.WriteString(`INSERT INTO virtual_fs_entries
-		(file_id, source_path, node_id, target_path, cluster_id, location_node_id)
+		(id, file_id, source_path, node_id, target_path, cluster_id, location_node_id, with_photo)
 		VALUES `)
-	args = make([]any, 0, len(chunk)*6)
-	for i := range chunk {
-		m := &chunk[i]
+	args = make([]any, 0, len(chunk)*8)
+	for _, m := range chunk {
 		if kept[m.FileID] {
 			continue
 		}
 		if n > 0 {
 			b.WriteString(",")
 		}
-		b.WriteString("(?,?,?,?,?,?)")
-		args = append(args, m.FileID, wspath.ToSourcePath(m.absPath), m.nodeID, wspath.ToLibrary(m.targetPath),
-			nullable(m.clusterID), nullableID(m.locationNodeID))
+		b.WriteString("(?,?,?,?,?,?,?,?)")
+		args = append(args, m.entryID, m.FileID, wspath.ToSourcePath(m.absPath), m.nodeID, wspath.ToLibrary(m.targetPath),
+			nullable(m.clusterID), nullableID(m.locationNodeID), nullableID(m.with))
 		n++
 	}
 	return b.String(), args, n
@@ -601,30 +731,28 @@ func nullableID(id int64) any {
 
 // NodeFiles is every file proposed under node, as native paths ready to open.
 // A merged node's files still live under the folded-away folders until
-// Confirm rewrites them, so it looks under each. A flattened or deleted
-// folder's ID is still below node in the database, so its files would come
-// up twice; each is listed once. The Left out row's are the files left out.
+// Confirm rewrites them, so it looks under each. The Left out row's are the
+// files left out. All in the order they were shot (byTime), a path once: of two
+// cards at one path it opens the file of the one that is in.
 func NodeFiles(ctx context.Context, database *db.DB, node Node) ([]string, error) {
+	var paths []string
+	var err error
 	if node.ID == LeftOutID {
-		paths, err := leftOutPaths(ctx, database)
-		for i, p := range paths {
-			paths[i] = wspath.FromSourcePath(p)
-		}
-		return paths, err
+		paths, err = leftOutPaths(ctx, database)
+	} else {
+		paths, err = FilesUnder(ctx, node.ID, database, node.MergedIDs...)
 	}
-	var files []string
-	seen := map[string]bool{}
-	for _, id := range append([]int64{node.ID}, node.MergedIDs...) {
-		under, err := FilesUnder(ctx, id, database)
-		if err != nil {
-			return nil, err
-		}
-		for _, f := range under {
-			if !seen[f] {
-				seen[f] = true
-				files = append(files, wspath.FromSourcePath(f))
-			}
+	files, seen := make([]string, 0, len(paths)), make(map[string]bool, len(paths))
+	for _, p := range paths {
+		if !seen[p] {
+			seen[p] = true
+			files = append(files, wspath.FromSourcePath(p))
 		}
 	}
-	return files, nil
+	return files, err
 }
+
+// Listed is the SQL condition for a file fr, its metadata fm, that NodeFiles lists
+// under a folder of the plan or the Left out row.
+var Listed = waitingLeftOut + ` OR fr.id IN (SELECT file_id FROM virtual_fs_entries)
+	AND ` + db.PendingTransfer("fr.id") + ` AND NOT ` + db.LeftOut("fr.id")

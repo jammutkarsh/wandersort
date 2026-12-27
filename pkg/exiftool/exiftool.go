@@ -52,6 +52,7 @@ var exiftoolTags = []string{
 	"-Orientation",
 	"-Make", "-Model", "-LensModel", "-Software",
 	"-CreateDate", "-ModifyDate", "-DateTimeOriginal", "-CreationDate", "-MediaCreateDate",
+	"-ContentIdentifier",
 	"-ISO", "-Aperture", "-FNumber", "-FocalLength",
 	"-ExposureTime", "-ShutterSpeed", "-ExposureMode", "-ExposureProgram",
 	"-ExposureCompensation", "-Flash", "-MeteringMode", "-WhiteBalance",

@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 
+	"github.com/jammutkarsh/wandersort/pkg/classifier"
 	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
 	"github.com/jammutkarsh/wandersort/pkg/location"
 	"github.com/jammutkarsh/wandersort/pkg/preview"
@@ -31,6 +33,11 @@ type Review struct {
 	mu    sync.Mutex
 	tree  []vfs.Node
 	edits []vfs.Edit
+
+	// itemMu guards what itemParts reads when first asked; sidecars nil until then.
+	itemMu   sync.Mutex
+	items    vfs.Items
+	sidecars map[int64]int
 
 	// Labels are names confirmed in earlier copies, for rename completion.
 	Labels []string
@@ -141,6 +148,8 @@ func (r *Review) Peek(ctx context.Context, node vfs.Node) (string, error) {
 
 // Files is every source file planned under node, a folder of this review's
 // tree, or left out when node is its LeftOut row, as full paths ready to open.
+// The order is the one they were shot in, by the plan's time, the files of one
+// shot together, whichever folder or device they came from; an undated one last.
 // They are read while the library can't be switched; once the plan moved on
 // (another library, a scan, a copy) the folder may not exist, so it is
 // ErrStaleReview.
@@ -157,6 +166,38 @@ func (r *Review) Files(ctx context.Context, node vfs.Node) ([]string, error) {
 		return nil, ErrStaleReview
 	}
 	return vfs.NodeFiles(ctx, d, node)
+}
+
+// Contents is each photo, RAW and video that Files lists, those left out too, by
+// the path it gives, as the scan recorded it (LibraryFile.IsAt tells whether that
+// file is still there); no sidecar. A path two cards share with different files is
+// not in it, since which card is in can't be told. Read at each call, and refused as
+// Files is.
+func (r *Review) Contents(ctx context.Context) (map[string]LibraryFile, error) {
+	ctx, cancel := r.s.bound(ctx)
+	defer cancel()
+	done, err := r.work.StartOnLibrary()
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	d := r.s.DB()
+	if r.Stale() || d == nil {
+		return nil, ErrStaleReview
+	}
+	files, err := readFiles(ctx, d, r.library, `WHERE fr.media_type != ? AND (`+vfs.Listed+`)`, classifier.MediaTypeSidecar)
+	if err != nil {
+		return nil, err
+	}
+	byPath, shared := make(map[string]LibraryFile, len(files)), map[string]bool{}
+	for _, f := range files {
+		if other, ok := byPath[f.Path]; ok && other.Content != f.Content {
+			shared[f.Path] = true
+		}
+		byPath[f.Path] = f
+	}
+	maps.DeleteFunc(byPath, func(file string, _ LibraryFile) bool { return shared[file] })
+	return byPath, nil
 }
 
 // Plan is WorkGroup.Plan when the review was built.

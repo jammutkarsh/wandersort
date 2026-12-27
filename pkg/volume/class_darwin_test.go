@@ -54,6 +54,23 @@ func TestClassFromDiskutil(t *testing.T) {
 			want:  ClassRotational,
 		},
 		{
+			// a WD Elements 25A1, as macOS describes it
+			name: "USBHardDiskThatDoesNotSay",
+			plist: plistOf("BusProtocol", "USB", "Ejectable", "true", "Internal", "false", "Removable", "false",
+				"RemovableMedia", "false", "RemovableMediaOrExternalDevice", "true"),
+			want: ClassRotational,
+		},
+		{
+			name:  "USBStickOrCardThatDoesNotSay",
+			plist: plistOf("BusProtocol", "USB", "RemovableMedia", "true", "RemovableMediaOrExternalDevice", "true"),
+			want:  ClassUnknown,
+		},
+		{
+			name:  "FixedDiskOnAnotherBusThatDoesNotSay",
+			plist: plistOf("BusProtocol", "Thunderbolt", "RemovableMedia", "false"),
+			want:  ClassUnknown,
+		},
+		{
 			name:  "NoSolidStateKey",
 			plist: plistOf("BusProtocol", "USB"),
 			want:  ClassUnknown,

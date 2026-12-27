@@ -3,10 +3,13 @@ package library
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"path/filepath"
+	"time"
 
 	"github.com/jammutkarsh/wandersort/pkg/classifier"
 	"github.com/jammutkarsh/wandersort/pkg/config"
+	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
 	"github.com/jammutkarsh/wandersort/pkg/db"
 	"github.com/jammutkarsh/wandersort/pkg/path"
 )
@@ -18,6 +21,23 @@ type LibraryFile struct {
 	Size       int64  `db:"file_size"`
 	ModifiedNs int64  `db:"file_mtime_ns"`    // Unix nanoseconds, 0 from a release that didn't record them
 	Modified   string `db:"file_modified_at"` // wall clock, as db.FormatTime writes it
+	Copied     bool   `db:"placed"`           // Path is in the library; the times are still its source's
+	// Taken is when it was shot, wall clock, as the plan has it: what to list
+	// files by. Zero when it has no date at all. For photos only: a video's time may
+	// need the files around it (Session.CopiedInOrder).
+	Taken time.Time `db:"-"`
+}
+
+// IsAt reports whether info, of the file at Path now, is still of the file
+// recorded: by the rule a scan has for a changed file, and for a copied one also
+// with the time a drive with coarser times keeps (db.SameCopy). So it can't see a
+// copied file edited in the library that kept its size and had its time put back in
+// whole seconds; check --full reads the bytes and does.
+func (f LibraryFile) IsAt(info fs.FileInfo) bool {
+	if f.Copied {
+		return db.SameCopy(f.Size, f.ModifiedNs, f.Modified, info.Size(), info.ModTime())
+	}
+	return db.SameFile(f.Size, f.ModifiedNs, f.Modified, info.Size(), info.ModTime())
 }
 
 // KnownFiles is where the library's files are now, opening it first: a full
@@ -68,41 +88,59 @@ func (s *Session) contents(ctx context.Context, rest func(config.Settings) (tail
 		return "", nil, err
 	}
 	tail, args := rest(s.Settings()) // held: no save lands before the read ends
-	rows, err := s.DB().SQL.QueryxContext(ctx, `
-		SELECT fm.file_hash, fr.file_dir, fr.file_name, fr.placed, fr.file_size, fr.file_mtime_ns, fr.file_modified_at
+	dir = s.OutputDir()
+	all, err := readFiles(ctx, s.DB(), dir, tail, args...)
+	if err != nil {
+		return "", nil, err
+	}
+	seen := map[string]bool{}
+	for _, f := range all {
+		if !seen[f.Content] {
+			seen[f.Content] = true
+			files = append(files, f)
+		}
+	}
+	return dir, files, nil
+}
+
+// readFiles reads the files with a content that tail, the end of an SQL query over
+// file_registry fr, file_metadata fm and virtual_fs_entries vfe, picks; dir is the
+// library folder.
+func readFiles(ctx context.Context, d *db.DB, dir, tail string, args ...any) (files []LibraryFile, err error) {
+	rows, err := d.SQL.QueryxContext(ctx, `
+		SELECT fm.file_hash, fr.file_dir, fr.file_name, fr.placed, fr.file_size, fr.file_mtime_ns, fr.file_modified_at, fr.media_type,
+			fm.exif_date_time_original, fm.exif_creation_date, fm.exif_create_date, fm.exif_media_create_date
 		FROM file_registry fr
 		JOIN file_metadata fm ON fm.file_id = fr.id
 		LEFT JOIN virtual_fs_entries vfe ON vfe.file_id = fr.id `+tail, args...)
 	if err != nil {
-		return "", nil, fmt.Errorf("list the library's files: %w", err)
+		return nil, fmt.Errorf("list the library's files: %w", err)
 	}
 	defer rows.Close()
-	dir = s.OutputDir()
-	seen := map[string]bool{}
 	for rows.Next() {
 		var row struct {
 			LibraryFile
-			Dir    string `db:"file_dir"`
-			Name   string `db:"file_name"`
-			Placed bool   `db:"placed"`
+			vfs.Dates
+			Dir   string `db:"file_dir"`
+			Name  string `db:"file_name"`
+			Media string `db:"media_type"`
 		}
 		if err := rows.StructScan(&row); err != nil {
-			return "", nil, fmt.Errorf("list the library's files: %w", err)
+			return nil, fmt.Errorf("list the library's files: %w", err)
 		}
-		if seen[row.Content] {
-			continue
-		}
-		seen[row.Content] = true
 		row.Path = filepath.Join(path.FromSourcePath(row.Dir), row.Name)
-		if row.Placed { // recorded relative to the library, which may have moved
+		if row.Copied { // recorded relative to the library, which may have moved
 			row.Path = filepath.Join(dir, row.Path)
 		}
+		dates := row.Dates
+		dates.Name, dates.Media, dates.Modified, dates.ModifiedNs = row.Name, row.Media, row.LibraryFile.Modified, row.LibraryFile.ModifiedNs
+		row.Taken = dates.CaptureTime()
 		files = append(files, row.LibraryFile)
 	}
 	if err := rows.Err(); err != nil {
-		return "", nil, fmt.Errorf("list the library's files: %w", err)
+		return nil, fmt.Errorf("list the library's files: %w", err)
 	}
-	return dir, files, nil
+	return files, nil
 }
 
 // LibrarySize is the bytes of every file copied into the open library. Like

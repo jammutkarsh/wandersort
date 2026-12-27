@@ -29,7 +29,10 @@ type Deps struct {
 	Exiftool func(context.Context) (string, error)             // path to the exiftool binary
 	Location func(context.Context) (*location.Resolver, error) // open geonames resolver
 	// OnProgress, when set, hears each file walked and read, and the plan
-	// step starting; called from the scan's own goroutines, so it must not block.
+	// step starting, several at once from the scan's own goroutines. It is called
+	// for every file read, by the worker that read it and before that worker takes
+	// its next file: work on the file done there finds it still in memory, and
+	// holds up that worker alone. Else it must not block.
 	OnProgress func(Progress)
 	// OnStep, when set, hears each step start and, once it succeeded, end, in
 	// order; the scan waits for it.
@@ -59,6 +62,10 @@ type Progress struct {
 	File string
 	// Photo is File when it is a photo that was read, else ""
 	Photo string
+	// Content is File's content (library.LibraryFile.Content) when it was read, a
+	// photo or any other; "" when it wasn't: found only, failed, or read by an
+	// earlier scan and only asked for its Live Photo id
+	Content string
 }
 
 // Step is a step of a scan starting or, with Done, ended.
@@ -377,9 +384,10 @@ func (wf *Workflow) workflowPhases(res *Result, force bool) []workflowPhase {
 				if err != nil {
 					return 0, err
 				}
+				extractor.LastScan = wf.lastScan
 				if on := wf.deps.OnProgress; on != nil {
-					extractor.Progress = func(handled, total int, file, photo string) {
-						on(Progress{Phase: PhaseRead, Done: handled, Total: total, File: file, Photo: photo})
+					extractor.Progress = func(handled, total int, file, photo, content string) {
+						on(Progress{Phase: PhaseRead, Done: handled, Total: total, File: file, Photo: photo, Content: content})
 					}
 				}
 				return extractor.Run(ctx)

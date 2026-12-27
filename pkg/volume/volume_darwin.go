@@ -44,8 +44,16 @@ func classFromDiskutil(plist []byte) Class {
 		return ClassRotational
 	}
 
+	bus, _ := plistString(plist, "BusProtocol")
 	solid, ok := plistBool(plist, "SolidState")
 	if !ok {
+		// macOS says nothing of many USB hard disks, and four reads at once
+		// halve one's speed: a WD Elements gave 104-121 MB/s with one, 75-77
+		// with two, 59-61 with four. A USB SSD that doesn't say loses less by
+		// being read one file at a time. A stick or a card has removable media.
+		if removable, ok := plistBool(plist, "RemovableMedia"); ok && !removable && bus == "USB" {
+			return ClassRotational
+		}
 		return ClassUnknown
 	}
 	if !solid {
@@ -53,7 +61,7 @@ func classFromDiskutil(plist []byte) Class {
 	}
 	// SolidState alone cannot separate an internal NVMe from a thumb drive —
 	// that is what the bus is for
-	if bus, ok := plistString(plist, "BusProtocol"); ok && bus == "USB" {
+	if bus == "USB" {
 		return ClassRemovable
 	}
 	return ClassSolidState

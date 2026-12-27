@@ -53,10 +53,10 @@ type Config struct {
 	// Placed is the library-relative path of every file already placed, loaded
 	// by Run. assignTargetPaths never hands one of these names to a new file.
 	Placed []string
-	// placedTimes is every placed file's capture time, loaded by Run. They
-	// widen clusters but never join them.
-	placedTimes []time.Time
-	ClusterGap  time.Duration // capture-time gap that starts a new event cluster
+	// placed is every dated file already placed, but those copied as is, loaded
+	// by Run. They widen clusters, stays and trips and are never moved.
+	placed     []masterFile
+	ClusterGap time.Duration // capture-time gap that starts a new event cluster
 	// Workers sizes the pool every per-master pass fans out over — deriveAll,
 	// resolveLocations and assignTargetPaths (see forEachMaster).
 	// 0 or 1 runs them inline.
@@ -67,7 +67,9 @@ type Config struct {
 	// Groups saved-place photos by date only, no location folder. See resolveLocations.
 	SavedPlacesDateOnly bool
 	// Collapses consecutive same-location days into one range folder
-	// (08/{02,03,04}/<city> → 08/02_04/<city>). See assignTargetPaths step 6.
+	// (08/{02,03,04}/<city> → 08/02_04/<city>, step 6 of assignTargetPaths),
+	// or, with no day level, into one folder over a month end (step 3b), and
+	// a trip away from the saved places into its main place's folder (3c).
 	MergeSameLocationDays bool
 }
 
@@ -155,6 +157,7 @@ func ConfigFor(appCfg *config.Configuration) Config {
 // DB row → derived segments → proposed entry
 type masterFile struct {
 	takenAt time.Time
+	zone    *time.Duration // Dates.zone
 	// folderDate is the capture time the Year/Month folders come from (the
 	// cluster's start for a short cluster). Read through folderTime.
 	folderDate time.Time
@@ -174,6 +177,7 @@ type masterFile struct {
 	DBCreateDate      *string  `db:"exif_create_date"`
 	DBCreationDate    *string  `db:"exif_creation_date"`
 	DBMediaCreateDate *string  `db:"exif_media_create_date"`
+	DBLiveID          *string  `db:"live_photo_id"`
 	VolumeUUID        string   `db:"volume_uuid"`
 	FileDir           string   `db:"file_dir"`
 	FileName          string   `db:"file_name"`
@@ -182,23 +186,37 @@ type masterFile struct {
 	MediaType         string   `db:"media_type"`
 	Extension         string   `db:"file_extension"`
 	ModifiedAt        string   `db:"file_modified_at"`
+	ModifiedNs        int64    `db:"file_mtime_ns"`
 
 	absPath   string
 	orderHash string
 	// pairKey names the capture group this file shares one _N suffix with
 	// (captureDirs, pairLiveVideos); "" = a group of one.
 	pairKey string
+	liveOf  int64 // a Live Photo video's photo, by file ID
 	// nameClash: other photos of this file's capture group wanted its names, so
 	// captureDirs parted them
 	nameClash bool
-	device    string
-	location  string // resolved city; "" when unknown
+	// photoDir and photoVolume are where the photo this file goes with is, when
+	// that is another folder: with, its file ID (goWithCopies). Read through source.
+	photoDir, photoVolume string
+	with                  int64
+
+	device   string
+	location string // resolved city; "" when unknown
 	// city is the geonames city before a saved place's folder name replaced
 	// it — the anchor-folded cities a saved-place folder's Bounds list
 	city         string
 	clusterID    string // set when the location decision came from cluster logic
 	eventSegment string // dated segment for unresolved clusters, e.g. "03-05"
-	dayOverride  string // date-level range label from assignTargetPaths step 6, e.g. "02_04"
+	// trip is the trip this file is of, its location then the trip's main place;
+	// stop is where it was shot itself, "" when not known.
+	trip        *trip
+	stop        string
+	guessed     bool      // location is its neighbours' (guessPlaces)
+	stayBegan   time.Time // the first day of the stay it is of (keepStaysWhole); zero = none
+	dayOverride string    // date-level range label from assignTargetPaths step 6, e.g. "02_04"
+	passedOver  Bounds    // the days of that range without any file
 	// sendTo is the folders a copy-as-is rule puts this file in, top first;
 	// nil = the layout's
 	sendTo     []string
@@ -212,7 +230,9 @@ type masterFile struct {
 	// the folder_nodes rows persist linked this file to: its folder, and its
 	// location folder (0 = none)
 	nodeID, locationNodeID int64
-	IsScreenshot           bool `db:"is_screenshot"`
+	entryID                int64 // the id persist gives its entry
+	placedIn               int64 // of a placed file: its folder
+	IsScreenshot           bool  `db:"is_screenshot"`
 
 	hasGPS       bool
 	atSavedPlace bool // GPS at a confirmed saved-place place; suppresses the location level (SavedPlacesDateOnly)
@@ -224,6 +244,15 @@ type masterFile struct {
 // contentID names a file's bytes by both hashes: files sharing only an MD5 are
 // two files.
 func (m *masterFile) contentID() string { return m.FileHash + m.FileSHA256 }
+
+// source is the folder and volume m is grouped by: its own, or those of the
+// photo it goes with.
+func (m *masterFile) source() (dir, volume string) {
+	if m.with != 0 {
+		return m.photoDir, m.photoVolume
+	}
+	return m.FileDir, m.VolumeUUID
+}
 
 // segment is one folder of a planned directory: its name, the level that
 // made it, and what it holds (see boundsFor). The location segment is where
