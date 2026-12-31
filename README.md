@@ -111,6 +111,10 @@ Run `wandersort --help`, or `wandersort <command> --help`, for the full command 
 `--json` prints one result object on stdout at the end, failures included; progress stays on stderr. A copy that leaves files out writes an HTML page listing each one, grouped by the drive it came from, beside that run's log in `~/.wandersort/logs/`.
 -->
 
+## Privacy
+
+WanderSort sends none of your photos, videos or their details anywhere. [Privacy policy](PRIVACY.md).
+
 ## License
 
 [GNU AGPL v3.0 only](LICENSE): you may use, change and share WanderSort, including for profit. If you share a changed version, or run one as a service others use over a network, you must publish its source under the same license. The license does not cover the WanderSort name; a fork must use a different one.

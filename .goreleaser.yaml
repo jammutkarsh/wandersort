@@ -102,6 +102,7 @@ winget:
     package_identifier: jammutkarsh.wandersort
     license: AGPL-3.0-only
     license_url: https://github.com/jammutkarsh/wandersort/blob/main/LICENSE
+    privacy_url: https://github.com/jammutkarsh/wandersort/blob/main/PRIVACY.md
     homepage: https://github.com/jammutkarsh/wandersort
     short_description: "Local-first media organizer and duplicate finder"
     repository:
