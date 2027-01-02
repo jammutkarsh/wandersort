@@ -66,6 +66,19 @@ type Progress struct {
 	// photo or any other; "" when it wasn't: found only, failed, or read by an
 	// earlier scan and only asked for its Live Photo id
 	Content string
+	// HugeVideos are the long videos still to read, and HugeBytes their size
+	// together (see OnlyHugeLeft)
+	HugeVideos int
+	HugeBytes  int64
+}
+
+// OnlyHugeLeft says what is being read once only long videos are left, when the
+// count of files stands still for minutes; "" before that.
+func (p Progress) OnlyHugeLeft() string {
+	if p.HugeVideos == 0 || p.Total-p.Done > p.HugeVideos {
+		return ""
+	}
+	return fmt.Sprintf("Reading %s (%s)", human.Plural(p.HugeVideos, "large video", "large videos"), volume.HumanBytes(uint64(p.HugeBytes)))
 }
 
 // Step is a step of a scan starting or, with Done, ended.
@@ -386,8 +399,11 @@ func (wf *Workflow) workflowPhases(res *Result, force bool) []workflowPhase {
 				}
 				extractor.LastScan = wf.lastScan
 				if on := wf.deps.OnProgress; on != nil {
-					extractor.Progress = func(handled, total int, file, photo, content string) {
-						on(Progress{Phase: PhaseRead, Done: handled, Total: total, File: file, Photo: photo, Content: content})
+					extractor.Progress = func(h metadata.Handled) {
+						on(Progress{
+							Phase: PhaseRead, Done: h.Done, Total: h.Total, File: h.File, Photo: h.Photo, Content: h.Content,
+							HugeVideos: h.HugeVideos, HugeBytes: h.HugeBytes,
+						})
 					}
 				}
 				return extractor.Run(ctx)
@@ -414,7 +430,7 @@ func (wf *Workflow) workflowPhases(res *Result, force bool) []workflowPhase {
 				if on := wf.deps.OnProgress; on != nil {
 					on(Progress{Phase: PhasePlan})
 				}
-				count, err := vfs.Propose(ctx, wf.db, resolver, &cfg, wf.rules.FolderRules, wf.log)
+				count, err := vfs.Propose(ctx, wf.db, resolver, &cfg, wf.rules.FolderRules, wf.log, nil)
 				if err != nil {
 					return count, err
 				}

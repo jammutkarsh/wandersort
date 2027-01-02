@@ -29,7 +29,7 @@ func TestPreviewTreeIsTheTreeProposeWouldMakeAndWritesNothing(t *testing.T) {
 		appCfg.Rules = rules
 		return appCfg
 	}
-	if _, err := Propose(ctx, h.d, geo, settingsFor(RuleDate), nil, logger.NewNoopLogger()); err != nil {
+	if _, err := Propose(ctx, h.d, geo, settingsFor(RuleDate), nil, logger.NewNoopLogger(), nil); err != nil {
 		t.Fatal(err)
 	}
 	dbtest.SeedTransferError(t, h.d, failed, "disk full")
@@ -58,7 +58,7 @@ func TestPreviewTreeIsTheTreeProposeWouldMakeAndWritesNothing(t *testing.T) {
 		t.Fatalf("settings after PreviewTree = %v, want the ones proposed", saved.Rules)
 	}
 
-	if _, err := Propose(ctx, h.d, geo, settingsFor(RuleDate, RuleLocation), nil, logger.NewNoopLogger()); err != nil {
+	if _, err := Propose(ctx, h.d, geo, settingsFor(RuleDate, RuleLocation), nil, logger.NewNoopLogger(), nil); err != nil {
 		t.Fatal(err)
 	}
 	proposed, err := BuildTree(ctx, h.d)

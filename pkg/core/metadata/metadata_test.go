@@ -282,11 +282,11 @@ func TestExtractor(t *testing.T) {
 			var last, total int
 			var photos []string
 			contents := map[string]string{}
-			e.Progress = func(handled, of int, file, photo, content string) {
-				last, total = handled, of
-				contents[filepath.Base(file)] = content
-				if photo != "" {
-					photos = append(photos, photo)
+			e.Progress = func(h Handled) {
+				last, total = h.Done, h.Total
+				contents[filepath.Base(h.File)] = h.Content
+				if h.Photo != "" {
+					photos = append(photos, h.Photo)
 				}
 			}
 			if _, err := e.Run(context.Background()); err != nil {
@@ -1214,12 +1214,12 @@ func TestRunAsksFilesReadBeforeForTheLivePhotoID(t *testing.T) {
 		e := mustNew(t, d, installtest.Exiftool(t), 2)
 		e.LastScan = 4
 		var mu sync.Mutex
-		e.Progress = func(_, total int, file, _, content string) {
+		e.Progress = func(h Handled) {
 			mu.Lock()
 			defer mu.Unlock()
-			asked = total
-			if content != "" {
-				t.Errorf("%s, not read again, has the content %q", file, content)
+			asked = h.Total
+			if h.Content != "" {
+				t.Errorf("%s, not read again, has the content %q", h.File, h.Content)
 			}
 		}
 		if read, err := e.Run(context.Background()); err != nil || read != 0 {
@@ -1278,4 +1278,37 @@ func appleMOV(id string) []byte {
 		box("hdlr", strings.Repeat("\x00", 8), "mdta", strings.Repeat("\x00", 13)),
 		box("keys", "\x00\x00\x00\x00\x00\x00\x00\x01", box("mdta", "com.apple.quicktime.content.identifier")),
 		box("ilst", box("\x00\x00\x00\x01", box("data", "\x00\x00\x00\x01\x00\x00\x00\x00", id))))))
+}
+
+// The long videos still to read are counted down as each ends, one that fails too.
+func TestProgressCountsTheHugeVideosLeft(t *testing.T) {
+	d, root := dbtest.New(t), t.TempDir()
+	const gb = 1_000_000_000
+	for i, f := range []struct {
+		name, media string
+		size        int64
+	}{
+		{"a.mov", classifier.MediaTypeVideo, 3 * gb}, // none is there, so each fails at once
+		{"b.mov", classifier.MediaTypeVideo, 2 * gb},
+		{"c.tif", classifier.MediaTypeImage, gb},
+		{"d.mov", classifier.MediaTypeVideo, 1},
+	} {
+		dbtest.SeedFile(t, d, int64(i+1), root, f.name, f.size)
+		if _, err := d.SQL.Exec(`UPDATE file_registry SET media_type = ? WHERE id = ?`, f.media, i+1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e := mustNew(t, d, installtest.Exiftool(t), 1)
+	type left struct {
+		videos int
+		bytes  int64
+	}
+	var heard []left
+	e.Progress = func(h Handled) { heard = append(heard, left{h.HugeVideos, h.HugeBytes}) }
+	if _, err := e.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if want := []left{{1, 2 * gb}, {0, 0}, {0, 0}, {0, 0}}; !slices.Equal(heard, want) {
+		t.Errorf("large videos left = %v, want %v", heard, want)
+	}
 }

@@ -240,7 +240,11 @@ func (m ScanModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.nothingNew()
 	}
 	if p := m.latest.Load(); p != nil && p.Phase == m.cur && p.File != "" {
-		m.sl.AddTail(m.paths.RelativeToHome(p.File))
+		tail := m.paths.RelativeToHome(p.File)
+		if left := p.OnlyHugeLeft(); left != "" {
+			tail = left // the bar stands still for minutes now
+		}
+		m.sl.AddTail(tail)
 		m.sl.SetProgress(string(p.Phase), p.Done, p.Total)
 	}
 	return m, m.sl.Update(msg)

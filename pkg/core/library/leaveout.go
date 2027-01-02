@@ -86,7 +86,7 @@ func (s *Session) PutBack(ctx context.Context, dir string, contents []string, pl
 	}
 	_, err = s.putBack(ctx, dir, contents, overEdits, func(cfg *config.Configuration) error {
 		resolved := cfg.Settings.Resolved(ctx, s.DB(), config.DiskSpelling)
-		_, err := vfs.Propose(ctx, s.DB(), resolver, cfg, resolved.FolderRules, s.log, contents...)
+		_, err := vfs.Propose(ctx, s.DB(), resolver, cfg, resolved.FolderRules, s.log, s.planStep(), contents...)
 		return err
 	})
 	return err

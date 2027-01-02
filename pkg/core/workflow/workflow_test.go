@@ -565,3 +565,21 @@ func TestAScansLogDoesNotGrowWithItsFiles(t *testing.T) {
 		t.Errorf("the log took %d lines for 2 photos and %d for 20", few, many)
 	}
 }
+
+// What is read is named only once nothing but long videos is left.
+func TestOnlyHugeLeft(t *testing.T) {
+	for _, tc := range []struct {
+		p    Progress
+		want string
+	}{
+		{Progress{Done: 5, Total: 10, HugeVideos: 2, HugeBytes: 23 << 30}, ""},
+		{Progress{Done: 8, Total: 10, HugeVideos: 2, HugeBytes: 23_400_000_000}, "Reading 2 large videos (23 GB)"},
+		{Progress{Done: 9, Total: 10, HugeVideos: 1, HugeBytes: 3_000_000_000}, "Reading 1 large video (3.0 GB)"},
+		{Progress{Done: 10, Total: 10}, ""},
+		{Progress{Phase: PhaseWalk, Done: 10}, ""},
+	} {
+		if got := tc.p.OnlyHugeLeft(); got != tc.want {
+			t.Errorf("%+v: %q, want %q", tc.p, got, tc.want)
+		}
+	}
+}

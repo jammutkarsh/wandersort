@@ -44,6 +44,8 @@ type Session struct {
 	cfg  config.Configuration
 	db   *db.DB
 	lock *lock.Lock
+	// onPlanStep hears each step of a re-plan (OnPlanStep)
+	onPlanStep func(vfs.Step)
 	// refused is the library failing to open when last tried, until one opens
 	refused bool
 }
@@ -54,6 +56,21 @@ type Session struct {
 func New(cfg *config.Configuration, log logger.Logger, logFile *logger.File) *Session {
 	stopping, stop := context.WithCancel(context.Background())
 	return &Session{cfg: copyConfig(*cfg), log: log, logFile: logFile, stopping: stopping, stop: stop}
+}
+
+// OnPlanStep sets what hears each step of a plan made again by UpdateSettings,
+// SaveSettings or PutBack, as it starts; the plan waits for it. A scan reports its
+// own (workflow.Deps).
+func (s *Session) OnPlanStep(hear func(vfs.Step)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onPlanStep = hear
+}
+
+func (s *Session) planStep() func(vfs.Step) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.onPlanStep
 }
 
 // Shutdown stops the work running on the library, waits for it, then closes
@@ -373,7 +390,7 @@ func (s *Session) UpdateSettings(ctx context.Context, dir string, edit func(*con
 		resolved := settings.Resolved(ctx, s.DB(), config.DiskSpelling)
 		s.log.Info("Settings changed — re-proposing the folder structure", logger.UserKey, true)
 		s.Work.plan.Add(1)
-		if _, err := vfs.Propose(ctx, s.DB(), resolver, cfg, resolved.FolderRules, s.log); err != nil {
+		if _, err := vfs.Propose(ctx, s.DB(), resolver, cfg, resolved.FolderRules, s.log, s.planStep()); err != nil {
 			return fmt.Errorf("re-plan: %w", err)
 		}
 	}
