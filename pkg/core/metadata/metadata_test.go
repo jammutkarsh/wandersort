@@ -1326,6 +1326,27 @@ func TestRunKeepsHowAVideoIsTurned(t *testing.T) {
 	}
 }
 
+// A HEIC keeps its turn when its EXIF is stripped (sips from a JPEG of 64x32 with
+// orientation 6, then exiftool -all=).
+func TestRunKeepsHowAStrippedHEICIsTurned(t *testing.T) {
+	d, root := dbtest.New(t), t.TempDir()
+	heic, err := os.ReadFile("testdata/stripped.heic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "a.heic"), heic, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dbtest.SeedFile(t, d, 1, root, "a.heic", int64(len(heic)))
+	if _, err := mustNew(t, d, installtest.Exiftool(t), 1).Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	if err := d.SQL.Get(&got, `SELECT exif_image_width || 'x' || exif_image_height || ' ' || exif_orientation FROM file_metadata`); err != nil || got != "64x32 6" {
+		t.Errorf("recorded %q, %v; want 64x32 with orientation 6", got, err)
+	}
+}
+
 // appleMOV is a QuickTime file with no track, holding id as an iPhone writes it.
 func appleMOV(id string) []byte {
 	return []byte(box("ftyp", "qt  \x00\x00\x00\x00qt  ") + box("moov", box("meta",
