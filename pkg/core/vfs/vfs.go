@@ -33,6 +33,21 @@ type VFS struct {
 	// transaction; leftOut what loadMasters found left out
 	putBack []string
 	leftOut leftOut
+	onStep  func(Step)
+}
+
+// Step is a step of making a plan (Propose).
+type Step string
+
+const (
+	StepSort Step = "sort" // working out every file's folder; nothing is written
+	StepSave Step = "save" // writing the plan
+)
+
+func (v *VFS) step(s Step) {
+	if v.onStep != nil {
+		v.onStep(s)
+	}
 }
 
 func New(db *db.DB, resolver *location.Resolver, log logger.Logger, cfg Config) *VFS {
@@ -50,8 +65,9 @@ func New(db *db.DB, resolver *location.Resolver, log logger.Logger, cfg Config) 
 // rules is appCfg's folder rules as the caller resolved them
 // (config.Settings.Resolved), the ones the plan matches files by; the
 // settings are written as given. putBack is contents to take off the left-out
-// list in the same transaction (see PutBack).
-func Propose(ctx context.Context, database *db.DB, resolver *location.Resolver, appCfg *config.Configuration, rules []config.FolderRule, log logger.Logger, putBack ...string) (int, error) {
+// list in the same transaction (see PutBack). onStep, if not nil, hears each step
+// as it starts.
+func Propose(ctx context.Context, database *db.DB, resolver *location.Resolver, appCfg *config.Configuration, rules []config.FolderRule, log logger.Logger, onStep func(Step), putBack ...string) (int, error) {
 	if err := CheckFolderRules(appCfg.Settings); err != nil {
 		return 0, err
 	}
@@ -71,14 +87,14 @@ func Propose(ctx context.Context, database *db.DB, resolver *location.Resolver, 
 	log.Info("Proposing destination folders", "rules", cfg.Rules, "anchors", len(cfg.Anchors))
 	v := New(database, resolver, log, cfg)
 	settings := appCfg.Settings // the ones this plan is built from, whatever Config holds later
-	v.settings, v.putBack = &settings, putBack
+	v.settings, v.putBack, v.onStep = &settings, putBack, onStep
 	return v.Run(ctx)
 }
 
 // Run builds and persists the proposal for every master in the library.
 func (v *VFS) Run(ctx context.Context) (int, error) {
 	v.log.Info("Building virtual filesystem")
-
+	v.step(StepSort)
 	masters, err := v.plan(ctx)
 	if err != nil {
 		return 0, err
@@ -88,6 +104,7 @@ func (v *VFS) Run(ctx context.Context) (int, error) {
 		v.log.Info("No master files to organize")
 	}
 
+	v.step(StepSave)
 	count, err := v.persist(ctx, masters)
 	if err != nil {
 		return count, err

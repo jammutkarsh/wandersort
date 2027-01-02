@@ -41,3 +41,26 @@ func TestParseMetadataToleratesBadTagBytes(t *testing.T) {
 		t.Errorf("got Make=%q Model=%q, want both read", m.Make, m.Model)
 	}
 }
+
+// A video's orientation is how its rotation shows it. A photo keeps its own: a
+// HEIC has a Rotation too, in quarter turns the other way.
+func TestParseMetadataVideoOrientation(t *testing.T) {
+	for _, tt := range []struct{ name, json, want string }{
+		{"upright", `{"MIMEType":"video/quicktime","Rotation":0}`, "1"},
+		{"a phone held upright", `{"MIMEType":"video/mp4","Rotation":90}`, "6"},
+		{"upside down", `{"MIMEType":"video/mp4","Rotation":180}`, "3"},
+		{"turned the other way", `{"MIMEType":"video/mp4","Rotation":270}`, "8"},
+		{"a video that doesn't say", `{"MIMEType":"video/x-matroska"}`, ""},
+		{"a photo", `{"MIMEType":"image/heic","Rotation":3,"Orientation":6}`, "6"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			meta, err := ParseMetadata("", []byte(tt.json))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if meta.Orientation != tt.want {
+				t.Errorf("Orientation = %q, want %q", meta.Orientation, tt.want)
+			}
+		})
+	}
+}

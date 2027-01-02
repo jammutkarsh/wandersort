@@ -8,9 +8,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
+	"github.com/jammutkarsh/wandersort/pkg/classifier"
 	"github.com/jammutkarsh/wandersort/pkg/config"
 	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
 	"github.com/jammutkarsh/wandersort/pkg/db"
@@ -399,10 +401,11 @@ func TestScanReportsItsSteps(t *testing.T) {
 			phases, texts = append(phases, s.Phase), append(texts, s.Text)
 		},
 		OnProgress: func(p Progress) {
-			if (p.Content != "") != (p.Phase == PhaseRead) {
+			ofRead := p.Phase == PhaseRead && p.File != "" // not the start of the read
+			if (p.Content != "") != ofRead {
 				t.Errorf("progress %+v; want the content of a file read, and only then", p)
 			}
-			if p.Phase == PhaseRead {
+			if ofRead {
 				read.Add(1)
 			}
 		},
@@ -563,5 +566,55 @@ func TestAScansLogDoesNotGrowWithItsFiles(t *testing.T) {
 	}
 	if few, many := lines(2), lines(20); many != few {
 		t.Errorf("the log took %d lines for 2 photos and %d for 20", few, many)
+	}
+}
+
+// A scan with nothing but long videos to read says so before the first one ends.
+func TestAScanSaysOnlyLongVideosAreLeft(t *testing.T) {
+	exiftool := installtest.Exiftool(t)
+	wf, d := newTestWorkflow(t)
+	for i, name := range []string{"a.mov", "b.mov"} { // found by an earlier scan, so no gigabytes are written here
+		dbtest.SeedFile(t, d, int64(i+1), "/unplugged", name, 2_000_000_000)
+	}
+	if _, err := d.SQL.Exec(`UPDATE file_registry SET media_type = ?`, classifier.MediaTypeVideo); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var said []string
+	wf.deps = Deps{
+		Exiftool: func(context.Context) (string, error) { return exiftool, nil },
+		Location: func(context.Context) (*location.Resolver, error) { return nil, nil },
+		OnProgress: func(p Progress) {
+			mu.Lock()
+			defer mu.Unlock()
+			if p.Phase == PhaseRead {
+				said = append(said, p.OnlyHugeLeft())
+			}
+		},
+	}
+	if _, err := wf.RunScan(context.Background(), []string{t.TempDir()}, false); err != nil {
+		t.Fatal(err)
+	}
+	if want := "Reading 2 large videos (4.0 GB)"; len(said) != 3 || said[0] != want {
+		t.Errorf("said while reading = %q, want %q first, then once for each video", said, want)
+	}
+}
+
+// What is read is named only once nothing but long videos is left.
+func TestOnlyHugeLeft(t *testing.T) {
+	for _, tc := range []struct {
+		p    Progress
+		want string
+	}{
+		{Progress{Done: 5, Total: 10, HugeVideos: 2, HugeBytes: 23 << 30}, ""},
+		{Progress{Done: 8, Total: 10, HugeVideos: 2, HugeBytes: 23_400_000_000}, "Reading 2 large videos (23 GB)"},
+		{Progress{Done: 9, Total: 10, HugeVideos: 1, HugeBytes: 3_000_000_000}, "Reading 1 large video (3.0 GB)"},
+		{Progress{Done: 0, Total: 1, HugeVideos: 1, HugeBytes: 3_000_000_000}, "Reading 1 large video (3.0 GB)"}, // as the read starts
+		{Progress{Done: 10, Total: 10}, ""},
+		{Progress{Phase: PhaseWalk, Done: 10}, ""},
+	} {
+		if got := tc.p.OnlyHugeLeft(); got != tc.want {
+			t.Errorf("%+v: %q, want %q", tc.p, got, tc.want)
+		}
 	}
 }

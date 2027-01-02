@@ -534,3 +534,34 @@ func TestPlanCrossingRunBounds(t *testing.T) {
 		})
 	}
 }
+
+// Each folder deleted makes SQLite look for entries placed in it: they have an
+// index while that happens, and the schema is as it was after.
+func TestPruneFoldersDeletesThroughAnIndex(t *testing.T) {
+	h := newHarness(t)
+	const indexed = `(SELECT COUNT(*) FROM sqlite_master WHERE type = 'index'
+		AND tbl_name = 'virtual_fs_entries' AND sql LIKE '%(location_node_id)%')`
+	for _, stmt := range []string{
+		`INSERT INTO folder_nodes (name, level) VALUES ('empty', 'day')`,
+		`CREATE TABLE seen (indexes INTEGER)`,
+		`CREATE TRIGGER look BEFORE DELETE ON folder_nodes BEGIN INSERT INTO seen SELECT ` + indexed + `; END`,
+	} {
+		if _, err := h.d.SQL.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := PruneFolders(context.Background(), h.d); err != nil {
+		t.Fatal(err)
+	}
+	var during []int
+	if err := h.d.SQL.Select(&during, `SELECT indexes FROM seen`); err != nil {
+		t.Fatal(err)
+	}
+	var after int
+	if err := h.d.SQL.Get(&after, `SELECT `+indexed); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(during, []int{1}) || after != 0 {
+		t.Errorf("indexes as the folder went = %v, left after = %d; want [1] and 0", during, after)
+	}
+}

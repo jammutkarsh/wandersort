@@ -1557,3 +1557,25 @@ func TestUpdateSettingsGivesUpOnAHungFolder(t *testing.T) {
 		t.Errorf("UpdateSettings = %v, want it stopped by the shutdown (context.Canceled)", err)
 	}
 }
+
+// A settings save that plans again says what it is doing; one that doesn't says nothing.
+func TestSaveSettingsTellsThePlansSteps(t *testing.T) {
+	ctx := context.Background()
+	s, _ := reviewSession(t)
+	var heard []vfs.Step
+	s.OnPlanStep(func(step vfs.Step) { heard = append(heard, step) })
+
+	if err := s.UpdateSettings(ctx, s.OutputDir(), ignoring(t.TempDir()), noPlaces, true); err != nil {
+		t.Fatal(err)
+	}
+	if len(heard) != 0 {
+		t.Errorf("a folder rule, which plans nothing, said %v", heard)
+	}
+	layout := func(c *config.Settings) error { c.Rules = []string{"device"}; return nil }
+	if err := s.UpdateSettings(ctx, s.OutputDir(), layout, noPlaces, true); err != nil {
+		t.Fatal(err)
+	}
+	if want := []vfs.Step{vfs.StepSort, vfs.StepSave}; !slices.Equal(heard, want) {
+		t.Errorf("steps heard = %v, want %v", heard, want)
+	}
+}

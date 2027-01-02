@@ -28,11 +28,12 @@ import (
 type Deps struct {
 	Exiftool func(context.Context) (string, error)             // path to the exiftool binary
 	Location func(context.Context) (*location.Resolver, error) // open geonames resolver
-	// OnProgress, when set, hears each file walked and read, and the plan
-	// step starting, several at once from the scan's own goroutines. It is called
-	// for every file read, by the worker that read it and before that worker takes
-	// its next file: work on the file done there finds it still in memory, and
-	// holds up that worker alone. Else it must not block.
+	// OnProgress, when set, hears each file walked and read, several at once from
+	// the scan's own goroutines, and the plan step starting. With files to read,
+	// it first hears the read start: one event with no File, before any worker's.
+	// It is called for every file read, by the worker that read it and before that
+	// worker takes its next file: work on the file done there finds it still in
+	// memory, and holds up that worker alone. Else it must not block.
 	OnProgress func(Progress)
 	// OnStep, when set, hears each step start and, once it succeeded, end, in
 	// order; the scan waits for it.
@@ -58,7 +59,7 @@ type Progress struct {
 	Phase       Phase
 	Done, Total int
 	// File is the source path of the file just found or read, one that could
-	// not be read too
+	// not be read too; "" as PhaseRead starts (Done 0) and in PhasePlan
 	File string
 	// Photo is File when it is a photo that was read, else ""
 	Photo string
@@ -66,6 +67,19 @@ type Progress struct {
 	// photo or any other; "" when it wasn't: found only, failed, or read by an
 	// earlier scan and only asked for its Live Photo id
 	Content string
+	// HugeVideos are the long videos still to read, and HugeBytes their size
+	// together (see OnlyHugeLeft)
+	HugeVideos int
+	HugeBytes  int64
+}
+
+// OnlyHugeLeft says what is being read once only long videos are left, when the
+// count of files stands still for minutes; "" before that.
+func (p Progress) OnlyHugeLeft() string {
+	if p.HugeVideos == 0 || p.Total-p.Done > p.HugeVideos {
+		return ""
+	}
+	return fmt.Sprintf("Reading %s (%s)", human.Plural(p.HugeVideos, "large video", "large videos"), volume.HumanBytes(uint64(p.HugeBytes)))
 }
 
 // Step is a step of a scan starting or, with Done, ended.
@@ -386,8 +400,11 @@ func (wf *Workflow) workflowPhases(res *Result, force bool) []workflowPhase {
 				}
 				extractor.LastScan = wf.lastScan
 				if on := wf.deps.OnProgress; on != nil {
-					extractor.Progress = func(handled, total int, file, photo, content string) {
-						on(Progress{Phase: PhaseRead, Done: handled, Total: total, File: file, Photo: photo, Content: content})
+					extractor.Progress = func(h metadata.Handled) {
+						on(Progress{
+							Phase: PhaseRead, Done: h.Done, Total: h.Total, File: h.File, Photo: h.Photo, Content: h.Content,
+							HugeVideos: h.HugeVideos, HugeBytes: h.HugeBytes,
+						})
 					}
 				}
 				return extractor.Run(ctx)
@@ -414,7 +431,7 @@ func (wf *Workflow) workflowPhases(res *Result, force bool) []workflowPhase {
 				if on := wf.deps.OnProgress; on != nil {
 					on(Progress{Phase: PhasePlan})
 				}
-				count, err := vfs.Propose(ctx, wf.db, resolver, &cfg, wf.rules.FolderRules, wf.log)
+				count, err := vfs.Propose(ctx, wf.db, resolver, &cfg, wf.rules.FolderRules, wf.log, nil)
 				if err != nil {
 					return count, err
 				}

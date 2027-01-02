@@ -96,7 +96,7 @@ func TestScanNamesTheFilesItCouldNotRead(t *testing.T) {
 	defer stop()
 	stopOnRead := ready
 	stopOnRead.OnProgress = func(p Progress) {
-		if p.Phase == PhaseRead {
+		if p.Phase == PhaseRead && p.File != "" {
 			stop()
 		}
 	}

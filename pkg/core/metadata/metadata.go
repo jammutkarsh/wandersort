@@ -115,13 +115,58 @@ type fileRecord struct {
 	askID     bool  // read before: only its Live Photo id is asked for
 }
 
+// hugeVideo reports whether it is one of Handled.HugeVideos until it is read.
+func (f fileRecord) hugeVideo() bool {
+	return !f.askID && f.mediaType == classifier.MediaTypeVideo && f.size >= hugeFileBytes
+}
+
+// Handled is one file read, or that could not be; or the start of a run, with no File.
+type Handled struct {
+	Done, Total int
+	File        string
+	Photo       string // File when it is a photo that was read, else ""
+	// Content is its file_hash, "" when it was not read (failed, or only asked for
+	// its Live Photo id)
+	Content string
+	// HugeVideos are the videos of at least hugeFileBytes not read yet, and
+	// HugeBytes their size together. Read first, they can also end last.
+	HugeVideos int
+	HugeBytes  int64
+}
+
+// counts is how far a run has got. Workers change it, and read it whole.
+type counts struct {
+	mu sync.Mutex
+	Handled
+	extracted int
+}
+
+// add counts file as handled, and read if it has a content.
+func (c *counts) add(file fileRecord, content string) Handled {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.Done++
+	if content != "" {
+		c.extracted++
+	}
+	if file.hugeVideo() {
+		c.HugeVideos--
+		c.HugeBytes -= file.size
+	}
+	h := c.Handled
+	h.File, h.Content = file.absPath, content
+	if content != "" && file.mediaType == classifier.MediaTypeImage {
+		h.Photo = file.absPath
+	}
+	return h
+}
+
 // Extractor hashes discovered files and reads their EXIF in one pass
 type Extractor struct {
-	// Progress, when set, hears each file handled, failed ones included.
-	// photo is file when it is a photo that was read, else ""; content is its
-	// file_hash, "" when it was not read (failed, or only asked for its Live Photo
-	// id). The worker that read the file calls it before it takes its next one.
-	Progress func(handled, total int, file, photo, content string)
+	// Progress, when set, hears the start of a run with files to read, then each file
+	// handled, failed ones included. The worker that read the file calls it before it
+	// takes its next one.
+	Progress func(Handled)
 	// LastScan is the number of the scan before this one: files found since are
 	// asked for a Live Photo id they were never asked for (unaskedFiles).
 	LastScan int64
@@ -202,8 +247,6 @@ func (e *Extractor) Run(ctx context.Context) (int, error) {
 	toRead := make(chan fileRecord, 2*e.workers)
 	producerErr := make(chan error, 1)
 
-	var extracted, handled atomic.Int64
-
 	ctxWithCancel, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -213,9 +256,16 @@ func (e *Extractor) Run(ctx context.Context) (int, error) {
 	// run's failures (fixed-width timestamps compare as text)
 	runStartedAt := db.FormatTime(time.Now())
 
-	var total int
-	if err := e.db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) `+unreadFiles+`) + (SELECT COUNT(*) `+unaskedFiles+`)`, e.LastScan).Scan(&total); err != nil {
+	var run counts
+	if err := e.db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) `+unreadFiles+`) + (SELECT COUNT(*) `+unaskedFiles+`)`, e.LastScan).Scan(&run.Total); err != nil {
 		e.log.Warn("Failed to count files to read", "error", err)
+	}
+	if err := e.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(f.file_size), 0) `+unreadFiles+` AND f.media_type = ? AND f.file_size >= ?`,
+		classifier.MediaTypeVideo, hugeFileBytes).Scan(&run.HugeVideos, &run.HugeBytes); err != nil {
+		e.log.Warn("Failed to count large videos to read", "error", err)
+	}
+	if e.Progress != nil && run.Total > 0 {
+		e.Progress(run.Handled) // a long video read first and alone would say nothing until it ends
 	}
 
 	go e.producer(ctxWithCancel, cancel, toRead, producerErr)
@@ -224,7 +274,7 @@ func (e *Extractor) Run(ctx context.Context) (int, error) {
 	var wg sync.WaitGroup
 	for range e.workers {
 		wg.Go(func() {
-			e.worker(ctxWithCancel, toRead, &extracted, &handled, total)
+			e.worker(ctxWithCancel, toRead, &run)
 		})
 	}
 	wg.Wait()
@@ -242,7 +292,7 @@ func (e *Extractor) Run(ctx context.Context) (int, error) {
 		return 0, err
 	}
 
-	persisted := int(extracted.Load())
+	persisted := run.extracted // the workers have ended
 	e.log.Info("Metadata extraction complete", "filesRead", persisted)
 	if err := e.db.Writer.Flush(); err != nil {
 		return 0, fmt.Errorf("record what was read: %w", err)
@@ -460,7 +510,7 @@ func (e *Extractor) nextBatch(ctx context.Context, v pendingVolume, page []int64
 
 // worker reads files until the channel closes. A panic on one file is
 // recorded and survived, so one bad file cannot end a six-hour scan.
-func (e *Extractor) worker(ctx context.Context, toRead <-chan fileRecord, extracted, handled *atomic.Int64, total int) {
+func (e *Extractor) worker(ctx context.Context, toRead <-chan fileRecord, progress *counts) {
 	for file := range toRead {
 		if ctx.Err() != nil {
 			return
@@ -469,17 +519,10 @@ func (e *Extractor) worker(ctx context.Context, toRead <-chan fileRecord, extrac
 		if !keepGoing {
 			return
 		}
-		if content != "" {
-			extracted.Add(1)
-		}
 		// a failed file counts too, or a run with one ends short of its total
-		n := int(handled.Add(1))
+		handled := progress.add(file, content)
 		if e.Progress != nil {
-			photo := ""
-			if content != "" && file.mediaType == classifier.MediaTypeImage {
-				photo = file.absPath
-			}
-			e.Progress(n, total, file.absPath, photo, content)
+			e.Progress(handled)
 		}
 	}
 }

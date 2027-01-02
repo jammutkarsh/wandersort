@@ -230,10 +230,19 @@ func PruneFolders(ctx context.Context, database *db.DB) error {
 
 // pruneFolders deletes every folder no entry sits in, directly or below. A
 // folder with a file in it is never deleted, so a placed file's folder stays.
+// SQLite looks for entries pointing at each folder it deletes, by location_node_id
+// too, which has no index: every entry is read for every folder. One made for the
+// deletes alone pays for itself, and the schema stays as released versions know it.
 func pruneFolders(ctx context.Context, tx *sqlx.Tx) error {
+	if _, err := tx.ExecContext(ctx, `CREATE INDEX prune_location ON virtual_fs_entries(location_node_id)`); err != nil {
+		return fmt.Errorf("index entries by their place: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx, usedFoldersCTE+`
 		DELETE FROM folder_nodes WHERE id NOT IN (SELECT id FROM used)`); err != nil {
 		return fmt.Errorf("delete unused folders: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DROP INDEX prune_location`); err != nil {
+		return fmt.Errorf("drop the index of entries by their place: %w", err)
 	}
 	return nil
 }

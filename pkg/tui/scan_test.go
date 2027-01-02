@@ -284,6 +284,10 @@ func TestScanModelDrawsTheScansProgress(t *testing.T) {
 	step(workflow.Step{Phase: workflow.PhaseWalk, Done: true, Text: "Found 2 files"})
 	step(workflow.Step{Phase: workflow.PhaseRead, Text: "Reading dates and places…"})
 	shows("reading", "✓ Found 2 files", "Reading dates and places…")
+	onProgress(workflow.Progress{Phase: workflow.PhaseRead, Total: 2, HugeVideos: 2, HugeBytes: 23 << 30})
+	shows("nothing but long videos from the start", "0 / 2", "Reading 2 large videos (")
+	onProgress(workflow.Progress{Phase: workflow.PhaseRead, Done: 1, Total: 2, File: "/card/b.jpg", HugeVideos: 1, HugeBytes: 23 << 30})
+	shows("only a long video left", "1 / 2", "Reading 1 large video (")
 	onProgress(workflow.Progress{Phase: workflow.PhaseRead, Done: 2, Total: 2, File: "/card/failed.jpg"})
 	shows("the last file failed", "2 / 2", "/card/failed.jpg")
 }

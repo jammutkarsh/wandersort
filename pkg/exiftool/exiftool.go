@@ -49,7 +49,7 @@ var exiftoolTags = []string{
 	"-FilePermissions", "-FileType", "-FileTypeExtension", "-MIMEType",
 	"-FileModifyDate", "-FileAccessDate", "-FileInodeChangeDate",
 	"-ImageWidth", "-ImageHeight", "-ImageSize", "-Megapixels",
-	"-Orientation",
+	"-Orientation", "-Rotation",
 	"-Make", "-Model", "-LensModel", "-Software",
 	"-CreateDate", "-ModifyDate", "-DateTimeOriginal", "-CreationDate", "-MediaCreateDate",
 	"-ContentIdentifier",

@@ -282,11 +282,14 @@ func TestExtractor(t *testing.T) {
 			var last, total int
 			var photos []string
 			contents := map[string]string{}
-			e.Progress = func(handled, of int, file, photo, content string) {
-				last, total = handled, of
-				contents[filepath.Base(file)] = content
-				if photo != "" {
-					photos = append(photos, photo)
+			e.Progress = func(h Handled) {
+				last, total = h.Done, h.Total
+				if h.File == "" { // the start
+					return
+				}
+				contents[filepath.Base(h.File)] = h.Content
+				if h.Photo != "" {
+					photos = append(photos, h.Photo)
 				}
 			}
 			if _, err := e.Run(context.Background()); err != nil {
@@ -1214,12 +1217,12 @@ func TestRunAsksFilesReadBeforeForTheLivePhotoID(t *testing.T) {
 		e := mustNew(t, d, installtest.Exiftool(t), 2)
 		e.LastScan = 4
 		var mu sync.Mutex
-		e.Progress = func(_, total int, file, _, content string) {
+		e.Progress = func(h Handled) {
 			mu.Lock()
 			defer mu.Unlock()
-			asked = total
-			if content != "" {
-				t.Errorf("%s, not read again, has the content %q", file, content)
+			asked = h.Total
+			if h.Content != "" {
+				t.Errorf("%s, not read again, has the content %q", h.File, h.Content)
 			}
 		}
 		if read, err := e.Run(context.Background()); err != nil || read != 0 {
@@ -1268,14 +1271,98 @@ func appleJPEG(id string) []byte {
 	return append(append(jpeg, exif...), "\xff\xd9"...)
 }
 
+// box is a QuickTime atom: its length, its name, then body.
+func box(name string, body ...string) string {
+	b := strings.Join(body, "")
+	return string(binary.BigEndian.AppendUint32(nil, uint32(len(b)+8))) + name + b
+}
+
+// turnedMOV is a QuickTime file of one 1920x1080 video track, with the first two
+// rows of the matrix it is shown through.
+func turnedMOV(a, b, c, d int32) []byte {
+	const one = 1 << 16 // 16.16 fixed point
+	var tkhd []byte
+	for _, v := range []int32{0, 0, 0, 1, 0, 0, 0, 0, 0, 0, a * one, b * one, 0, c * one, d * one, 0, 0, 0, 1 << 30, 1920 * one, 1080 * one} {
+		tkhd = binary.BigEndian.AppendUint32(tkhd, uint32(v))
+	}
+	return []byte(box("ftyp", "qt  \x00\x00\x00\x00qt  ") + box("moov", box("trak",
+		box("tkhd", string(tkhd)),
+		box("mdia", box("hdlr", strings.Repeat("\x00", 4), "mhlrvide", strings.Repeat("\x00", 13))))))
+}
+
+// A scan asks a video how it is turned, and keeps the orientation that shows it so.
+func TestRunKeepsHowAVideoIsTurned(t *testing.T) {
+	d, root := dbtest.New(t), t.TempDir()
+	files := []struct {
+		name string
+		mov  []byte
+		want int
+	}{
+		{"lying.mov", turnedMOV(1, 0, 0, 1), 1},
+		{"upright.mov", turnedMOV(0, 1, -1, 0), 6}, // a phone held upright
+		{"other-way.mov", turnedMOV(0, -1, 1, 0), 8},
+	}
+	for i, f := range files {
+		if err := os.WriteFile(filepath.Join(root, f.name), f.mov, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		dbtest.SeedFile(t, d, int64(i+1), root, f.name, int64(len(f.mov)))
+		if _, err := d.SQL.Exec(`UPDATE file_registry SET media_type = ? WHERE id = ?`, classifier.MediaTypeVideo, i+1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := mustNew(t, d, installtest.Exiftool(t), 1).Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for i, f := range files {
+		var got struct{ Width, Height, Orientation int }
+		if err := d.SQL.Get(&got, `SELECT COALESCE(exif_image_width, 0) AS width, COALESCE(exif_image_height, 0) AS height,
+			COALESCE(exif_orientation, 0) AS orientation FROM file_metadata WHERE file_id = ?`, i+1); err != nil {
+			t.Fatal(err)
+		}
+		if got.Width != 1920 || got.Height != 1080 || got.Orientation != f.want {
+			t.Errorf("%s: recorded %+v, want 1920x1080 with orientation %d", f.name, got, f.want)
+		}
+	}
+}
+
 // appleMOV is a QuickTime file with no track, holding id as an iPhone writes it.
 func appleMOV(id string) []byte {
-	box := func(name string, body ...string) string {
-		b := strings.Join(body, "")
-		return string(binary.BigEndian.AppendUint32(nil, uint32(len(b)+8))) + name + b
-	}
 	return []byte(box("ftyp", "qt  \x00\x00\x00\x00qt  ") + box("moov", box("meta",
 		box("hdlr", strings.Repeat("\x00", 8), "mdta", strings.Repeat("\x00", 13)),
 		box("keys", "\x00\x00\x00\x00\x00\x00\x00\x01", box("mdta", "com.apple.quicktime.content.identifier")),
 		box("ilst", box("\x00\x00\x00\x01", box("data", "\x00\x00\x00\x01\x00\x00\x00\x00", id))))))
+}
+
+// The long videos still to read are told as the run starts, and counted down as each ends, one that fails too.
+func TestProgressCountsTheHugeVideosLeft(t *testing.T) {
+	d, root := dbtest.New(t), t.TempDir()
+	const gb = 1_000_000_000
+	for i, f := range []struct {
+		name, media string
+		size        int64
+	}{
+		{"a.mov", classifier.MediaTypeVideo, 3 * gb}, // none is there, so each fails at once
+		{"b.mov", classifier.MediaTypeVideo, 2 * gb},
+		{"c.tif", classifier.MediaTypeImage, gb},
+		{"d.mov", classifier.MediaTypeVideo, 1},
+	} {
+		dbtest.SeedFile(t, d, int64(i+1), root, f.name, f.size)
+		if _, err := d.SQL.Exec(`UPDATE file_registry SET media_type = ? WHERE id = ?`, f.media, i+1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e := mustNew(t, d, installtest.Exiftool(t), 1)
+	type left struct {
+		videos int
+		bytes  int64
+	}
+	var heard []left
+	e.Progress = func(h Handled) { heard = append(heard, left{h.HugeVideos, h.HugeBytes}) }
+	if _, err := e.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if want := []left{{2, 5 * gb}, {1, 2 * gb}, {0, 0}, {0, 0}, {0, 0}}; !slices.Equal(heard, want) {
+		t.Errorf("large videos left = %v, want %v", heard, want)
+	}
 }

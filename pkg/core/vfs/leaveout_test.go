@@ -122,7 +122,7 @@ func TestLeaveOutTakesEveryCopyAndCompanion(t *testing.T) {
 			if got := h.toCopy(t); !slices.Equal(got, tc.want) {
 				t.Errorf("a put-back that needs a plan changed what is copied: %v, want %v", got, tc.want)
 			}
-			if _, err := Propose(ctx, h.d, nil, &config.Configuration{Settings: config.DefaultSettings()}, nil, logger.NewNoopLogger(), tc.leave...); err != nil {
+			if _, err := Propose(ctx, h.d, nil, &config.Configuration{Settings: config.DefaultSettings()}, nil, logger.NewNoopLogger(), nil, tc.leave...); err != nil {
 				t.Fatal(err)
 			}
 			h.build(t, cfg, nil) // off the list for good, not only for that plan
@@ -176,7 +176,7 @@ func TestLeaveOutTakesTheWholeShot(t *testing.T) {
 					if got := h.toCopy(t); len(got) != 0 {
 						t.Fatalf("after the next plan a copy brings in %v, want nothing", got)
 					}
-					if _, err := Propose(ctx, h.d, nil, &config.Configuration{Settings: config.DefaultSettings()}, nil, logger.NewNoopLogger(), back); err != nil {
+					if _, err := Propose(ctx, h.d, nil, &config.Configuration{Settings: config.DefaultSettings()}, nil, logger.NewNoopLogger(), nil, back); err != nil {
 						t.Fatal(err)
 					}
 					if got := h.toCopy(t); !slices.Equal(got, before) {
@@ -380,7 +380,7 @@ func TestLeaveOutTakesTheRestOfAShotFoundLater(t *testing.T) {
 	if replan, err := PutBack(ctx, h.d, nil, []string{"edited"}); err != nil || !replan {
 		t.Fatalf("PutBack = %v, %v; want it to need a plan", replan, err)
 	}
-	if _, err := Propose(ctx, h.d, nil, &config.Configuration{Settings: config.DefaultSettings()}, nil, logger.NewNoopLogger(), "edited"); err != nil {
+	if _, err := Propose(ctx, h.d, nil, &config.Configuration{Settings: config.DefaultSettings()}, nil, logger.NewNoopLogger(), nil, "edited"); err != nil {
 		t.Fatal(err)
 	}
 	if got := h.toCopy(t); !slices.Equal(got, []string{"edited", "raw"}) {
@@ -705,7 +705,7 @@ func TestPutBackIsOneStepWithItsPlan(t *testing.T) {
 		BEGIN SELECT RAISE(ABORT, 'disk gone'); END`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Propose(ctx, h.d, nil, &config.Configuration{Settings: config.DefaultSettings()}, nil, logger.NewNoopLogger(), "photo"); err == nil {
+	if _, err := Propose(ctx, h.d, nil, &config.Configuration{Settings: config.DefaultSettings()}, nil, logger.NewNoopLogger(), nil, "photo"); err == nil {
 		t.Fatal("the plan was written")
 	}
 	if row, err := LeftOutRow(ctx, h.d); err != nil || row.FileCount != 1 {
