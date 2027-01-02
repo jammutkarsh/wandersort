@@ -86,14 +86,15 @@ func (e *NotEnoughSpaceError) Error() string {
 		volume.HumanBytes(e.Needed), volume.HumanBytes(e.Files), volume.HumanBytes(e.Reserve), volume.HumanBytes(e.Free))
 }
 
-// Pending counts every planned file not yet in the library, and their total
-// size: what a transfer started now would copy, since it retries earlier
-// failures too, but not what notCopied matches. Review edits never change sizes.
+// Pending counts the planned files waiting for a copy (vfs.Waiting), and their
+// total size: what a transfer started now would copy, since it retries earlier
+// failures too. Review edits never change sizes.
 func Pending(ctx context.Context, database *db.DB) (files int, bytes int64, err error) {
-	ignored, args, err := notCopied(ctx, database, nil)
+	waiting, err := vfs.LoadWaiting(ctx, database)
 	if err != nil {
 		return 0, 0, err
 	}
+	waits, args := waiting.Files("fr")
 	var n struct {
 		Files int   `db:"files"`
 		Bytes int64 `db:"bytes"`
@@ -101,47 +102,40 @@ func Pending(ctx context.Context, database *db.DB) (files int, bytes int64, err 
 	if err := database.SQL.GetContext(ctx, &n,
 		`SELECT count(*) AS files, COALESCE(SUM(fr.file_size), 0) AS bytes
 		FROM virtual_fs_entries ve JOIN file_registry fr ON fr.id = ve.file_id
-		WHERE fr.placed = 0 AND NOT `+ignored, args...); err != nil {
+		WHERE `+waits, args...); err != nil {
 		return 0, 0, fmt.Errorf("count pending files: %w", err)
 	}
 	return n.Files, n.Bytes, nil
 }
 
-// PendingSidecars counts the planned, not yet placed files that are edit
-// sidecars (Photos' .AAE and the like): they travel with a photo, so they are
-// part of Pending but not of "how many photos". Like Pending, it doesn't count
-// what notCopied matches.
+// PendingSidecars counts the files of Pending that are edit sidecars (Photos'
+// .AAE and the like): they travel with a photo, so they are no part of "how many
+// photos".
 func PendingSidecars(ctx context.Context, database *db.DB) (int, error) {
-	ignored, args, err := notCopied(ctx, database, nil)
+	waiting, err := vfs.LoadWaiting(ctx, database)
 	if err != nil {
 		return 0, err
 	}
+	waits, args := waiting.Files("fr")
 	var n int
 	if err := database.SQL.GetContext(ctx, &n,
 		`SELECT count(*) FROM virtual_fs_entries ve JOIN file_registry fr ON fr.id = ve.file_id
-		WHERE fr.placed = 0 AND fr.media_type = ? AND NOT `+ignored,
+		WHERE fr.media_type = ? AND `+waits,
 		append([]any{classifier.MediaTypeSidecar}, args...)...); err != nil {
 		return 0, fmt.Errorf("count pending sidecars: %w", err)
 	}
 	return n, nil
 }
 
-// notCopied is the SQL condition, with its arguments, matching the files left
-// out (db.LeftOut) or under a folder the library ignores now. The plan keeps
-// them until it is next made, but no copy brings them in. With spell, the
-// folders are matched under every spelling (config.Settings.Resolved: files
-// recorded before a rename in letter case); without it, as stored, which looks
-// at no disk: the counts shown on a UI goroutine (Pending) take that.
-func notCopied(ctx context.Context, database *db.DB, spell config.Spell) (string, []any, error) {
+// waitingOnDisk is the files a copy brings in, the ignored folders matched under
+// every spelling (config.Settings.Resolved): it looks at the disk, so call it off a
+// UI goroutine. The counts shown on one (Pending) take vfs.LoadWaiting.
+func waitingOnDisk(ctx context.Context, database *db.DB) (vfs.Waiting, error) {
 	settings, err := config.LoadSettings(ctx, database)
 	if err != nil {
-		return "", nil, err
+		return vfs.Waiting{}, err
 	}
-	if spell != nil {
-		settings = settings.Resolved(ctx, database, spell)
-	}
-	where, args := db.UnderAny("fr.file_dir", settings.IgnoredFolders())
-	return "(" + where + " OR " + db.LeftOut("fr.id") + ")", args, nil
+	return vfs.WaitingUnder(settings.Resolved(ctx, database, config.DiskSpelling)), nil
 }
 
 // LeftBehind lists, as source paths, every scanned file no transfer will bring
@@ -149,18 +143,19 @@ func notCopied(ctx context.Context, database *db.DB, spell config.Spell) (string
 // retries them; anyone about to treat a source as done needs them named. It
 // looks at the ignored folders on disk: call it off a UI goroutine.
 func LeftBehind(ctx context.Context, database *db.DB) ([]string, error) {
-	// none under an ignored folder: no copy is meant to bring those in
-	ignored, args, err := notCopied(ctx, database, config.DiskSpelling)
+	// none hidden: no copy is meant to bring those in
+	waiting, err := waitingOnDisk(ctx, database)
 	if err != nil {
 		return nil, err
 	}
+	waits, args := waiting.Files("fr")
 	var rows []struct {
 		Dir  string `db:"file_dir"`
 		Name string `db:"file_name"`
 	}
 	if err := database.SQL.SelectContext(ctx, &rows, `
 		SELECT fr.file_dir, fr.file_name FROM file_registry fr
-		WHERE fr.placed = 0 AND NOT `+ignored+`
+		WHERE `+waits+`
 		  AND NOT EXISTS (SELECT 1 FROM file_metadata m WHERE m.file_id = fr.id)
 		ORDER BY fr.file_dir, fr.file_name`, args...); err != nil {
 		return nil, fmt.Errorf("list files left behind: %w", err)
@@ -203,15 +198,16 @@ func (r pendingRow) scanned() scanned {
 	return scanned{hash: r.FileSHA256, size: r.Size}
 }
 
-// loadPending reads the rows a run places, but those ignored matches (see notCopied).
-func loadPending(ctx context.Context, q sqlx.QueryerContext, ignored string, args []any) ([]pendingRow, error) {
+// loadPending reads the rows a run places.
+func loadPending(ctx context.Context, q sqlx.QueryerContext, waiting vfs.Waiting) ([]pendingRow, error) {
+	waits, args := waiting.Files("fr")
 	var rows []pendingRow
 	if err := sqlx.SelectContext(ctx, q, &rows,
 		`SELECT ve.id, ve.file_id, ve.source_path, ve.target_path, COALESCE(fm.file_sha256, '') AS file_sha256,
 			fr.file_size
 		FROM virtual_fs_entries ve JOIN file_registry fr ON fr.id = ve.file_id
 		LEFT JOIN file_metadata fm ON fm.file_id = ve.file_id
-		WHERE `+db.PendingTransfer("ve.file_id")+` AND NOT `+ignored+` ORDER BY ve.id`, args...); err != nil {
+		WHERE `+waits+` ORDER BY ve.id`, args...); err != nil {
 		return nil, fmt.Errorf("load pending entries: %w", err)
 	}
 	return rows, nil
@@ -221,9 +217,8 @@ func loadPending(ctx context.Context, q sqlx.QueryerContext, ignored string, arg
 // again, space check (a refusal changes nothing else), apply the draft, read
 // the pending rows. A dry run does all of it in a rolled-back transaction.
 func prepare(ctx context.Context, database *db.DB, outputDir string, o Options) ([]pendingRow, error) {
-	// read first: a dry run's transaction holds the one connection; a copy
-	// runs off any UI goroutine, so it matches every spelling
-	ignored, args, err := notCopied(ctx, database, config.DiskSpelling)
+	// read first: a dry run's transaction holds the one connection
+	waiting, err := waitingOnDisk(ctx, database)
 	if err != nil {
 		return nil, err
 	}
@@ -234,7 +229,7 @@ func prepare(ctx context.Context, database *db.DB, outputDir string, o Options) 
 				return err
 			}
 			var err error
-			rows, err = loadPending(ctx, tx, ignored, args)
+			rows, err = loadPending(ctx, tx, waiting)
 			return err
 		})
 		return rows, err
@@ -259,7 +254,7 @@ func prepare(ctx context.Context, database *db.DB, outputDir string, o Options) 
 	if o.OnApplied != nil {
 		o.OnApplied()
 	}
-	return loadPending(ctx, database.SQL, ignored, args)
+	return loadPending(ctx, database.SQL, waiting)
 }
 
 // CheckFits reports *NotEnoughSpaceError when the output volume can't hold

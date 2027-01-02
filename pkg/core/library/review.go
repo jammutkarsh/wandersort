@@ -185,7 +185,8 @@ func (r *Review) Contents(ctx context.Context) (map[string]LibraryFile, error) {
 	if r.Stale() || d == nil {
 		return nil, ErrStaleReview
 	}
-	files, err := readFiles(ctx, d, r.library, `WHERE fr.media_type != ? AND (`+vfs.Listed+`)`, classifier.MediaTypeSidecar)
+	listed, args := vfs.WaitingUnder(r.s.Settings()).Listed()
+	files, err := readFiles(ctx, d, r.library, `WHERE fr.media_type != ? AND `+listed, append([]any{classifier.MediaTypeSidecar}, args...)...)
 	if err != nil {
 		return nil, err
 	}

@@ -72,43 +72,56 @@ func (n Node) Fixed() bool {
 const maxSamples = 3
 
 // Orphans counts the pending sidecars BuildTree leaves out: they go to the
-// orphan folder, past review. None left out.
+// orphan folder, past review.
 func Orphans(ctx context.Context, database *db.DB) (int, error) {
-	var n int
-	err := database.SQL.GetContext(ctx, &n,
-		`SELECT count(*) FROM virtual_fs_entries vfe
-		 JOIN folder_nodes fn ON fn.id = vfe.node_id
-		 WHERE `+db.PendingTransfer("vfe.file_id")+` AND fn.level = ? AND NOT `+db.LeftOut("vfe.file_id"),
-		LevelOrphan)
+	waiting, err := LoadWaiting(ctx, database)
 	if err != nil {
+		return 0, err
+	}
+	inReview, args := waiting.InReview("fr")
+	var n int
+	if err := database.SQL.GetContext(ctx, &n,
+		// the one orphan folder first, so only its files are looked at
+		`SELECT count(*) FROM folder_nodes fn
+		 CROSS JOIN virtual_fs_entries vfe ON vfe.node_id = fn.id
+		 CROSS JOIN file_registry fr ON fr.id = vfe.file_id
+		 WHERE fn.level = ? AND `+inReview,
+		append([]any{LevelOrphan}, args...)...); err != nil {
 		return 0, fmt.Errorf("count orphans: %w", err)
 	}
 	return n, nil
 }
 
 // BuildTree returns the proposed folder tree for the still-reviewable entries
-// of the whole library. Empty means no proposal. A file left out since the plan
-// was made is counted nowhere, but its folder stays, its count 0 if it holds
-// nothing else (Shown): an edit made on it is never lost.
+// of the whole library. Empty means no proposal. A file hidden since the plan was
+// made (Waiting: left out, or its folder ignored) is counted nowhere, but its
+// folder stays, its count 0 if it holds nothing else (Shown): an edit made on it is
+// never lost.
 func BuildTree(ctx context.Context, database *db.DB) ([]Node, error) {
+	waiting, err := LoadWaiting(ctx, database)
+	if err != nil {
+		return nil, err
+	}
+	hidden, args := waiting.hidden("fr")
 	var rows []struct {
 		NodeID       int64    `db:"node_id"`
 		SourcePath   string   `db:"source_path"`
 		LocationNode *int64   `db:"location_node_id"`
 		GPSLat       *float64 `db:"exif_gps_latitude"`
 		GPSLon       *float64 `db:"exif_gps_longitude"`
-		LeftOut      bool     `db:"left_out"`
+		Hidden       bool     `db:"hidden"`
 	}
 	// orphaned sidecars never enter the tree
 	if err := database.SQL.SelectContext(ctx, &rows,
 		`SELECT vfe.node_id, vfe.source_path, vfe.location_node_id,
-		        fm.exif_gps_latitude, fm.exif_gps_longitude, `+db.LeftOut("vfe.file_id")+` AS left_out
+		        fm.exif_gps_latitude, fm.exif_gps_longitude, `+hidden+` AS hidden
 		 FROM virtual_fs_entries vfe
 		 JOIN folder_nodes fn ON fn.id = vfe.node_id
+		 JOIN file_registry fr ON fr.id = vfe.file_id
 		 LEFT JOIN file_metadata fm ON fm.file_id = vfe.file_id
 		 WHERE `+db.PendingTransfer("vfe.file_id")+` AND fn.level != ?
 		 ORDER BY vfe.id`,
-		LevelOrphan); err != nil {
+		append(args, LevelOrphan)...); err != nil {
 		return nil, fmt.Errorf("query vfs entries: %w", err)
 	}
 	if len(rows) == 0 {
@@ -145,7 +158,7 @@ func BuildTree(ctx context.Context, database *db.DB) ([]Node, error) {
 
 	for _, r := range rows {
 		get(r.NodeID)
-		if r.LeftOut {
+		if r.Hidden {
 			continue
 		}
 		// counts and samples accumulate on every ancestor, so any node a
@@ -192,6 +205,11 @@ func FilesUnder(ctx context.Context, nodeID int64, database *db.DB, merged ...in
 	if err != nil {
 		return nil, err
 	}
+	waiting, err := LoadWaiting(ctx, database)
+	if err != nil {
+		return nil, err
+	}
+	inReview, args := waiting.InReview("fr")
 	var paths []string
 	if err := database.SQL.SelectContext(ctx, &paths, `
 		WITH RECURSIVE sub(id) AS (
@@ -199,11 +217,11 @@ func FilesUnder(ctx context.Context, nodeID int64, database *db.DB, merged ...in
 			UNION
 			SELECT fn.id FROM folder_nodes fn JOIN sub ON fn.parent_id = sub.id
 		)
-		SELECT source_path FROM virtual_fs_entries
-		WHERE `+db.PendingTransfer("file_id")+` AND node_id IN (SELECT id FROM sub)
-		AND NOT `+db.LeftOut("file_id")+`
-		ORDER BY id`,
-		string(folders)); err != nil {
+		SELECT vfe.source_path FROM virtual_fs_entries vfe
+		JOIN file_registry fr ON fr.id = vfe.file_id
+		WHERE vfe.node_id IN (SELECT id FROM sub) AND `+inReview+`
+		ORDER BY vfe.id`,
+		append([]any{string(folders)}, args...)...); err != nil {
 		return nil, fmt.Errorf("query files under folder %d: %w", nodeID, err)
 	}
 	return paths, nil
@@ -229,8 +247,12 @@ func Labels(ctx context.Context, database *db.DB, log logger.Logger) []string {
 // Confirm applies the edited tree onto the plan's folders and entries, and
 // records typed names in user_labels. Synchronous: nil means committed.
 func Confirm(ctx context.Context, database *db.DB, roots []Node) error {
+	waiting, err := LoadWaiting(ctx, database)
+	if err != nil {
+		return err
+	}
 	if err := database.Writer.WriteSync(ctx, func(ctx context.Context, tx *sqlx.Tx) error {
-		return confirm(ctx, tx, roots)
+		return confirm(ctx, tx, waiting, roots)
 	}); err != nil {
 		return fmt.Errorf("confirm vfs: %w", err)
 	}
@@ -239,7 +261,7 @@ func Confirm(ctx context.Context, database *db.DB, roots []Node) error {
 
 // confirm is Confirm inside the caller's transaction, so a dry run can apply
 // the same edits and roll them back.
-func confirm(ctx context.Context, tx *sqlx.Tx, roots []Node) error {
+func confirm(ctx context.Context, tx *sqlx.Tx, waiting Waiting, roots []Node) error {
 	var entryCount int
 	if err := tx.GetContext(ctx, &entryCount,
 		`SELECT COUNT(*) FROM virtual_fs_entries`); err != nil {
@@ -249,8 +271,11 @@ func confirm(ctx context.Context, tx *sqlx.Tx, roots []Node) error {
 		return ErrNoProposal
 	}
 
-	// only still-reviewable rows are moved; executed/failed rows keep
-	// the paths they were moved under
+	// only still-reviewable rows are moved, hidden ones too: back in the review,
+	// they are where its edits put them. Executed/failed rows keep the paths they
+	// were moved under
+	hidden, args := waiting.hidden("fr")
+	withPhoto, photoArgs := waiting.withPhoto()
 	var entries []struct {
 		ID         int64  `db:"id"`
 		FileID     int64  `db:"file_id"`
@@ -260,15 +285,15 @@ func confirm(ctx context.Context, tx *sqlx.Tx, roots []Node) error {
 		SourceDir  string `db:"source_dir"` // its photo's, when that is another
 		VolumeUUID string `db:"volume_uuid"`
 		MediaType  string `db:"media_type"`
-		LeftOut    bool   `db:"left_out"`
+		Hidden     bool   `db:"hidden"`
 	}
 	if err := tx.SelectContext(ctx, &entries,
 		`SELECT vfe.id, vfe.file_id, vfe.node_id, vfe.target_path, vfe.source_path, COALESCE(photo.file_dir, fr.file_dir) AS source_dir,
 			COALESCE(photo.volume_uuid, fr.volume_uuid) AS volume_uuid, fr.media_type,
-			`+db.LeftOut("vfe.file_id")+` AS left_out
+			`+hidden+` AS hidden
 			FROM virtual_fs_entries vfe JOIN file_registry fr ON fr.id = vfe.file_id
 			LEFT JOIN `+withPhoto+` WHERE `+
-			db.PendingTransfer("vfe.file_id")+` ORDER BY vfe.id`); err != nil {
+			db.PendingTransfer("vfe.file_id")+` ORDER BY vfe.id`, append(args, photoArgs...)...); err != nil {
 		return err
 	}
 	// a rescan replaces the proposal set wholesale; if it won the race the
@@ -318,9 +343,9 @@ func confirm(ctx context.Context, tx *sqlx.Tx, roots []Node) error {
 		taken[nameKey(p)], placedAt[placeKey(p)] = true, true
 	}
 	type move struct {
-		id, fileID        int64
-		source, media     string
-		leftOut, heldBack bool // heldBack: a sidecar beside a copied file of its name
+		id, fileID       int64
+		source, media    string
+		hidden, heldBack bool // heldBack: a sidecar beside a copied file of its name
 		captureFile
 	}
 	groups, unmoved := map[string][]move{}, map[string][]move{}
@@ -338,7 +363,7 @@ func confirm(ctx context.Context, tx *sqlx.Tx, roots []Node) error {
 			key += "|as is" // numbered by itself, as the plan does
 		}
 		mv := move{
-			id: e.ID, fileID: e.FileID, source: path.Base(e.SourcePath), media: e.MediaType, leftOut: e.LeftOut,
+			id: e.ID, fileID: e.FileID, source: path.Base(e.SourcePath), media: e.MediaType, hidden: e.Hidden,
 			captureFile: captureFile{newDir + "/" + path.Base(e.TargetPath), e.VolumeUUID},
 		}
 		if newDir == path.Dir(e.TargetPath) {
@@ -366,7 +391,7 @@ func confirm(ctx context.Context, tx *sqlx.Tx, roots []Node) error {
 	}
 	captures := map[int64]capture{}
 	if len(split) > 0 {
-		if captures, err = capturesOf(ctx, tx, split); err != nil {
+		if captures, err = capturesOf(ctx, tx, waiting, split); err != nil {
 			return err
 		}
 	}
@@ -376,10 +401,10 @@ func confirm(ctx context.Context, tx *sqlx.Tx, roots []Node) error {
 			own, ok := captures[mv.fileID]
 			follows := ok && slices.ContainsFunc(groups[key], func(m move) bool { return captures[m.fileID] == own })
 			if follows && mv.heldBack {
-				// a photo left out isn't the photo of a sidecar that isn't
+				// a photo hidden isn't the photo of a sidecar that isn't
 				follows = slices.ContainsFunc(slices.Concat(groups[key], unmoved[key]), func(m move) bool {
 					return captures[m.fileID] == own && m.media != classifier.MediaTypeSidecar && m.media != classifier.MediaTypeVideo &&
-						sameStem(m.source, mv.source) && m.leftOut == mv.leftOut
+						sameStem(m.source, mv.source) && m.hidden == mv.hidden
 				})
 			}
 			if follows {

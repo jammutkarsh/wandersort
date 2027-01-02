@@ -775,14 +775,41 @@ func TestSaveFolderRulesIsOneStepWithTheCompanions(t *testing.T) {
 	}
 }
 
-// Review edits outlive leaving files out, those on a folder it empties too,
-// and are all there when the files are put back.
-func TestLeaveOutKeepsEdits(t *testing.T) {
+// Review edits outlive hiding files, left out or in a folder ignored since, those
+// on a folder it empties too, and are all there when the files are back.
+func TestHidingFilesKeepsEdits(t *testing.T) {
+	for name, hide := range map[string]func(*testing.T, *harness, ...string){
+		"left out": func(t *testing.T, h *harness, files ...string) {
+			t.Helper()
+			if replan, err := PutBack(context.Background(), h.d, nil, []string{"one", "two", "three"}); err != nil || replan {
+				t.Fatalf("PutBack = %v, %v; want them back at once", replan, err)
+			}
+			if _, err := LeaveOut(context.Background(), h.d, nil, files, "why"); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"ignored": func(t *testing.T, h *harness, files ...string) {
+			t.Helper()
+			var settings config.Settings
+			for _, f := range files {
+				settings.FolderRules = append(settings.FolderRules, config.FolderRule{Source: "/src/" + f})
+			}
+			if err := config.SaveSettings(context.Background(), h.d, settings); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) { hiddenFilesKeepEdits(t, hide) })
+	}
+}
+
+// hiddenFilesKeepEdits runs with hide, which hides these files and no others.
+func hiddenFilesKeepEdits(t *testing.T, hide func(*testing.T, *harness, ...string)) {
 	ctx := context.Background()
 	h := newHarness(t)
-	h.addSource(t, source{"a/one.JPG", "one", "2024:06:03 10:00:00", ""})
-	h.addSource(t, source{"a/two.JPG", "two", "2024:06:10 10:00:00", ""})
-	h.addSource(t, source{"a/three.JPG", "three", "2024:06:20 10:00:00", ""})
+	h.addSource(t, source{"one/one.JPG", "one", "2024:06:03 10:00:00", ""})
+	h.addSource(t, source{"two/two.JPG", "two", "2024:06:10 10:00:00", ""})
+	h.addSource(t, source{"three/three.JPG", "three", "2024:06:20 10:00:00", ""})
 	h.build(t, DefaultConfig(), nil)
 	dir := t.TempDir()
 	reopen := func() *Draft {
@@ -812,38 +839,37 @@ func TestLeaveOutKeepsEdits(t *testing.T) {
 	edited := d.Tree()
 
 	// "one" is all of the folder the merge is named by, "three" all of Hills
-	if _, err := LeaveOut(ctx, h.d, nil, []string{"one", "three"}, "why"); err != nil {
-		t.Fatal(err)
-	}
+	hide(t, h, "one", "three")
 	d = reopen()
 	if len(d.Edits()) != 3 {
-		t.Fatalf("edits after leaving files out = %d, want 3", len(d.Edits()))
+		t.Fatalf("edits after hiding files = %d, want 3", len(d.Edits()))
 	}
 	month := Shown(d.Tree())[0].Children[0]
 	if month.FileCount != 1 || len(month.Children) != 1 || month.Children[0].Name != "Lake" || month.Children[0].FileCount != 1 {
 		t.Errorf("the month shows %+v, want Lake alone with one file", month)
 	}
 	if files, err := NodeFiles(ctx, h.d, month); err != nil || len(files) != 1 {
-		t.Errorf("the month's files = %v, %v; want the one not left out", files, err)
+		t.Errorf("the month's files = %v, %v; want the one not hidden", files, err)
 	}
 
-	// put back before any new plan: at once, where the edits have them
-	if replan, err := PutBack(ctx, h.d, nil, []string{"one", "three"}); err != nil || replan {
-		t.Fatalf("PutBack = %v, %v; want them back at once", replan, err)
-	}
+	// back before any new plan: at once, where the edits have them
+	hide(t, h)
 	if got := reopen().Tree(); !reflect.DeepEqual(got, edited) {
-		t.Errorf("tree once put back:\n got %+v\nwant %+v", got, edited)
+		t.Errorf("tree once they are back:\n got %+v\nwant %+v", got, edited)
 	}
 
-	// a copy applies edits made on folders whose files are all left out
-	if _, err := LeaveOut(ctx, h.d, nil, []string{"three"}, "why"); err != nil {
-		t.Fatal(err)
-	}
+	// a copy applies edits made on folders whose files are all hidden
+	hide(t, h, "three")
 	if err := ApplyDraft(ctx, h.d, dir); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := PutBack(ctx, h.d, nil, []string{"three"}); err != nil {
-		t.Fatal(err)
+	hide(t, h)
+	if files, err := FilesUnder(ctx, twentieth, h.d); err != nil || len(files) != 1 {
+		t.Errorf("files of Hills once back = %v, %v; want one", files, err)
+	}
+	var target string
+	if err := h.d.SQL.Get(&target, `SELECT target_path FROM virtual_fs_entries WHERE source_path LIKE '%three.JPG'`); err != nil || target != "2024/06_June/Hills/three.JPG" {
+		t.Errorf("the hidden file goes to %q, %v; want it moved with its folder", target, err)
 	}
 	if ids := folderIDs(t, h.d); ids["2024/06_June/Hills"] != twentieth || ids["2024/06_June/Lake"] != third {
 		t.Errorf("folders after the edits were applied = %v, want Lake and Hills", ids)

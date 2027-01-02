@@ -249,16 +249,17 @@ func LibraryPhotos(ctx context.Context, database *db.DB, n int) ([]string, error
 // (config.Settings.Resolved), to match files by.
 func RulesWait(ctx context.Context, database *db.DB, planned, now config.Settings) (bool, error) {
 	ignored, args := db.UnderAny("fr.file_dir", now.IgnoredFolders())
-	twinIgnored, twinArgs := db.UnderAny("fr2.file_dir", now.IgnoredFolders())
+	waiting := WaitingUnder(now)
+	twinWaits, twinArgs := waiting.Files("fr2")
 	var stranded bool
 	if err := database.SQL.GetContext(ctx, &stranded, `SELECT EXISTS (
 		SELECT 1 FROM virtual_fs_entries ve
 		JOIN file_registry fr ON fr.id = ve.file_id AND fr.placed = 0
 		JOIN file_metadata fm ON fm.file_id = fr.id
 		JOIN file_metadata fm2 ON fm2.file_hash = fm.file_hash AND fm2.file_sha256 = fm.file_sha256 AND fm2.file_id != fr.id
-		JOIN file_registry fr2 ON fr2.id = fm2.file_id AND fr2.placed = 0
-		WHERE `+ignored+` AND NOT `+twinIgnored+` AND NOT `+db.LeftOut("fr2.id")+`
-		AND fr2.id NOT IN (SELECT file_id FROM virtual_fs_entries))`, append(slices.Clone(args), twinArgs...)...); err != nil {
+		JOIN file_registry fr2 ON fr2.id = fm2.file_id
+		WHERE `+ignored+` AND `+twinWaits+`
+		AND fr2.id NOT IN (SELECT file_id FROM virtual_fs_entries))`, append(args, twinArgs...)...); err != nil {
 		return false, fmt.Errorf("look for duplicates an ignore strands: %w", err)
 	}
 	if stranded {
@@ -267,11 +268,12 @@ func RulesWait(ctx context.Context, database *db.DB, planned, now config.Setting
 	if missing, err := missingAsIs(ctx, database, planned, now); err != nil || missing {
 		return missing, err
 	}
+	waits, args := waiting.Files("fr")
 	var dirs []string
 	if err := database.SQL.SelectContext(ctx, &dirs, `
 		SELECT DISTINCT fr.file_dir FROM virtual_fs_entries ve
-		JOIN file_registry fr ON fr.id = ve.file_id AND fr.placed = 0
-		WHERE NOT `+ignored+` AND NOT `+db.LeftOut("fr.id"), args...); err != nil {
+		JOIN file_registry fr ON fr.id = ve.file_id
+		WHERE `+waits, args...); err != nil {
 		return false, fmt.Errorf("list the folders planned: %w", err)
 	}
 	return slices.ContainsFunc(dirs, func(dir string) bool {
@@ -769,7 +771,10 @@ func NodeFiles(ctx context.Context, database *db.DB, node Node) ([]string, error
 	return files, err
 }
 
-// Listed is the SQL condition for a file fr, its metadata fm, that NodeFiles lists
-// under a folder of the plan or the Left out row.
-var Listed = waitingLeftOut + ` OR fr.id IN (SELECT file_id FROM virtual_fs_entries)
-	AND ` + db.PendingTransfer("fr.id") + ` AND NOT ` + db.LeftOut("fr.id")
+// Listed is the SQL condition, with its arguments, for a file fr, its metadata fm,
+// that NodeFiles lists under a folder of the plan or the Left out row.
+func (w Waiting) Listed() (string, []any) {
+	leftOut, args := w.leftOut()
+	inReview, more := w.InReview("fr")
+	return "(" + leftOut + ` OR fr.id IN (SELECT file_id FROM virtual_fs_entries) AND ` + inReview + ")", append(args, more...)
+}
