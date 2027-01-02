@@ -1271,12 +1271,63 @@ func appleJPEG(id string) []byte {
 	return append(append(jpeg, exif...), "\xff\xd9"...)
 }
 
+// box is a QuickTime atom: its length, its name, then body.
+func box(name string, body ...string) string {
+	b := strings.Join(body, "")
+	return string(binary.BigEndian.AppendUint32(nil, uint32(len(b)+8))) + name + b
+}
+
+// turnedMOV is a QuickTime file of one 1920x1080 video track, with the first two
+// rows of the matrix it is shown through.
+func turnedMOV(a, b, c, d int32) []byte {
+	const one = 1 << 16 // 16.16 fixed point
+	var tkhd []byte
+	for _, v := range []int32{0, 0, 0, 1, 0, 0, 0, 0, 0, 0, a * one, b * one, 0, c * one, d * one, 0, 0, 0, 1 << 30, 1920 * one, 1080 * one} {
+		tkhd = binary.BigEndian.AppendUint32(tkhd, uint32(v))
+	}
+	return []byte(box("ftyp", "qt  \x00\x00\x00\x00qt  ") + box("moov", box("trak",
+		box("tkhd", string(tkhd)),
+		box("mdia", box("hdlr", strings.Repeat("\x00", 4), "mhlrvide", strings.Repeat("\x00", 13))))))
+}
+
+// A scan asks a video how it is turned, and keeps the orientation that shows it so.
+func TestRunKeepsHowAVideoIsTurned(t *testing.T) {
+	d, root := dbtest.New(t), t.TempDir()
+	files := []struct {
+		name string
+		mov  []byte
+		want int
+	}{
+		{"lying.mov", turnedMOV(1, 0, 0, 1), 1},
+		{"upright.mov", turnedMOV(0, 1, -1, 0), 6}, // a phone held upright
+		{"other-way.mov", turnedMOV(0, -1, 1, 0), 8},
+	}
+	for i, f := range files {
+		if err := os.WriteFile(filepath.Join(root, f.name), f.mov, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		dbtest.SeedFile(t, d, int64(i+1), root, f.name, int64(len(f.mov)))
+		if _, err := d.SQL.Exec(`UPDATE file_registry SET media_type = ? WHERE id = ?`, classifier.MediaTypeVideo, i+1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := mustNew(t, d, installtest.Exiftool(t), 1).Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for i, f := range files {
+		var got struct{ Width, Height, Orientation int }
+		if err := d.SQL.Get(&got, `SELECT COALESCE(exif_image_width, 0) AS width, COALESCE(exif_image_height, 0) AS height,
+			COALESCE(exif_orientation, 0) AS orientation FROM file_metadata WHERE file_id = ?`, i+1); err != nil {
+			t.Fatal(err)
+		}
+		if got.Width != 1920 || got.Height != 1080 || got.Orientation != f.want {
+			t.Errorf("%s: recorded %+v, want 1920x1080 with orientation %d", f.name, got, f.want)
+		}
+	}
+}
+
 // appleMOV is a QuickTime file with no track, holding id as an iPhone writes it.
 func appleMOV(id string) []byte {
-	box := func(name string, body ...string) string {
-		b := strings.Join(body, "")
-		return string(binary.BigEndian.AppendUint32(nil, uint32(len(b)+8))) + name + b
-	}
 	return []byte(box("ftyp", "qt  \x00\x00\x00\x00qt  ") + box("moov", box("meta",
 		box("hdlr", strings.Repeat("\x00", 8), "mdta", strings.Repeat("\x00", 13)),
 		box("keys", "\x00\x00\x00\x00\x00\x00\x00\x01", box("mdta", "com.apple.quicktime.content.identifier")),

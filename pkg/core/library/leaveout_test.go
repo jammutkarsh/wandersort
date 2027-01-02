@@ -257,8 +257,13 @@ func TestLeaveOutAndEdits(t *testing.T) {
 		t.Errorf("a new plan without its place names = %v, %d left out; want it refused", err, s.State(ctx).LeftOut)
 	}
 	edits("refused for the place names", 1)
+	var steps []vfs.Step
+	s.OnPlanStep(func(step vfs.Step) { steps = append(steps, step) })
 	if err := s.PutBack(ctx, dir, []string{beach}, noPlaces, true); err != nil {
 		t.Fatal(err)
+	}
+	if want := []vfs.Step{vfs.StepSort, vfs.StepSave}; !slices.Equal(steps, want) {
+		t.Errorf("steps heard as it was put back = %v, want %v", steps, want)
 	}
 	edits("put back over them", 0)
 	if got := inReview(t, openReview(t, s)); !slices.Equal(got, []string{"beach.jpg", "hut.jpg"}) {

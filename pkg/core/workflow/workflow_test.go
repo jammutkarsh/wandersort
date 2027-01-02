@@ -8,9 +8,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
+	"github.com/jammutkarsh/wandersort/pkg/classifier"
 	"github.com/jammutkarsh/wandersort/pkg/config"
 	"github.com/jammutkarsh/wandersort/pkg/core/vfs"
 	"github.com/jammutkarsh/wandersort/pkg/db"
@@ -564,6 +566,37 @@ func TestAScansLogDoesNotGrowWithItsFiles(t *testing.T) {
 	}
 	if few, many := lines(2), lines(20); many != few {
 		t.Errorf("the log took %d lines for 2 photos and %d for 20", few, many)
+	}
+}
+
+// A scan with nothing but long videos to read says so before the first one ends.
+func TestAScanSaysOnlyLongVideosAreLeft(t *testing.T) {
+	exiftool := installtest.Exiftool(t)
+	wf, d := newTestWorkflow(t)
+	for i, name := range []string{"a.mov", "b.mov"} { // found by an earlier scan, so no gigabytes are written here
+		dbtest.SeedFile(t, d, int64(i+1), "/unplugged", name, 2_000_000_000)
+	}
+	if _, err := d.SQL.Exec(`UPDATE file_registry SET media_type = ?`, classifier.MediaTypeVideo); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var said []string
+	wf.deps = Deps{
+		Exiftool: func(context.Context) (string, error) { return exiftool, nil },
+		Location: func(context.Context) (*location.Resolver, error) { return nil, nil },
+		OnProgress: func(p Progress) {
+			mu.Lock()
+			defer mu.Unlock()
+			if p.Phase == PhaseRead {
+				said = append(said, p.OnlyHugeLeft())
+			}
+		},
+	}
+	if _, err := wf.RunScan(context.Background(), []string{t.TempDir()}, false); err != nil {
+		t.Fatal(err)
+	}
+	if want := "Reading 2 large videos (4.0 GB)"; len(said) != 3 || said[0] != want {
+		t.Errorf("said while reading = %q, want %q first, then once for each video", said, want)
 	}
 }
 

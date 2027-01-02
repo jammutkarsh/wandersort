@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/jammutkarsh/wandersort/pkg/classifier"
@@ -27,8 +28,9 @@ type LibraryFile struct {
 	// need the files around it (Session.CopiedInOrder).
 	Taken time.Time `db:"-"`
 	// Ratio is its width over its height, upright as it is shown. 0 when the scan
-	// recorded no size, or for a video not how it is turned (one read by a release
-	// that didn't ask): only the file itself tells then.
+	// recorded no size, or for a video or a HEIC not how it is turned (a video read by
+	// a release that didn't ask, a HEIC whose EXIF was stripped): only the file itself
+	// tells then.
 	Ratio float64 `db:"-"`
 }
 
@@ -144,7 +146,9 @@ func readFiles(ctx context.Context, d *db.DB, dir, tail string, args ...any) (fi
 		dates := row.Dates
 		dates.Name, dates.Media, dates.Modified, dates.ModifiedNs = row.Name, row.Media, row.LibraryFile.Modified, row.LibraryFile.ModifiedNs
 		row.Taken = dates.CaptureTime()
-		turnKnown := row.Media != classifier.MediaTypeVideo || row.Orientation > 0
+		// both hold a turn of their own, so they may be shown on their side with no orientation recorded
+		turnsItself := row.Media == classifier.MediaTypeVideo || strings.EqualFold(filepath.Ext(row.Name), ".heic")
+		turnKnown := row.Orientation > 0 || !turnsItself
 		if row.Width > 0 && row.Height > 0 && turnKnown {
 			row.Ratio = float64(row.Width) / float64(row.Height)
 			if row.Orientation >= 5 && row.Orientation <= 8 { // stored on its side

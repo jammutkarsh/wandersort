@@ -534,7 +534,8 @@ func TestFileReadsHoldTheLibrary(t *testing.T) {
 }
 
 // A file's shape is the one it is shown in: turned as its orientation says, and
-// unknown for a video read before a scan asked how it is turned.
+// unknown for a video read before a scan asked how it is turned, or a HEIC that
+// lost its orientation: it may be turned all the same.
 func TestContentsGivesTheShapeShown(t *testing.T) {
 	ctx := context.Background()
 	s := testSession(t)
@@ -549,6 +550,7 @@ func TestContentsGivesTheShapeShown(t *testing.T) {
 		{"lying.jpg", classifier.MediaTypeImage, 4000, 3000, 1, 4.0 / 3},
 		{"plain.png", classifier.MediaTypeImage, 1000, 500, nil, 2},
 		{"upright.heic", classifier.MediaTypeImage, 4000, 3000, 6, 3.0 / 4},
+		{"stripped.HEIC", classifier.MediaTypeImage, 4000, 3000, nil, 0},
 		{"upright.dng", classifier.MediaTypeRaw, 4000, 3000, 8, 3.0 / 4},
 		{"upright.mov", classifier.MediaTypeVideo, 1920, 1080, 6, 9.0 / 16},
 		{"lying.mov", classifier.MediaTypeVideo, 1920, 1080, 1, 16.0 / 9},
