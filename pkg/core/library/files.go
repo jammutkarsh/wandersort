@@ -26,6 +26,10 @@ type LibraryFile struct {
 	// files by. Zero when it has no date at all. For photos only: a video's time may
 	// need the files around it (Session.CopiedInOrder).
 	Taken time.Time `db:"-"`
+	// Ratio is its width over its height, upright as it is shown. 0 when the scan
+	// recorded no size, or for a video not how it is turned (one read by a release
+	// that didn't ask): only the file itself tells then.
+	Ratio float64 `db:"-"`
 }
 
 // IsAt reports whether info, of the file at Path now, is still of the file
@@ -109,7 +113,9 @@ func (s *Session) contents(ctx context.Context, rest func(config.Settings) (tail
 func readFiles(ctx context.Context, d *db.DB, dir, tail string, args ...any) (files []LibraryFile, err error) {
 	rows, err := d.SQL.QueryxContext(ctx, `
 		SELECT fm.file_hash, fr.file_dir, fr.file_name, fr.placed, fr.file_size, fr.file_mtime_ns, fr.file_modified_at, fr.media_type,
-			fm.exif_date_time_original, fm.exif_creation_date, fm.exif_create_date, fm.exif_media_create_date
+			fm.exif_date_time_original, fm.exif_creation_date, fm.exif_create_date, fm.exif_media_create_date,
+			COALESCE(fm.exif_image_width, 0) AS width, COALESCE(fm.exif_image_height, 0) AS height,
+			COALESCE(fm.exif_orientation, 0) AS orientation
 		FROM file_registry fr
 		JOIN file_metadata fm ON fm.file_id = fr.id
 		LEFT JOIN virtual_fs_entries vfe ON vfe.file_id = fr.id `+tail, args...)
@@ -121,9 +127,12 @@ func readFiles(ctx context.Context, d *db.DB, dir, tail string, args ...any) (fi
 		var row struct {
 			LibraryFile
 			vfs.Dates
-			Dir   string `db:"file_dir"`
-			Name  string `db:"file_name"`
-			Media string `db:"media_type"`
+			Dir         string `db:"file_dir"`
+			Name        string `db:"file_name"`
+			Media       string `db:"media_type"`
+			Width       int64  `db:"width"`
+			Height      int64  `db:"height"`
+			Orientation int64  `db:"orientation"`
 		}
 		if err := rows.StructScan(&row); err != nil {
 			return nil, fmt.Errorf("list the library's files: %w", err)
@@ -135,6 +144,13 @@ func readFiles(ctx context.Context, d *db.DB, dir, tail string, args ...any) (fi
 		dates := row.Dates
 		dates.Name, dates.Media, dates.Modified, dates.ModifiedNs = row.Name, row.Media, row.LibraryFile.Modified, row.LibraryFile.ModifiedNs
 		row.Taken = dates.CaptureTime()
+		turnKnown := row.Media != classifier.MediaTypeVideo || row.Orientation > 0
+		if row.Width > 0 && row.Height > 0 && turnKnown {
+			row.Ratio = float64(row.Width) / float64(row.Height)
+			if row.Orientation >= 5 && row.Orientation <= 8 { // stored on its side
+				row.Ratio = 1 / row.Ratio
+			}
+		}
 		files = append(files, row.LibraryFile)
 	}
 	if err := rows.Err(); err != nil {

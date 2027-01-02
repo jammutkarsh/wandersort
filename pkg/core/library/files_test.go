@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/jpeg"
 	"maps"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -529,5 +530,56 @@ func TestFileReadsHoldTheLibrary(t *testing.T) {
 			free()
 			<-shut
 		})
+	}
+}
+
+// A file's shape is the one it is shown in: turned as its orientation says, and
+// unknown for a video read before a scan asked how it is turned.
+func TestContentsGivesTheShapeShown(t *testing.T) {
+	ctx := context.Background()
+	s := testSession(t)
+	if err := s.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	files := []struct {
+		name, media                string
+		width, height, orientation any
+		want                       float64
+	}{
+		{"lying.jpg", classifier.MediaTypeImage, 4000, 3000, 1, 4.0 / 3},
+		{"plain.png", classifier.MediaTypeImage, 1000, 500, nil, 2},
+		{"upright.heic", classifier.MediaTypeImage, 4000, 3000, 6, 3.0 / 4},
+		{"upright.dng", classifier.MediaTypeRaw, 4000, 3000, 8, 3.0 / 4},
+		{"upright.mov", classifier.MediaTypeVideo, 1920, 1080, 6, 9.0 / 16},
+		{"lying.mov", classifier.MediaTypeVideo, 1920, 1080, 1, 16.0 / 9},
+		{"before.mov", classifier.MediaTypeVideo, 1920, 1080, nil, 0},
+		{"nosize.jpg", classifier.MediaTypeImage, nil, nil, nil, 0},
+	}
+	for i, f := range files {
+		id := int64(i + 1)
+		dbtest.SeedFile(t, s.DB(), id, "/src", f.name, 1)
+		dbtest.SeedHash(t, s.DB(), id, "md5:"+f.name)
+		dbtest.SeedEntry(t, s.DB(), id, "/src/"+f.name, "2024/06_June/03/"+f.name)
+		if _, err := s.DB().SQL.Exec(`UPDATE file_registry SET media_type = ? WHERE id = ?`, f.media, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.DB().SQL.Exec(`UPDATE file_metadata SET exif_image_width = ?, exif_image_height = ?, exif_orientation = ? WHERE file_id = ?`,
+			f.width, f.height, f.orientation, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err := s.Review(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents, err := r.Contents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		got, ok := contents[filepath.Join(path.FromSourcePath("/src"), f.name)]
+		if !ok || math.Abs(got.Ratio-f.want) > 1e-9 {
+			t.Errorf("%s: shape %v (listed %v), want %v", f.name, got.Ratio, ok, f.want)
+		}
 	}
 }

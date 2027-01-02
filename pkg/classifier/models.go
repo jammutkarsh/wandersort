@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 )
 
 const (
@@ -22,6 +23,8 @@ const (
 type CommonMetadata struct {
 	ImageWidth  string `json:"ImageWidth"`
 	ImageHeight string `json:"ImageHeight"`
+	// Orientation is the EXIF one (1-8); a video's is made from its rotation
+	// (videoOrientation), "" when it says none
 	Orientation string `json:"Orientation"`
 
 	Make  string `json:"Make"`
@@ -86,6 +89,10 @@ func numStr(v any) string {
 	}
 }
 
+// videoOrientation is the EXIF orientation that shows a video as its Rotation, in
+// degrees clockwise, does.
+var videoOrientation = map[string]string{"0": "1", "90": "6", "180": "3", "270": "8"}
+
 // ParseMetadata parses one file's exiftool JSON into CommonMetadata. It decodes
 // into a map (exiftool's fields are open-ended and loosely typed) and reads
 // only the keys it needs, so one odd tag never drops the rest.
@@ -104,10 +111,15 @@ func ParseMetadata(ext string, data []byte) (CommonMetadata, error) {
 		return ""
 	}
 
+	orientation := get("Orientation")
+	if strings.HasPrefix(get("MIMEType"), "video/") {
+		orientation = videoOrientation[get("Rotation")]
+	}
+
 	return CommonMetadata{
 		ImageWidth:  get("ImageWidth"),
 		ImageHeight: get("ImageHeight"),
-		Orientation: get("Orientation"),
+		Orientation: orientation,
 
 		Make:  get("Make"),
 		Model: get("Model"),
