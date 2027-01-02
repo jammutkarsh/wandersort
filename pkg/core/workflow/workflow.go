@@ -28,11 +28,12 @@ import (
 type Deps struct {
 	Exiftool func(context.Context) (string, error)             // path to the exiftool binary
 	Location func(context.Context) (*location.Resolver, error) // open geonames resolver
-	// OnProgress, when set, hears each file walked and read, and the plan
-	// step starting, several at once from the scan's own goroutines. It is called
-	// for every file read, by the worker that read it and before that worker takes
-	// its next file: work on the file done there finds it still in memory, and
-	// holds up that worker alone. Else it must not block.
+	// OnProgress, when set, hears each file walked and read, several at once from
+	// the scan's own goroutines, and the plan step starting. With files to read,
+	// it first hears the read start: one event with no File, before any worker's.
+	// It is called for every file read, by the worker that read it and before that
+	// worker takes its next file: work on the file done there finds it still in
+	// memory, and holds up that worker alone. Else it must not block.
 	OnProgress func(Progress)
 	// OnStep, when set, hears each step start and, once it succeeded, end, in
 	// order; the scan waits for it.

@@ -247,9 +247,7 @@ func (m ScanModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case p.File != "":
 			m.sl.AddTail(m.paths.RelativeToHome(p.File))
 		}
-		if p.Total > 0 || p.File != "" {
-			m.sl.SetProgress(string(p.Phase), p.Done, p.Total)
-		}
+		m.sl.SetProgress(string(p.Phase), p.Done, p.Total)
 	}
 	return m, m.sl.Update(msg)
 }
