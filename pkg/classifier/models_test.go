@@ -42,16 +42,21 @@ func TestParseMetadataToleratesBadTagBytes(t *testing.T) {
 	}
 }
 
-// A video's orientation is how its rotation shows it. A photo keeps its own: a
-// HEIC has a Rotation too, in quarter turns the other way.
-func TestParseMetadataVideoOrientation(t *testing.T) {
+// A video's orientation is how its rotation shows it. A photo keeps its own, but for
+// a HEIC without one: its Rotation counts quarter turns the other way.
+func TestParseMetadataOrientation(t *testing.T) {
 	for _, tt := range []struct{ name, json, want string }{
 		{"upright", `{"MIMEType":"video/quicktime","Rotation":0}`, "1"},
 		{"a phone held upright", `{"MIMEType":"video/mp4","Rotation":90}`, "6"},
 		{"upside down", `{"MIMEType":"video/mp4","Rotation":180}`, "3"},
 		{"turned the other way", `{"MIMEType":"video/mp4","Rotation":270}`, "8"},
 		{"a video that doesn't say", `{"MIMEType":"video/x-matroska"}`, ""},
-		{"a photo", `{"MIMEType":"image/heic","Rotation":3,"Orientation":6}`, "6"},
+		{"a photo", `{"MIMEType":"image/heic","Rotation":0,"Orientation":6}`, "6"},
+		{"a stripped HEIC", `{"MIMEType":"image/heic","Rotation":0}`, "1"},
+		{"a stripped HEIC, turned left", `{"MIMEType":"image/heic","Rotation":1}`, "8"},
+		{"a stripped HEIC, upside down", `{"MIMEType":"image/heic","Rotation":2}`, "3"},
+		{"a stripped HEIC, held upright", `{"MIMEType":"image/heic","Rotation":3}`, "6"},
+		{"a stripped HEIC that doesn't say", `{"MIMEType":"image/heic"}`, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			meta, err := ParseMetadata("", []byte(tt.json))

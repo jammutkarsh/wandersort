@@ -28,8 +28,8 @@ type LibraryFile struct {
 	// need the files around it (Session.CopiedInOrder).
 	Taken time.Time `db:"-"`
 	// Ratio is its width over its height, upright as it is shown. 0 when the scan
-	// recorded no size, or for a video or a HEIC not how it is turned (a video read by
-	// a release that didn't ask, a HEIC whose EXIF was stripped): only the file itself
+	// recorded no size, or for a video or a HEIC not how it is turned (one read by a
+	// release that didn't ask): only the file itself
 	// tells then.
 	Ratio float64 `db:"-"`
 }
