@@ -249,8 +249,9 @@ func dropLeftOut(ctx context.Context, tx *sqlx.Tx, contents []string) error {
 // rules alone, and works out again what they decide of the files left out: a
 // folder copied as is brings its own, and a companion stays for a file of the
 // same content elsewhere only while that file's folder isn't ignored. changed is
-// whether any did. rules, the ones to match folders by, is asked for only when
-// something is left out.
+// whether a review shows other files for it: those, or the files of a folder
+// ignored or no longer ignored (Waiting). rules, the ones to match folders by, is
+// asked for only when something is left out.
 func SaveFolderRules(ctx context.Context, database *db.DB, before, settings config.Settings, rules func() []config.FolderRule) (changed bool, err error) {
 	var any bool
 	if err := database.SQL.GetContext(ctx, &any, `SELECT EXISTS (SELECT 1 FROM left_out)`); err != nil {
@@ -261,33 +262,40 @@ func SaveFolderRules(ctx context.Context, database *db.DB, before, settings conf
 		folders = rules()
 	}
 	err = database.Writer.WriteSync(ctx, func(ctx context.Context, tx *sqlx.Tx) error {
-		if err := config.WriteFolderRules(ctx, tx, before, settings); err != nil || !any {
-			return err
-		}
-		was, err := writtenLeftOut(ctx, tx)
+		was, err := WaitingUnder(before).keptOut(ctx, tx)
 		if err != nil {
 			return err
 		}
-		left, err := workOutLeftOut(ctx, tx, folders, nil)
-		if err != nil {
+		if err := config.WriteFolderRules(ctx, tx, before, settings); err != nil {
 			return err
 		}
-		if err := writeLeftOut(ctx, tx, left); err != nil {
-			return err
+		if any {
+			left, err := workOutLeftOut(ctx, tx, folders, nil)
+			if err != nil {
+				return err
+			}
+			if err := writeLeftOut(ctx, tx, left); err != nil {
+				return err
+			}
 		}
-		is, err := writtenLeftOut(ctx, tx)
+		is, err := WaitingUnder(settings).keptOut(ctx, tx)
 		changed = !slices.Equal(was, is)
 		return err
 	})
 	return changed, err
 }
 
-// writtenLeftOut is what writeLeftOut wrote, to compare.
-func writtenLeftOut(ctx context.Context, tx *sqlx.Tx) (rows []string, err error) {
+// keptOut is what the folder rules keep out of the review, to compare: what
+// writeLeftOut wrote, and the files to copy or left out that are in an ignored folder.
+func (w Waiting) keptOut(ctx context.Context, tx *sqlx.Tx) (rows []string, err error) {
+	ignored, args := w.inIgnored("fr")
 	if err := tx.SelectContext(ctx, &rows, `SELECT 'companion ' || file_id AS written FROM left_out_companions
 		UNION ALL SELECT 'as is ' || file_id FROM left_out_as_is
-		UNION ALL SELECT 'content ' || file_hash FROM left_out ORDER BY written`); err != nil {
-		return nil, fmt.Errorf("read what was worked out of the files left out: %w", err)
+		UNION ALL SELECT 'content ' || file_hash FROM left_out
+		UNION ALL SELECT 'ignored ' || fr.id FROM file_registry fr WHERE fr.placed = 0 AND `+ignored+`
+			AND (fr.id IN (SELECT file_id FROM virtual_fs_entries) OR `+db.LeftOut("fr.id")+`)
+		ORDER BY written`, args...); err != nil {
+		return nil, fmt.Errorf("read what is kept out of the review: %w", err)
 	}
 	return rows, nil
 }
@@ -769,20 +777,29 @@ func (p plannedSidecars) withCopied(m *masterFile, out []*masterFile, copied cop
 		!slices.ContainsFunc(out, func(o *masterFile) bool { return !p.photos[o.FileID] && p.contents[o.contentID()] })
 }
 
-// waitingLeftOut is the SQL condition for a file fr, its metadata fm, left out
-// and not in the library, nor on its way there from a folder copied as is, by
-// another copy of it either.
-var waitingLeftOut = `fr.placed = 0 AND ` + db.LeftOut("fr.id") + ` AND NOT EXISTS (
+// leftOut is the SQL condition, with its arguments, for a file fr, its metadata
+// fm, that the Left out row shows: left out and not in the library, nor on its way
+// there from a folder copied as is, by another copy of it either. None in an
+// ignored folder: the review shows nothing of it.
+func (w Waiting) leftOut() (string, []any) {
+	ignored, args := w.inIgnored("fr")
+	return `(fr.placed = 0 AND ` + db.LeftOut("fr.id") + ` AND NOT ` + ignored + ` AND NOT EXISTS (
 	SELECT 1 FROM file_metadata twin JOIN file_registry kept ON kept.id = twin.file_id
 		AND (kept.placed = 1 OR kept.id IN (SELECT file_id FROM left_out_as_is))
-	WHERE twin.file_hash = fm.file_hash AND twin.file_sha256 = fm.file_sha256)`
+	WHERE twin.file_hash = fm.file_hash AND twin.file_sha256 = fm.file_sha256))`, args
+}
 
 // LeftOutFound counts the files scans after lastScan found that are left out:
 // every copy and companion, as a scan counts files, but none the library holds.
 func LeftOutFound(ctx context.Context, database *db.DB, lastScan int64) (n int, err error) {
+	waiting, err := LoadWaiting(ctx, database)
+	if err != nil {
+		return 0, err
+	}
+	leftOut, args := waiting.leftOut()
 	if err := database.SQL.GetContext(ctx, &n, `SELECT count(*)
 		FROM file_registry fr JOIN file_metadata fm ON fm.file_id = fr.id
-		WHERE fr.last_seen_scan > ? AND `+waitingLeftOut, lastScan); err != nil {
+		WHERE fr.last_seen_scan > ? AND `+leftOut, append([]any{lastScan}, args...)...); err != nil {
 		return 0, fmt.Errorf("count the files left out: %w", err)
 	}
 	return n, nil
@@ -791,8 +808,13 @@ func LeftOutFound(ctx context.Context, database *db.DB, lastScan int64) (n int, 
 // leftOutPaths is every content left out and not in the library, one source
 // path for each, as they were shot (byTime).
 func leftOutPaths(ctx context.Context, database *db.DB) ([]string, error) {
-	files, err := readFiles(ctx, database.SQL, ` WHERE `+waitingLeftOut+`
-		ORDER BY fr.file_dir, fr.file_name, fr.volume_uuid`)
+	waiting, err := LoadWaiting(ctx, database)
+	if err != nil {
+		return nil, err
+	}
+	leftOut, args := waiting.leftOut()
+	files, err := readFiles(ctx, database.SQL, ` WHERE `+leftOut+`
+		ORDER BY fr.file_dir, fr.file_name, fr.volume_uuid`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list the files left out: %w", err)
 	}
@@ -824,7 +846,7 @@ func LeftOutRow(ctx context.Context, database *db.DB) (Node, error) {
 	}, nil
 }
 
-// Shown is tree without the folders that hold only files left out.
+// Shown is tree without the folders that hold only hidden files (Waiting).
 func Shown(tree []Node) []Node {
 	tree = slices.DeleteFunc(tree, func(n Node) bool { return n.FileCount == 0 })
 	for i := range tree {

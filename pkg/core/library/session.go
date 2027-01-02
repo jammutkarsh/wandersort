@@ -294,8 +294,9 @@ func (e *BusyError) Unwrap() error { return ErrBusy }
 // from, folder rules aside: a save that fails or is cancelled leaves the
 // library and Settings as they were. A change to folder rules alone waits for
 // the next scan, which sorts by it: it is written without re-planning, the
-// review's edits stay, and a copy that would go against the rules is refused
-// (ErrRulesWait). It waits for work running on the library, may take minutes
+// review's edits stay, an open review is stale if it showed a file of a folder
+// ignored now (or lacks one no longer ignored), and a copy that would go against
+// the rules is refused (ErrRulesWait). It waits for work running on the library, may take minutes
 // on a large one, and meanwhile refuses other saves and switches (ErrReplanning). A scan or
 // copy running refuses it (ErrBusy). places opens the location database the
 // plan names places from; it is waited for before the library is held, so a

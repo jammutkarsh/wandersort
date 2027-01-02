@@ -15,20 +15,25 @@ import (
 // file_registry.placed is set, failed while it has a TRANSFER error, pending
 // otherwise. Phases use these helpers rather than writing the columns.
 
-// PendingTransfer is the SQL predicate for "unplaced, no TRANSFER error".
+// PendingTransfer is the SQL predicate for "unplaced, no TRANSFER error": the
+// plan's rows a new plan or an edit may still move, those hidden from the review
+// too. What is shown, counted or copied asks vfs.Waiting.
 // fileID is the caller's file id expression (vfe.file_id, ...). It looks up that
 // one file: a list of the unplaced ones is made again for every query.
 func PendingTransfer(fileID string) string {
 	return fmt.Sprintf(`(EXISTS (SELECT 1 FROM file_registry unplaced WHERE unplaced.id = %[1]s AND unplaced.placed = 0)
-		AND %[1]s NOT IN (SELECT file_id FROM errors WHERE stage = '%[2]s'))`, fileID, StageTransfer)
+		AND NOT %[2]s)`, fileID, FailedTransfer(fileID))
 }
 
-// LeftOut is the SQL predicate for "the library leaves this file out": still
-// recorded, and planned until a plan is next made, but shown in no folder of
-// the plan, counted in no planned total and copied by no copy. It matches the
-// list itself, so a file of a listed content is out however it came to be
-// planned; the list drives the join, so its index answers it.
-// One in a folder copied as is is not out (left_out_as_is).
+// FailedTransfer is the SQL predicate for "the last copy of this file failed".
+func FailedTransfer(fileID string) string {
+	return fmt.Sprintf(`%s IN (SELECT file_id FROM errors WHERE stage = '%s')`, fileID, StageTransfer)
+}
+
+// LeftOut is the SQL predicate for "the library leaves this file out" (what that
+// keeps it from is vfs.Waiting's to say). It matches the list itself, so a file of a
+// listed content is out however it came to be planned; the list drives the join, so
+// its index answers it. One in a folder copied as is is not out (left_out_as_is).
 func LeftOut(fileID string) string {
 	return fileID + ` IN (SELECT file_id FROM left_out_companions UNION ALL
 		SELECT m.file_id FROM left_out CROSS JOIN file_metadata m ON m.file_hash = left_out.file_hash

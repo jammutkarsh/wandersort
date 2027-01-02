@@ -145,7 +145,7 @@ func TestRandomEditsCopyWhatTheReviewShows(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := h.d.Writer.DryRun(ctx, func(ctx context.Context, tx *sqlx.Tx) error {
-			if err := confirm(ctx, tx, tree); err != nil {
+			if err := confirm(ctx, tx, Waiting{}, tree); err != nil {
 				return err
 			}
 			for _, e := range entries {

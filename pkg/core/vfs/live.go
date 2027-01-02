@@ -45,13 +45,18 @@ type Shot struct {
 }
 
 // PlannedItems is the items of the plan's tree (BuildTree), their files in one
-// folder of it or more, as source paths. A file left out, or whose copy failed,
-// is in none.
+// folder of it or more, as source paths. A file hidden (Waiting), or whose copy
+// failed, is in none.
 func PlannedItems(ctx context.Context, database *db.DB) (Items, error) {
+	waiting, err := LoadWaiting(ctx, database)
+	if err != nil {
+		return Items{}, err
+	}
+	inReview, args := waiting.InReview("fr")
 	files, err := readFiles(ctx, database.SQL, `
 		WHERE fr.id IN (SELECT file_id FROM virtual_fs_entries)
-		AND `+db.PendingTransfer("fr.id")+` AND NOT `+db.LeftOut("fr.id")+`
-		ORDER BY fr.file_dir, fr.file_name, fr.volume_uuid`)
+		AND `+inReview+`
+		ORDER BY fr.file_dir, fr.file_name, fr.volume_uuid`, args...)
 	if err != nil {
 		return Items{}, fmt.Errorf("read the files planned: %w", err)
 	}
@@ -62,7 +67,7 @@ func PlannedItems(ctx context.Context, database *db.DB) (Items, error) {
 	if err := database.SQL.SelectContext(ctx, &entries, `SELECT file_id, node_id FROM virtual_fs_entries`); err != nil {
 		return Items{}, fmt.Errorf("read the planned files' folders: %w", err)
 	}
-	if err := readWith(ctx, database.SQL, files); err != nil {
+	if err := readWith(ctx, database.SQL, waiting, files); err != nil {
 		return Items{}, err
 	}
 	folderOf := make(map[int64]int64, len(entries))
@@ -200,7 +205,7 @@ type capture struct{ key, volume string }
 
 // capturesOf is which capture each file is in, as the plan groups them: a photo,
 // its Live Photo video, edits and sidecars are one. A file on its own has none.
-func capturesOf(ctx context.Context, q sqlx.QueryerContext, fileIDs []int64) (map[int64]capture, error) {
+func capturesOf(ctx context.Context, q sqlx.QueryerContext, waiting Waiting, fileIDs []int64) (map[int64]capture, error) {
 	list, err := json.Marshal(fileIDs)
 	if err != nil {
 		return nil, err
@@ -211,7 +216,7 @@ func capturesOf(ctx context.Context, q sqlx.QueryerContext, fileIDs []int64) (ma
 	if err != nil {
 		return nil, fmt.Errorf("read the files of one name: %w", err)
 	}
-	if err := readWith(ctx, q, files); err != nil {
+	if err := readWith(ctx, q, waiting, files); err != nil {
 		return nil, err
 	}
 	groupCaptures(ctx, files, captureKey)
@@ -230,10 +235,14 @@ func capturesOf(ctx context.Context, q sqlx.QueryerContext, fileIDs []int64) (ma
 
 // withPhoto is an SQL join of the photo of another folder that a planned file vfe
 // goes with, as goWithCopies found, while that photo waits to be copied too.
-var withPhoto = `file_registry photo ON photo.id = vfe.with_photo AND photo.placed = 0 AND NOT ` + db.LeftOut("photo.id")
+func (w Waiting) withPhoto() (string, []any) {
+	waits, args := w.Files("photo")
+	return `file_registry photo ON photo.id = vfe.with_photo AND ` + waits, args
+}
 
 // readWith gives files the photos of other folders that the plan has them go with.
-func readWith(ctx context.Context, q sqlx.QueryerContext, files []masterFile) error {
+func readWith(ctx context.Context, q sqlx.QueryerContext, waiting Waiting, files []masterFile) error {
+	withPhoto, args := waiting.withPhoto()
 	var rows []struct {
 		FileID int64  `db:"file_id"`
 		With   int64  `db:"with_photo"`
@@ -241,7 +250,7 @@ func readWith(ctx context.Context, q sqlx.QueryerContext, files []masterFile) er
 		Volume string `db:"volume_uuid"`
 	}
 	if err := sqlx.SelectContext(ctx, q, &rows, `SELECT vfe.file_id, vfe.with_photo, photo.file_dir, photo.volume_uuid
-		FROM virtual_fs_entries vfe JOIN `+withPhoto); err != nil {
+		FROM virtual_fs_entries vfe JOIN `+withPhoto, args...); err != nil {
 		return fmt.Errorf("read the photos of other folders: %w", err)
 	}
 	if len(rows) == 0 {
@@ -260,8 +269,13 @@ func readWith(ctx context.Context, q sqlx.QueryerContext, files []masterFile) er
 }
 
 // PlannedSidecars is how many edit sidecars each stored folder of the plan's
-// tree has itself, by its id, those left out or that failed to copy not counted.
+// tree has itself, by its id, those hidden (Waiting) or that failed to copy not counted.
 func PlannedSidecars(ctx context.Context, database *db.DB) (map[int64]int, error) {
+	waiting, err := LoadWaiting(ctx, database)
+	if err != nil {
+		return nil, err
+	}
+	inReview, args := waiting.InReview("fr")
 	var rows []struct {
 		Folder int64 `db:"node_id"`
 		Files  int   `db:"files"`
@@ -269,8 +283,8 @@ func PlannedSidecars(ctx context.Context, database *db.DB) (map[int64]int, error
 	if err := database.SQL.SelectContext(ctx, &rows, `
 		SELECT vfe.node_id, count(*) AS files
 		FROM virtual_fs_entries vfe JOIN file_registry fr ON fr.id = vfe.file_id
-		WHERE fr.media_type = ? AND `+db.PendingTransfer("vfe.file_id")+` AND NOT `+db.LeftOut("vfe.file_id")+`
-		GROUP BY vfe.node_id`, classifier.MediaTypeSidecar); err != nil {
+		WHERE fr.media_type = ? AND `+inReview+`
+		GROUP BY vfe.node_id`, append([]any{classifier.MediaTypeSidecar}, args...)...); err != nil {
 		return nil, fmt.Errorf("count the sidecars planned: %w", err)
 	}
 	sidecars := make(map[int64]int, len(rows))
