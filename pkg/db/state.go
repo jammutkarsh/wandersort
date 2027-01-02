@@ -16,9 +16,10 @@ import (
 // otherwise. Phases use these helpers rather than writing the columns.
 
 // PendingTransfer is the SQL predicate for "unplaced, no TRANSFER error".
-// fileID is the caller's file id expression (vfe.file_id, ...).
+// fileID is the caller's file id expression (vfe.file_id, ...). It looks up that
+// one file: a list of the unplaced ones is made again for every query.
 func PendingTransfer(fileID string) string {
-	return fmt.Sprintf(`(%[1]s IN (SELECT id FROM file_registry WHERE placed = 0)
+	return fmt.Sprintf(`(EXISTS (SELECT 1 FROM file_registry unplaced WHERE unplaced.id = %[1]s AND unplaced.placed = 0)
 		AND %[1]s NOT IN (SELECT file_id FROM errors WHERE stage = '%[2]s'))`, fileID, StageTransfer)
 }
 

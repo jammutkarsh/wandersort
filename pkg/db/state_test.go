@@ -2,6 +2,7 @@ package db_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -118,6 +119,28 @@ func TestSameCopy(t *testing.T) {
 	} {
 		if got := db.SameCopy(5, stored.UnixNano(), db.FormatTime(stored), tt.size, tt.mod); got != tt.want {
 			t.Errorf("%s: SameCopy = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+// PendingTransfer looks up the files asked about: a list of every unplaced file,
+// made for each query, costs more than the query on a large library.
+func TestPendingTransferListsNoFiles(t *testing.T) {
+	d := dbtest.New(t)
+	var steps []struct {
+		ID, Parent, NotUsed int
+		Detail              string
+	}
+	if err := d.SQL.Select(&steps, `EXPLAIN QUERY PLAN SELECT file_id FROM virtual_fs_entries
+		WHERE node_id = 1 AND `+db.PendingTransfer("file_id")); err != nil {
+		t.Fatal(err)
+	}
+	if len(steps) == 0 {
+		t.Fatal("no query plan")
+	}
+	for _, s := range steps {
+		if strings.HasPrefix(s.Detail, "SCAN file_registry") {
+			t.Errorf("reads more files than asked about: %s", s.Detail)
 		}
 	}
 }
