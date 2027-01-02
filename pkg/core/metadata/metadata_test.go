@@ -284,6 +284,9 @@ func TestExtractor(t *testing.T) {
 			contents := map[string]string{}
 			e.Progress = func(h Handled) {
 				last, total = h.Done, h.Total
+				if h.File == "" { // the start
+					return
+				}
 				contents[filepath.Base(h.File)] = h.Content
 				if h.Photo != "" {
 					photos = append(photos, h.Photo)
@@ -1280,7 +1283,7 @@ func appleMOV(id string) []byte {
 		box("ilst", box("\x00\x00\x00\x01", box("data", "\x00\x00\x00\x01\x00\x00\x00\x00", id))))))
 }
 
-// The long videos still to read are counted down as each ends, one that fails too.
+// The long videos still to read are told as the run starts, and counted down as each ends, one that fails too.
 func TestProgressCountsTheHugeVideosLeft(t *testing.T) {
 	d, root := dbtest.New(t), t.TempDir()
 	const gb = 1_000_000_000
@@ -1308,7 +1311,7 @@ func TestProgressCountsTheHugeVideosLeft(t *testing.T) {
 	if _, err := e.Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if want := []left{{1, 2 * gb}, {0, 0}, {0, 0}, {0, 0}}; !slices.Equal(heard, want) {
+	if want := []left{{2, 5 * gb}, {1, 2 * gb}, {0, 0}, {0, 0}, {0, 0}}; !slices.Equal(heard, want) {
 		t.Errorf("large videos left = %v, want %v", heard, want)
 	}
 }

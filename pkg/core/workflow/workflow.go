@@ -58,7 +58,7 @@ type Progress struct {
 	Phase       Phase
 	Done, Total int
 	// File is the source path of the file just found or read, one that could
-	// not be read too
+	// not be read too; "" as PhaseRead starts (Done 0) and in PhasePlan
 	File string
 	// Photo is File when it is a photo that was read, else ""
 	Photo string

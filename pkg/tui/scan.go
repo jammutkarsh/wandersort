@@ -239,13 +239,17 @@ func (m ScanModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.nothingNew()
 	}
-	if p := m.latest.Load(); p != nil && p.Phase == m.cur && p.File != "" {
-		tail := m.paths.RelativeToHome(p.File)
-		if left := p.OnlyHugeLeft(); left != "" {
-			tail = left // the bar stands still for minutes now
+	if p := m.latest.Load(); p != nil && p.Phase == m.cur {
+		left := p.OnlyHugeLeft()
+		switch {
+		case left != "":
+			m.sl.AddTail(left) // the bar stands still for minutes now
+		case p.File != "":
+			m.sl.AddTail(m.paths.RelativeToHome(p.File))
 		}
-		m.sl.AddTail(tail)
-		m.sl.SetProgress(string(p.Phase), p.Done, p.Total)
+		if p.Total > 0 || p.File != "" {
+			m.sl.SetProgress(string(p.Phase), p.Done, p.Total)
+		}
 	}
 	return m, m.sl.Update(msg)
 }

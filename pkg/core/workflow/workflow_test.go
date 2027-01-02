@@ -399,10 +399,11 @@ func TestScanReportsItsSteps(t *testing.T) {
 			phases, texts = append(phases, s.Phase), append(texts, s.Text)
 		},
 		OnProgress: func(p Progress) {
-			if (p.Content != "") != (p.Phase == PhaseRead) {
+			ofRead := p.Phase == PhaseRead && p.File != "" // not the start of the read
+			if (p.Content != "") != ofRead {
 				t.Errorf("progress %+v; want the content of a file read, and only then", p)
 			}
-			if p.Phase == PhaseRead {
+			if ofRead {
 				read.Add(1)
 			}
 		},
@@ -575,6 +576,7 @@ func TestOnlyHugeLeft(t *testing.T) {
 		{Progress{Done: 5, Total: 10, HugeVideos: 2, HugeBytes: 23 << 30}, ""},
 		{Progress{Done: 8, Total: 10, HugeVideos: 2, HugeBytes: 23_400_000_000}, "Reading 2 large videos (23 GB)"},
 		{Progress{Done: 9, Total: 10, HugeVideos: 1, HugeBytes: 3_000_000_000}, "Reading 1 large video (3.0 GB)"},
+		{Progress{Done: 0, Total: 1, HugeVideos: 1, HugeBytes: 3_000_000_000}, "Reading 1 large video (3.0 GB)"}, // as the read starts
 		{Progress{Done: 10, Total: 10}, ""},
 		{Progress{Phase: PhaseWalk, Done: 10}, ""},
 	} {

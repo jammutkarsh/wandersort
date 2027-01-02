@@ -120,7 +120,7 @@ func (f fileRecord) hugeVideo() bool {
 	return !f.askID && f.mediaType == classifier.MediaTypeVideo && f.size >= hugeFileBytes
 }
 
-// Handled is one file read, or that could not be.
+// Handled is one file read, or that could not be; or the start of a run, with no File.
 type Handled struct {
 	Done, Total int
 	File        string
@@ -163,8 +163,9 @@ func (c *counts) add(file fileRecord, content string) Handled {
 
 // Extractor hashes discovered files and reads their EXIF in one pass
 type Extractor struct {
-	// Progress, when set, hears each file handled, failed ones included. The worker
-	// that read the file calls it before it takes its next one.
+	// Progress, when set, hears the start of a run with files to read, then each file
+	// handled, failed ones included. The worker that read the file calls it before it
+	// takes its next one.
 	Progress func(Handled)
 	// LastScan is the number of the scan before this one: files found since are
 	// asked for a Live Photo id they were never asked for (unaskedFiles).
@@ -262,6 +263,9 @@ func (e *Extractor) Run(ctx context.Context) (int, error) {
 	if err := e.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(f.file_size), 0) `+unreadFiles+` AND f.media_type = ? AND f.file_size >= ?`,
 		classifier.MediaTypeVideo, hugeFileBytes).Scan(&run.HugeVideos, &run.HugeBytes); err != nil {
 		e.log.Warn("Failed to count large videos to read", "error", err)
+	}
+	if e.Progress != nil && run.Total > 0 {
+		e.Progress(run.Handled) // a long video read first and alone would say nothing until it ends
 	}
 
 	go e.producer(ctxWithCancel, cancel, toRead, producerErr)
